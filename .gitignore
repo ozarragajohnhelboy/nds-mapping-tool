@@ -1,0 +1,23 @@
+# Package-manager caches / installed deps
+.pnpm-store/
+node_modules/
+dist/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Local databases / data
+*.db
+app/mapping_tool.db
+app/backend/data/
+
+# Secrets
+.env
+
+# OS / editor noise
+.DS_Store
+Thumbs.db

@@ -1,0 +1,243 @@
+# NDS Mapping Tool v4.0
+
+Full-stack rebuild of the single-file `mapping_tool_v3.0.html` macro:
+a **React + TypeScript** frontend and a **Python FastAPI** backend, run with
+**Docker Compose**, configured through a single **`.env`** file with a local
+PostgreSQL activity database.
+
+Upload a KMZ/KML/CSV or search intersections, tag every pin as **TMC / ATR /
+OTHER** with region-aware naming, then export a Google Earth KMZ — TMC pins get
+their 50 m "Untitled Polygon" square, ATR pins are red/green, OTHER pins use
+stock pushpin colors, all grouped into folders exactly like the old macro.
+
+```
+Browser ──► nginx (frontend container, :8080)
+              ├── serves the built React app
+              └── proxies /api/* ──► FastAPI (backend container, :8000)
+                                        ├── parses KMZ/KML/CSV
+                                        ├── builds names + KMZ export
+                                        ├── serves config (incl. Maps key from .env)
+                                        └── records upload/download activity in PostgreSQL
+Google Maps JS API (map, place search, geocoding) loads in the browser with the
+key the backend hands out at runtime — changing the key never needs a rebuild.
+```
+
+For a shared company deployment, the app also supports BT Upload's production
+identity path: Apache validates the user's Windows Kerberos ticket, forwards
+`X-Remote-User`, and the backend resolves the account to its AD display name.
+See [BT-compatible Windows identity](#bt-compatible-windows-identity).
+
+## Quick start (Docker)
+
+```bash
+cd app
+cp .env.example .env        # then fill in GOOGLE_MAPS_API_KEY (already done on this machine)
+docker compose up -d --build
+```
+
+| URL | What |
+|---|---|
+| http://localhost:8080 | The app |
+| http://localhost:8001/docs | Interactive API docs (FastAPI/Swagger) |
+
+> Host port **8001** is used for direct API access because another project on
+> this machine already occupies 8000. The frontend talks to the backend over
+> the internal Docker network, so this port is optional convenience only.
+
+## Local development (without Docker)
+
+Backend (Python 3.12+):
+
+```bash
+cd app/backend
+python -m venv .venv && .venv\Scripts\activate      # Windows
+pip install -r requirements-dev.txt
+uvicorn app.main:app --reload --port 8000
+```
+
+Frontend (Node 20.19+/22+):
+
+```bash
+cd app/frontend
+npm install
+npm run dev            # http://localhost:5173, proxies /api to :8000
+```
+
+## Tests
+
+The backend has an 87-test pytest suite, including a **golden round-trip test**:
+it parses `Sample v3/Sample Input` and asserts the generated `doc.kml` matches
+`Sample v3/Sample Output No Changes` — i.e. the Python engine reproduces the
+old macro byte-for-byte (floats compared at 8 decimal places because JS and
+Python trig differ in the last machine digit).
+
+```bash
+cd app/backend
+python -m pytest                    # local venv
+# or without Python installed:
+docker run --rm -v "%cd%:/w" -w /w python:3.12-slim \
+  sh -c "pip install -q -r requirements-dev.txt && python -m pytest"
+```
+
+Frontend type-safety: `npm run typecheck` (strict TypeScript; `npm run build` runs it too).
+
+## Configuration (`.env`)
+
+| Variable | Purpose |
+|---|---|
+| `GOOGLE_MAPS_API_KEY` | Maps JavaScript API + Places API key, served to the browser via `/api/config`. |
+| `CORS_ORIGINS` | Comma-separated origins allowed to call the API directly (only needed for the Vite dev server or other origins — nginx proxying is same-origin). |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | Local PostgreSQL database name and credentials used by Docker Compose. Defaults to `mapping_tool` / `mapping_tool` / `mapping_tool`. |
+| `POSTGRES_PORT` | Windows/DBeaver port for local PostgreSQL. Defaults to `5433` to avoid clashing with BT Upload's `5432`. |
+| `DATABASE_URL` | PostgreSQL URL used by local scripts and future deployments. For Docker, the backend connects internally through `db:5432`; from Windows/DBeaver use `localhost:5433`. |
+| `DB_SCHEMA` | PostgreSQL schema for migrations and the `file_activity` table. Defaults to `public`. |
+| `USAGE_LOG_PATH` | JSONL file for anonymous usage pings (in Docker: `/data/usage_logs.jsonl` on the `usage-data` volume). |
+| `AUTH_METHOD` | `ntlm` (default/current local behavior) or `proxy` (BT Upload's Apache Kerberos/GSSAPI production behavior). |
+| `AD_DC` / `AD_BASE_DN` / `AD_BIND_USER` / `AD_BIND_PASSWORD` | Active Directory (LDAP) connection used to turn the detected Windows login into a full display name — same values bt-upload-app uses. Leave blank to skip the lookup (the chip then shows the raw account name). |
+| `WINDOWS_USER` | Fallback identity (sAMAccountName) when the browser can't complete the NTLM handshake — mirrors bt-upload-app's local-dev fallback. |
+| `NTLM_ENABLED` | `true` (default) lets `GET /api/me` drive the silent browser NTLM handshake. Set `false` to only use `WINDOWS_USER`. |
+| `NTLM_SESSION_SECRET` | Optional explicit secret for signing the 24 h NTLM-mode session cookie; derived from `AD_BIND_PASSWORD` when empty. |
+
+## BT-compatible Windows identity
+
+The two supported modes use the same account normalization and LDAP profile
+lookup as BT Upload. A login such as `DOMAIN\\jdoe` or
+`jdoe@ad.one-nds.net` is normalized to `jdoe`, then searched with
+`(sAMAccountName=jdoe)` across the complete `AD_BASE_DN` subtree. Country or
+office OU therefore does not affect detection as long as the account belongs
+under that directory base and the server can reach the domain controller.
+
+### Local/internal mode: `AUTH_METHOD=ntlm`
+
+This preserves the existing Mapping Tool behavior. Only `GET /api/me` starts
+the browser NTLM handshake; a signed 24-hour cookie then carries the identity
+on later requests. If detection fails, the app stays available anonymously.
+This mode identifies the username but does not cryptographically validate the
+NTLM response, so it must not be the security boundary for database auditing.
+
+### Shared production mode: `AUTH_METHOD=proxy`
+
+This is the BT Upload production model. Put the application behind the company
+Apache GSSAPI/Kerberos proxy, have Apache replace and set `X-Remote-User` from
+its authenticated `REMOTE_USER`, and set:
+
+```env
+AUTH_METHOD=proxy
+WINDOWS_USER=
+AD_DC=samba-ad.ad.one-nds.net
+AD_BASE_DN=DC=ad,DC=one-nds,DC=net
+AD_BIND_USER=your-ldap-service-account
+AD_BIND_PASSWORD=your-secret
+```
+
+In proxy mode, every non-health API request requires the forwarded identity and
+returns `401` when it is absent. The backend exposes `X-Request-ID` and
+`X-Created-By` response headers, and `GET /api/me` returns the stable Windows
+account, AD display name, email, distinguished name and group memberships.
+That stable `samAccountName` plus display name can be written directly into the
+future download-audit table.
+
+Security requirement: the backend port must not be publicly reachable in
+proxy mode, and the trusted proxy must overwrite (not pass through) any client
+supplied `X-Remote-User` header.
+
+## API
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/health` | Liveness + version. |
+| `GET /api/config` | Maps key **and all domain constants** (regions, ATR subtypes, pin colors, filename templates). The frontend renders from this, so those lists live in exactly one place: `backend/app/constants.py`. |
+| `POST /api/parse` | KMZ/KML upload → pins and an `upload` activity row. |
+| `POST /api/parse-csv` | CSV upload → address rows and an `upload` activity row. |
+| `POST /api/generate` | Pins + region + filename → KMZ download and a `download` activity row. |
+| `POST /api/usage` | Anonymous usage ping (replaces the macro's never-configured Firebase logging). Stamped with the detected user when known. |
+| `GET /api/me` | Current Windows/AD profile. In `ntlm` mode this drives the quiet-first browser handshake; in `proxy` mode it reads the Kerberos-authenticated identity supplied by Apache. Returns account, display name, email, DN, groups and identity source. |
+
+## Feature parity with the v3 macro
+
+Everything the macro did, same rules, same output:
+
+- KMZ/KML upload (Point placemarks → pins; polygons ignored; names kept as reference)
+- CSV bulk import (Street, City, State) with header detection, quoted commas, 200 ms geocode pacing, failure list
+- Google Maps view: search + autocomplete, add pin, draggable markers, click marker → jump to its card, auto-fit bounds, zoom cap for single pins
+- Pin types: **TMC** (yellow pin + 50 m square polygon, duration, persons), **ATR** (red pin / green when "speed requested", region subtypes, custom duration), **OTHER** (8 stock pushpin colors)
+- Custom label per pin (replaces the TMC/ATR/OTHER prefix; `-001` numbering per type always appended)
+- Regions: NoCal, SoCal, FL & SE, NE & Mid Atlantic, South Central — controlling ATR subtype presets, duration-field visibility, the speed toggle (South Central only) and the filename template (auto-swapped only if you haven't edited it)
+- Bulk "set all pins to one study" with color/label for OTHER
+- Clear pins, live name previews, generate & download `<name>.kmz`
+- First-visit name prompt + per-session usage log (Firebase → simple backend JSONL)
+
+### Deliberate improvements
+
+- **ATR duration normalization (bug fix):** v3 built `"48-HR-HR …"` if you typed
+  `48-HR` (its own placeholder!) with a subtype selected, but `"48 VOLUME"` if you
+  typed `48` without one. Now `48`, `48-`, `48HR` and `48-HR` all yield `48-HR`.
+- **Per-pin delete** (v3 could only clear everything).
+- **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
+- Styled confirm dialogs and toasts instead of `window.confirm`; step-guided
+  sidebar with a locked Settings section until pins exist; live TMC/ATR/OTHER
+  count chips; map empty-state; export-name preview strip; graceful "map
+  unavailable" mode (upload → tag → export still works without a Maps key).
+
+## Project layout
+
+```
+app/
+├── docker-compose.yml      # frontend :8080, backend :8001→8000, persistent data volume
+├── .env / .env.example
+├── backend/
+│   ├── app/
+│   │   ├── main.py         # FastAPI app + CORS
+│   │   ├── routes.py       # /api endpoints
+│   │   ├── config.py       # .env settings, including PostgreSQL config
+│   │   ├── database.py     # PostgreSQL engine, migrations, activity inserts
+│   │   ├── migrations/     # ordered, idempotent SQL migrations
+│   │   ├── constants.py    # regions, subtypes, colors, templates (single source of truth)
+│   │   ├── models.py       # Pydantic models (camelCase JSON)
+│   │   ├── naming.py       # pin-name builder (port of v3 buildName)
+│   │   ├── geometry.py     # 50 m square ring, JS-identical float formatting
+│   │   ├── kml_io.py       # KMZ/KML/CSV parsing
+│   │   └── kmz_builder.py  # KML/KMZ generation (byte-compatible with v3)
+│   └── tests/              # 87 tests incl. database and golden round-trip coverage
+└── frontend/
+    ├── src/
+    │   ├── App.tsx         # state + orchestration
+    │   ├── naming.ts       # live-preview mirror of backend naming (keep in sync!)
+    │   ├── api.ts / maps.ts / types.ts
+    │   └── components/     # MapCanvas, PinPanel, PinCard, Search/Upload/Settings panels, dialogs, toasts
+    └── nginx.conf          # serves SPA + proxies /api → backend
+```
+
+## File activity database
+
+The backend automatically applies pending migrations at startup. To migrate
+manually, run `python scripts/migrate.py` from `app/backend`. The
+`file_activity` table stores `filename`, `file_type`, `action`, `created_by`,
+and `created_at`; `action` is constrained to `upload` or `download`.
+
+Only successfully parsed uploads and successfully generated downloads are
+recorded. `created_by` prefers the AD display name, then the Windows account,
+and finally `Anonymous` when local identity detection is unavailable.
+
+For DBeaver, create a PostgreSQL connection with:
+
+| Field | Value |
+|---|---|
+| Host | `localhost` |
+| Port | `5433` |
+| Database | `mapping_tool` |
+| Username | `mapping_tool` |
+| Password | `mapping_tool` |
+
+Equivalent JDBC URL: `jdbc:postgresql://localhost:5433/mapping_tool`.
+
+## Troubleshooting
+
+- **Port already allocated** — other projects on this machine use 8000/5173;
+  adjust the host side of `ports:` in `docker-compose.yml`.
+- **"Map unavailable" overlay** — key missing/invalid or referrer-restricted.
+  Fix `GOOGLE_MAPS_API_KEY` in `.env`, `docker compose restart backend`, reload.
+  Upload → tag → export keeps working meanwhile.
+- **Console warning about `places.Autocomplete`** — Google's deprecation notice
+  for the legacy autocomplete (same one v3 used). Existing keys keep working;
+  migration target is `PlaceAutocompleteElement` if Google ever sets a date.

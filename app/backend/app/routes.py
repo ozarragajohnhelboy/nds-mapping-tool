@@ -1,0 +1,226 @@
+"""API routes. All endpoints live under /api (nginx proxies that prefix)."""
+import json
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response
+from sqlalchemy.exc import SQLAlchemyError
+
+from .config import APP_VERSION, get_settings
+from .ad_client import lookup_ad_user
+from .constants import (
+    DEFAULT_FILENAME_TEMPLATE,
+    DEFAULT_OTHER_KEY,
+    DEFAULT_POLYGON_RADIUS,
+    DEFAULT_REGION,
+    OTHER_PIN_PRESETS,
+    REGIONS,
+)
+from .database import record_file_activity
+from .kml_io import ParseError, parse_csv_bytes, parse_upload
+from .kmz_builder import build_kmz
+from .models import GenerateRequest, ParseCsvResponse, ParseResponse, UsageEvent
+
+router = APIRouter(prefix="/api")
+logger = logging.getLogger(__name__)
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # generous; typical KMZs are a few KB
+
+
+@router.get("/health")
+def health() -> dict:
+    return {"status": "ok", "version": APP_VERSION}
+
+
+@router.get("/me")
+def me(request: Request) -> dict:
+    """The signed-in Windows user, resolved through the BT-compatible AD path.
+
+    In local mode NtlmSsoMiddleware supplies the browser/session identity; in
+    production mode ProxyAuthMiddleware supplies Apache's Kerberos identity.
+    """
+    remote_user = getattr(request.state, "remote_user", None)
+    sam = getattr(request.state, "sam_account_name", None)
+    created_by = getattr(request.state, "created_by", None)
+    ad_info = lookup_ad_user(sam) if sam else None
+    return {
+        "authenticated": bool(remote_user),
+        "displayName": created_by,
+        "createdBy": created_by,
+        "samAccountName": sam,
+        "remoteUser": remote_user,
+        "source": getattr(request.state, "identity_source", None),
+        "email": (ad_info or {}).get("email", ""),
+        "distinguishedName": (ad_info or {}).get("distinguished_name"),
+        "memberOf": (ad_info or {}).get("member_of", []),
+    }
+
+
+@router.get("/config")
+def config() -> dict:
+    """Everything the frontend needs at boot — keys AND domain constants,
+    so region/subtype/color lists live in exactly one place (constants.py)."""
+    settings = get_settings()
+    return {
+        "version": APP_VERSION,
+        "googleMapsApiKey": settings.google_maps_api_key,
+        "defaultRegion": DEFAULT_REGION,
+        "defaultFilenameTemplate": DEFAULT_FILENAME_TEMPLATE,
+        "polygonRadiusMeters": DEFAULT_POLYGON_RADIUS,
+        "defaultOtherKey": DEFAULT_OTHER_KEY,
+        "otherPinPresets": OTHER_PIN_PRESETS,
+        "regions": [
+            {
+                "key": r["key"],
+                "label": r["label"],
+                "atrSubtypes": r["atr_subtypes"],
+                "filenameTemplate": r["filename_template"],
+                "hideAtrDuration": r["hide_atr_duration"],
+                "allowSpeedToggle": r["allow_speed_toggle"],
+            }
+            for r in REGIONS
+        ],
+    }
+
+
+async def _read_limited(file: UploadFile) -> bytes:
+    data = await file.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File is too large (25 MB max).")
+    return data
+
+
+def _plain_filename(value: str | None, fallback: str) -> str:
+    """Keep only the browser-supplied base filename for the audit record."""
+    filename = (value or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    return filename or fallback
+
+
+def _file_type(filename: str, fallback: str = "UNKNOWN") -> str:
+    suffix = Path(filename).suffix.lstrip(".").upper()
+    return suffix or fallback
+
+
+def _created_by(request: Request) -> str:
+    return (
+        getattr(request.state, "created_by", None)
+        or getattr(request.state, "sam_account_name", None)
+        or getattr(request.state, "remote_user", None)
+        or "Anonymous"
+    )
+
+
+def _record_file_activity(
+    request: Request, *, filename: str, file_type: str, action: str
+) -> None:
+    try:
+        record_file_activity(
+            filename=filename,
+            file_type=file_type,
+            action=action,
+            created_by=_created_by(request),
+        )
+    except (OSError, SQLAlchemyError, ValueError) as exc:
+        logger.exception("Could not record %s activity for %s", action, filename)
+        raise HTTPException(
+            status_code=503,
+            detail="The file was processed but its activity could not be recorded.",
+        ) from exc
+
+
+@router.post("/parse", response_model=ParseResponse)
+async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse:
+    """Parse KMZ/KML pins, restoring editor state from app-generated files."""
+    data = await _read_limited(file)
+    filename = _plain_filename(file.filename, "unnamed-upload")
+    try:
+        pins, skipped = parse_upload(filename, data)
+    except ParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _record_file_activity(
+        request,
+        filename=filename,
+        file_type=_file_type(filename),
+        action="upload",
+    )
+    return ParseResponse(pins=pins, file_name=filename, skipped=skipped)
+
+
+@router.post("/parse-csv", response_model=ParseCsvResponse)
+async def parse_csv(request: Request, file: UploadFile = File(...)) -> ParseCsvResponse:
+    """Parse a (Street, City, State) CSV into address rows for geocoding.
+
+    Geocoding itself happens in the browser with the Maps JS SDK — same API
+    key and quota behavior as the original macro.
+    """
+    data = await _read_limited(file)
+    response = ParseCsvResponse(rows=parse_csv_bytes(data))
+    filename = _plain_filename(file.filename, "unnamed.csv")
+    _record_file_activity(
+        request,
+        filename=filename,
+        file_type=_file_type(filename, "CSV"),
+        action="upload",
+    )
+    return response
+
+
+@router.post("/generate")
+def generate(payload: GenerateRequest, request: Request) -> Response:
+    """Build the KMZ and return it as a download."""
+    if not payload.pins:
+        raise HTTPException(status_code=422, detail="No pins to export.")
+    kmz = build_kmz(payload.pins)
+    filename = f"{payload.file_name or 'Output'}.kmz"
+    _record_file_activity(
+        request,
+        filename=filename,
+        file_type="KMZ",
+        action="download",
+    )
+    return Response(
+        content=kmz,
+        media_type="application/vnd.google-earth.kmz",
+        headers={
+            # RFC 5987 encoding — filenames contain spaces/brackets/commas
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"
+        },
+    )
+
+
+@router.post("/usage")
+def usage(event: UsageEvent, request: Request) -> dict:
+    """Anonymous usage ping (replaces the macro's Firebase logging).
+
+    Appends the legacy first-visit event to JSONL. File activity is stored
+    separately in PostgreSQL by the parse and generate endpoints.
+    """
+    settings = get_settings()
+    try:
+        path = Path(settings.usage_log_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "name": (event.name or "Anonymous").strip()[:40] or "Anonymous",
+        }
+        # When the NTLM/LDAP middleware knows who this is, stamp the record.
+        detected = getattr(request.state, "created_by", None) or getattr(
+            request.state, "sam_account_name", None
+        )
+        if detected:
+            record["user"] = detected
+            # Keep stable Windows keys in the legacy usage diagnostics too.
+            sam = getattr(request.state, "sam_account_name", None)
+            remote_user = getattr(request.state, "remote_user", None)
+            if sam:
+                record["samAccountName"] = sam
+            if remote_user:
+                record["remoteUser"] = remote_user
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record) + "\n")
+        return {"ok": True}
+    except OSError:
+        return {"ok": False}

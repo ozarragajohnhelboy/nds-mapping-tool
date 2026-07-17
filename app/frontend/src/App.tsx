@@ -1,0 +1,824 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
+import { loadGoogleMaps } from "./maps";
+import { buildNames, countByType } from "./naming";
+import type { AppConfig, CurrentUser, PendingPlace, Pin, PinType } from "./types";
+import { newPin, withClientId } from "./types";
+import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
+import { MapCanvas } from "./components/MapCanvas";
+import { NAME_KEY, NameBanner } from "./components/NameBanner";
+import { PinPanel } from "./components/PinPanel";
+import { SearchPanel } from "./components/SearchPanel";
+import { SettingsPanel } from "./components/SettingsPanel";
+import { Toasts, type Toast, type ToastKind } from "./components/Toasts";
+import { UploadPanel } from "./components/UploadPanel";
+import {
+  IconAlert,
+  IconChevronLeft,
+  IconChevronRight,
+  IconDownload,
+  IconList,
+  IconMoon,
+  IconPin,
+  IconSpinner,
+  IconSun,
+  IconUser,
+} from "./components/icons";
+
+type MapsStatus = "loading" | "ready" | "error";
+type Theme = "light" | "dark";
+type MapView = "roadmap" | "satellite";
+
+const THEME_KEY = "mappingTool_theme";
+const MAP_VIEW_KEY = "mappingTool_mapView";
+const SIDEBAR_KEY = "mappingTool_sidebarCollapsed";
+
+const initialTheme = (): Theme => {
+  const saved = localStorage.getItem(THEME_KEY);
+  if (saved === "light" || saved === "dark") return saved;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+};
+
+const initialMapView = (): MapView =>
+  localStorage.getItem(MAP_VIEW_KEY) === "satellite" ? "satellite" : "roadmap";
+
+const initialSidebarCollapsed = (): boolean =>
+  localStorage.getItem(SIDEBAR_KEY) === "true";
+
+interface UploadState {
+  loaded: boolean;
+  busy: boolean;
+  error: boolean;
+  message: string;
+}
+
+const IDLE_UPLOAD: UploadState = {
+  loaded: false,
+  busy: false,
+  error: false,
+  message: "No file selected. CSV format: Street, City, State.",
+};
+
+const errText = (err: unknown): string =>
+  err instanceof Error ? err.message : String(err);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function geocodeAddress(
+  geocoder: google.maps.Geocoder,
+  address: string,
+): Promise<{ ok: true; lat: number; lon: number; formatted: string } | { ok: false }> {
+  return new Promise((resolve) => {
+    geocoder.geocode({ address }, (results, status) => {
+      const first = results?.[0];
+      if (status === "OK" && first) {
+        resolve({
+          ok: true,
+          lat: first.geometry.location.lat(),
+          lon: first.geometry.location.lng(),
+          formatted: first.formatted_address ?? address,
+        });
+      } else {
+        resolve({ ok: false });
+      }
+    });
+  });
+}
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [mapView, setMapView] = useState<MapView>(initialMapView);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(initialSidebarCollapsed);
+  const [desktopSidebarLayout, setDesktopSidebarLayout] = useState(
+    () => window.matchMedia("(min-width: 881px)").matches,
+  );
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [configError, setConfigError] = useState("");
+
+  const [pins, setPins] = useState<Pin[]>([]);
+  const [region, setRegion] = useState("");
+  const [fileName, setFileName] = useState("");
+
+  const [mapsStatus, setMapsStatus] = useState<MapsStatus>("loading");
+  const [mapsError, setMapsError] = useState("");
+  const [pendingPlace, setPendingPlace] = useState<PendingPlace | null>(null);
+  const [searchClearSignal, setSearchClearSignal] = useState(0);
+
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
+  const [focusPinId, setFocusPinId] = useState<string | null>(null);
+  const [focusPinSignal, setFocusPinSignal] = useState(0);
+  const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
+  const [uploadState, setUploadState] = useState<UploadState>(IDLE_UPLOAD);
+  const [generating, setGenerating] = useState(false);
+  const [successMessage, setSuccessMessage] = useState("");
+
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const [showNameBanner, setShowNameBanner] = useState(false);
+  // undefined = detection still running; null = nobody detectable.
+  const [currentUser, setCurrentUser] = useState<CurrentUser | null | undefined>(undefined);
+
+  const mapInstanceRef = useRef<google.maps.Map | null>(null);
+  const locationsSectionRef = useRef<HTMLDivElement>(null);
+  const exportSectionRef = useRef<HTMLDivElement>(null);
+  const [mapTick, setMapTick] = useState(0);
+  const toastSeq = useRef(0);
+  const sidebarIsCollapsed = sidebarCollapsed && desktopSidebarLayout;
+
+  const toast = useCallback((kind: ToastKind, text: string) => {
+    const id = ++toastSeq.current;
+    setToasts((prev) => [...prev, { id, kind, text }]);
+    window.setTimeout(
+      () => setToasts((prev) => prev.filter((t) => t.id !== id)),
+      5000,
+    );
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    localStorage.setItem(THEME_KEY, theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem(MAP_VIEW_KEY, mapView);
+  }, [mapView]);
+
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_KEY, String(sidebarCollapsed));
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 881px)");
+    const syncLayout = () => setDesktopSidebarLayout(media.matches);
+    media.addEventListener("change", syncLayout);
+    return () => media.removeEventListener("change", syncLayout);
+  }, []);
+
+  const openSidebarSection = (section: "locations" | "export") => {
+    setSidebarCollapsed(false);
+    window.setTimeout(() => {
+      const target = section === "locations" ? locationsSectionRef.current : exportSectionRef.current;
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 380);
+  };
+
+  // ── Boot: load config, then Google Maps ─────────────────────────────
+  useEffect(() => {
+    fetchConfig()
+      .then((cfg) => {
+        setConfig(cfg);
+        setRegion(cfg.defaultRegion);
+        setFileName(cfg.defaultFilenameTemplate);
+      })
+      .catch((err) => setConfigError(errText(err)));
+  }, []);
+
+  useEffect(() => {
+    if (!config) return;
+    let cancelled = false;
+    const fail = (message: string) => {
+      if (!cancelled) {
+        setMapsStatus("error");
+        setMapsError(message);
+      }
+    };
+    loadGoogleMaps(config.googleMapsApiKey, fail)
+      .then(() => {
+        if (!cancelled) setMapsStatus("ready");
+      })
+      .catch((err) => fail(errText(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, [config]);
+
+  // Auto-detect the signed-in Windows user (NTLM + LDAP, as in bt-upload-app).
+  useEffect(() => {
+    let cancelled = false;
+    fetchCurrentUser().then((user) => {
+      if (!cancelled) setCurrentUser(user);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Usage ping once per browser session. When the Windows user was detected,
+  // their AD name is used and the manual first-visit banner never appears;
+  // otherwise fall back to the original ask-once banner flow.
+  useEffect(() => {
+    if (!config || currentUser === undefined) return;
+    const detected = currentUser?.displayName || currentUser?.samAccountName || null;
+    const stored = localStorage.getItem(NAME_KEY);
+    if (detected) {
+      setShowNameBanner(false);
+      if (!sessionStorage.getItem("mappingTool_usagePinged")) {
+        sessionStorage.setItem("mappingTool_usagePinged", "1");
+        postUsage(detected);
+      }
+    } else if (stored === null) {
+      setShowNameBanner(true);
+    } else if (!sessionStorage.getItem("mappingTool_usagePinged")) {
+      sessionStorage.setItem("mappingTool_usagePinged", "1");
+      postUsage(stored);
+    }
+  }, [config, currentUser]);
+
+  // The pin panel has nothing to show without pins.
+  useEffect(() => {
+    if (pins.length === 0) setPanelOpen(false);
+  }, [pins.length]);
+
+  const knownTemplates = useMemo(() => {
+    if (!config) return new Set<string>();
+    return new Set([
+      config.defaultFilenameTemplate,
+      ...config.regions.map((r) => r.filenameTemplate),
+    ]);
+  }, [config]);
+
+  const getMap = useCallback(() => mapInstanceRef.current, []);
+  const handleMapReady = useCallback((map: google.maps.Map) => {
+    mapInstanceRef.current = map;
+    setMapTick((n) => n + 1);
+  }, []);
+
+  if (!config) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card">
+          <div className="brand-mark brand-mark-lg">
+            <IconPin size={22} />
+          </div>
+          {configError ? (
+            <>
+              <IconAlert size={20} />
+              <strong>Backend unreachable</strong>
+              <p>{configError}</p>
+              <p className="hint">
+                Start the API (docker compose up, or uvicorn app.main:app) and reload.
+              </p>
+              <button className="btn btn-primary" onClick={() => location.reload()}>
+                Retry
+              </button>
+            </>
+          ) : (
+            <>
+              <IconSpinner size={20} />
+              <span>Loading configuration…</span>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const regionInfo =
+    config.regions.find((r) => r.key === region) ?? config.regions[0];
+  const counts = countByType(pins);
+  const names = buildNames(pins);
+  const userLabel = currentUser?.displayName || currentUser?.samAccountName || "";
+
+  // ── Pin operations ──────────────────────────────────────────────────
+  const patchPin = (id: string, patch: Partial<Pin>) => {
+    setPins((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  };
+
+  // Parity with v3 updatePinType(): switching type resets the speed flag.
+  const changePinType = (id: string, type: PinType) => {
+    setPins((prev) =>
+      prev.map((p) =>
+        p.id === id
+          ? {
+              ...p,
+              type,
+              speedRequest: false,
+              otherColorKey: p.otherColorKey || config.defaultOtherKey,
+            }
+          : p,
+      ),
+    );
+  };
+
+  const deletePin = (id: string) => {
+    const pin = pins.find((p) => p.id === id);
+    setPins((prev) => prev.filter((p) => p.id !== id));
+    if (pin) toast("info", `Removed “${pin.origName}”. Remaining pins renumber automatically.`);
+  };
+
+  const addSearchPin = () => {
+    if (!pendingPlace) return;
+    setPins((prev) => [
+      ...prev,
+      newPin(pendingPlace.lat, pendingPlace.lon, pendingPlace.name, config.defaultOtherKey),
+    ]);
+    setPendingPlace(null);
+    setSearchClearSignal((n) => n + 1);
+    setPanelOpen(true);
+  };
+
+  const bulkApply = (type: PinType, otherColorKey: string, otherLabel: string) => {
+    if (pins.length === 0) return;
+    setConfirm({
+      title: `Set all pins to ${type}?`,
+      message: `Set all ${pins.length} pin${pins.length !== 1 ? "s" : ""} to ${type}? Any individual pin types already set will be overwritten.`,
+      confirmLabel: `Set all to ${type}`,
+      onConfirm: () => {
+        setPins((prev) =>
+          prev.map((p) => ({
+            ...p,
+            type,
+            speedRequest: false,
+            // v3 parity: OTHER applies the same color and label (even blank,
+            // which clears existing labels) to every pin.
+            ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
+          })),
+        );
+        toast("success", `All pins set to ${type}.`);
+      },
+    });
+  };
+
+  const clearAllPins = () => {
+    if (pins.length === 0) return;
+    setConfirm({
+      title: "Clear all pins?",
+      message: `Clear all ${pins.length} pin${pins.length !== 1 ? "s" : ""}? This can't be undone.`,
+      confirmLabel: "Clear pins",
+      danger: true,
+      onConfirm: () => {
+        setPins([]);
+        setUploadState(IDLE_UPLOAD);
+        setSuccessMessage("");
+        setPanelOpen(false);
+      },
+    });
+  };
+
+  // ── Region / filename ───────────────────────────────────────────────
+  const changeRegion = (key: string) => {
+    // v3 parity: switching region resets every pin's count-type selection,
+    // and swaps the filename template only if the user hasn't customized it.
+    setPins((prev) => prev.map((p) => ({ ...p, atrSubtypeSelect: "" })));
+    const next = config.regions.find((r) => r.key === key);
+    setFileName((prev) =>
+      knownTemplates.has(prev) && next ? next.filenameTemplate : prev,
+    );
+    setRegion(key);
+  };
+
+  // ── Upload handling ─────────────────────────────────────────────────
+  const handleFile = (file: File) => {
+    if (uploadState.busy) return; // one import at a time (CSV geocoding is long-running)
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".kmz") || lower.endsWith(".kml")) {
+      if (pins.length > 0) {
+        setConfirm({
+          title: "Replace current pins?",
+          message: `Loading “${file.name}” will replace your ${pins.length} current pin${pins.length !== 1 ? "s" : ""}.`,
+          confirmLabel: "Replace pins",
+          danger: true,
+          onConfirm: () => void importKmzKml(file),
+        });
+      } else {
+        void importKmzKml(file);
+      }
+    } else if (lower.endsWith(".csv")) {
+      void importCsv(file);
+    } else {
+      setUploadState({
+        loaded: false,
+        busy: false,
+        error: true,
+        message: "⚠ Unsupported file type — please use .kmz, .kml, or .csv",
+      });
+    }
+  };
+
+  async function importKmzKml(file: File) {
+    setUploadState({ loaded: false, busy: true, error: false, message: `Parsing ${file.name}…` });
+    try {
+      const result = await parseFile(file);
+      const loadedPins = result.pins.map(withClientId);
+      setPins(loadedPins);
+      setSuccessMessage("");
+      setPanelOpen(loadedPins.length > 0);
+      if (loadedPins.length === 0) {
+        setUploadState({
+          loaded: false,
+          busy: false,
+          error: true,
+          message: `⚠ No point placemarks found in ${file.name}.`,
+        });
+        return;
+      }
+      setUploadState({
+        loaded: true,
+        busy: false,
+        error: false,
+        message: `✓ Loaded ${loadedPins.length} pin${loadedPins.length !== 1 ? "s" : ""} from ${file.name}`,
+      });
+      toast("success", `Loaded ${loadedPins.length} pins from ${file.name}.`);
+      if (result.skipped > 0) {
+        toast("info", `${result.skipped} placemark${result.skipped !== 1 ? "s" : ""} had unusable coordinates and were skipped.`);
+      }
+    } catch (err) {
+      setUploadState({ loaded: false, busy: false, error: true, message: `⚠ ${errText(err)}` });
+      toast("error", errText(err));
+    }
+  }
+
+  async function importCsv(file: File) {
+    if (mapsStatus !== "ready") {
+      setUploadState({
+        loaded: false,
+        busy: false,
+        error: true,
+        message: "⚠ Google Maps isn't available yet — CSV geocoding needs it. Try again shortly.",
+      });
+      return;
+    }
+    setUploadState({ loaded: true, busy: true, error: false, message: `Reading ${file.name}…` });
+    try {
+      const { rows } = await parseCsvFile(file);
+      if (rows.length === 0) {
+        setUploadState({ loaded: false, busy: false, error: true, message: "⚠ That CSV looks empty." });
+        return;
+      }
+      const geocoder = new google.maps.Geocoder();
+      const added: Pin[] = [];
+      const failed: string[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        setUploadState({
+          loaded: true,
+          busy: true,
+          error: false,
+          message: `Geocoding ${i + 1}/${rows.length}: ${rows[i].address}`,
+        });
+        const result = await geocodeAddress(geocoder, rows[i].address);
+        if (result.ok) {
+          added.push(newPin(result.lat, result.lon, result.formatted, config!.defaultOtherKey));
+        } else {
+          failed.push(rows[i].address);
+        }
+        // Brief pacing between requests to stay well under quota limits.
+        await sleep(200);
+      }
+      setPins((prev) => [...prev, ...added]);
+      if (added.length > 0) setPanelOpen(true);
+      let message = `✓ ${added.length} location${added.length !== 1 ? "s" : ""} added.`;
+      if (failed.length > 0) {
+        message += ` ${failed.length} failed: ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? "…" : ""}`;
+      }
+      setUploadState({ loaded: added.length > 0, busy: false, error: failed.length > 0, message });
+      toast(failed.length > 0 ? "info" : "success", message.replace(/^✓ /, ""));
+    } catch (err) {
+      setUploadState({ loaded: false, busy: false, error: true, message: `⚠ ${errText(err)}` });
+      toast("error", errText(err));
+    }
+  }
+
+  // ── Generate ────────────────────────────────────────────────────────
+  async function handleGenerate() {
+    if (pins.length === 0) return;
+    setSuccessMessage("");
+    setGenerating(true);
+    try {
+      const outName = fileName.trim() || "Output";
+      const blob = await generateKmz(pins, region, outName);
+      downloadBlob(blob, `${outName}.kmz`);
+      const message =
+        `✓ Saved as ${outName}.kmz — ${counts.TMC} TMC, ${counts.ATR} ATR` +
+        (counts.OTHER ? `, ${counts.OTHER} Other` : "");
+      setSuccessMessage(message);
+      toast("success", "KMZ generated and downloaded.");
+    } catch (err) {
+      toast("error", `Generate failed: ${errText(err)}`);
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  return (
+    <div className={`app ${sidebarIsCollapsed ? "sidebar-collapsed" : ""}`}>
+      <header className="app-header">
+        <div className="sidebar-brand">
+          <div className="brand-mark">
+            <IconPin size={18} />
+          </div>
+          <div className="brand-text">
+            <div className="brand-name">NDS</div>
+            <div className="brand-sub">Field Mapping</div>
+          </div>
+          <span className="badge badge-version">v{config.version}</span>
+          <button
+            className="sidebar-toggle"
+            type="button"
+            aria-controls="project-sidebar"
+            aria-expanded={!sidebarIsCollapsed}
+            aria-label={sidebarIsCollapsed ? "Show project setup" : "Hide project setup"}
+            title={sidebarIsCollapsed ? "Show project setup" : "Hide project setup"}
+            onClick={() => setSidebarCollapsed((current) => !current)}
+          >
+            {sidebarIsCollapsed ? <IconChevronRight size={17} /> : <IconChevronLeft size={17} />}
+          </button>
+        </div>
+
+        <div className="header-title">
+          <div className="header-title-copy">
+            <span className="header-eyebrow">Workspace</span>
+            <h1 className="page-title">Build your KMZ</h1>
+          </div>
+        </div>
+        <div className="header-stats" aria-label="Project status">
+          <div className="status-copy">
+            <span className={`status-dot ${pins.length > 0 ? "is-ready" : ""}`} />
+            {pins.length > 0 ? "Ready to configure" : "Waiting for locations"}
+          </div>
+          <span className="header-divider" />
+          <span className="header-region">{regionInfo.label}</span>
+          <button
+            className="btn btn-header"
+            disabled={pins.length === 0}
+            onClick={() => setPanelOpen(true)}
+          >
+            <IconList size={15} />
+            {pins.length} pin{pins.length !== 1 ? "s" : ""}
+          </button>
+        </div>
+      </header>
+
+      <div className="workspace">
+        <aside id="project-sidebar" className="sidebar">
+          <nav className="sidebar-rail" aria-label="Project setup shortcuts">
+            <button
+              type="button"
+              className="sidebar-rail-action"
+              aria-label="Open Add locations"
+              title="Add locations"
+              onClick={() => openSidebarSection("locations")}
+            >
+              <IconPin size={18} />
+              <span>Add</span>
+            </button>
+            <button
+              type="button"
+              className="sidebar-rail-action"
+              aria-label="Open Configure and export"
+              title="Configure & export"
+              onClick={() => openSidebarSection("export")}
+            >
+              <IconDownload size={18} />
+              <span>Export</span>
+            </button>
+          </nav>
+          <div className="sidebar-intro" aria-hidden={sidebarIsCollapsed} inert={sidebarIsCollapsed}>
+            <div className="sidebar-intro-copy">
+              <span className="eyebrow">Project setup</span>
+              <h2>From locations to KMZ</h2>
+              <p>Add locations, choose their study types, then export a file ready for Google Earth.</p>
+            </div>
+            <div className="progress-track" aria-label="Two-step workflow">
+              <span className="progress-line" />
+              <div className="progress-step is-active">
+                <span>1</span>
+                <small>Locations</small>
+              </div>
+              <div className={`progress-step ${pins.length > 0 ? "is-active" : ""}`}>
+                <span>2</span>
+                <small>Export</small>
+              </div>
+            </div>
+          </div>
+
+          <div className="sidebar-scroll" aria-hidden={sidebarIsCollapsed} inert={sidebarIsCollapsed}>
+            <div className="workflow-section" ref={locationsSectionRef}>
+              <div className="sidebar-step">
+                <span className="step-num">1</span>
+                <div>
+                  <strong>Add locations</strong>
+                  <small>Search one at a time or import a file</small>
+                </div>
+              </div>
+              <SearchPanel
+                mapsStatus={mapsStatus}
+                mapsError={mapsError}
+                pendingPlace={pendingPlace}
+                clearSignal={searchClearSignal}
+                mapTick={mapTick}
+                getMap={getMap}
+                onPlaceSelected={setPendingPlace}
+                onAdd={addSearchPin}
+              />
+              <div className="panel-divider"><span>or import</span></div>
+              <UploadPanel
+                loaded={uploadState.loaded}
+                busy={uploadState.busy}
+                statusMessage={uploadState.message}
+                statusIsError={uploadState.error}
+                onFile={handleFile}
+              />
+            </div>
+
+            <div
+              className={`workflow-section ${pins.length === 0 ? "is-locked" : ""}`}
+              ref={exportSectionRef}
+            >
+              <div className="sidebar-step">
+                <span className="step-num">2</span>
+                <div>
+                  <strong>Configure &amp; export</strong>
+                  <small>Set the region, tags and output name</small>
+                </div>
+              </div>
+              <SettingsPanel
+                config={config}
+                region={region}
+                fileName={fileName}
+                pinCount={pins.length}
+                generating={generating}
+                successMessage={successMessage}
+                onRegionChange={changeRegion}
+                onFileNameChange={setFileName}
+                onResetFileName={() => setFileName(regionInfo.filenameTemplate)}
+                onBulkApply={bulkApply}
+                onGenerate={() => void handleGenerate()}
+              />
+            </div>
+          </div>
+
+          <footer className="sidebar-footer">
+            <div className="sidebar-user-slot">
+              {userLabel !== "" && (
+                <div
+                  className="sidebar-user"
+                  title={`Signed in as ${currentUser?.remoteUser ?? userLabel} (auto-detected from Windows)`}
+                >
+                  <span className="sidebar-user-avatar" aria-hidden="true">
+                    <IconUser size={13} />
+                  </span>
+                  <span className="sidebar-user-text">
+                    <span className="sidebar-user-name">{userLabel}</span>
+                    <span className="sidebar-user-sub">
+                      {currentUser?.displayName && currentUser?.samAccountName
+                        ? currentUser.samAccountName
+                        : "Windows account"}
+                    </span>
+                  </span>
+                </div>
+              )}
+            </div>
+            <button
+              className="theme-toggle"
+              type="button"
+              aria-label={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+              title={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+              onClick={() => setTheme((current) => current === "light" ? "dark" : "light")}
+            >
+              <span className="theme-toggle-track" aria-hidden="true">
+                <IconSun size={13} className="theme-icon theme-icon-sun" />
+                <IconMoon size={13} className="theme-icon theme-icon-moon" />
+                <span className="theme-toggle-thumb" />
+              </span>
+              <span className="theme-toggle-label">{theme === "light" ? "Light" : "Dark"}</span>
+            </button>
+          </footer>
+        </aside>
+
+        <main className="main">
+
+        <section className="content">
+          {showNameBanner && (
+            <NameBanner
+              onDone={(name) => {
+                setShowNameBanner(false);
+                sessionStorage.setItem("mappingTool_usagePinged", "1");
+                postUsage(name);
+              }}
+            />
+          )}
+
+          <div className="map-shell">
+            <div className="map-toolbar">
+              <div>
+                <span className="eyebrow">Live map</span>
+                <div className="map-toolbar-title">{regionInfo.label} project</div>
+              </div>
+              <div className="map-toolbar-actions">
+                <div className="map-view-toggle" role="group" aria-label="Map view">
+                  <button
+                    type="button"
+                    className={mapView === "roadmap" ? "is-active" : ""}
+                    aria-pressed={mapView === "roadmap"}
+                    onClick={() => setMapView("roadmap")}
+                  >
+                    Map
+                  </button>
+                  <button
+                    type="button"
+                    className={mapView === "satellite" ? "is-active" : ""}
+                    aria-pressed={mapView === "satellite"}
+                    onClick={() => setMapView("satellite")}
+                  >
+                    Satellite
+                  </button>
+                </div>
+                <div className="legend-chips" aria-label="Pin counts by study type">
+                  <span className={`chip ${counts.TMC ? "" : "chip-muted"}`}>
+                    <i className="dot dot-tmc" /> TMC <b>{counts.TMC}</b>
+                  </span>
+                  <span className={`chip ${counts.ATR ? "" : "chip-muted"}`}>
+                    <i className="dot dot-atr" /> ATR <b>{counts.ATR}</b>
+                  </span>
+                  <span className={`chip ${counts.OTHER ? "" : "chip-muted"}`}>
+                    <i className="dot dot-other" /> Other <b>{counts.OTHER}</b>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="map-area">
+            <MapCanvas
+              mapsStatus={mapsStatus}
+              mapsError={mapsError}
+              pins={pins}
+              pendingPlace={pendingPlace}
+              defaultOtherKey={config.defaultOtherKey}
+              theme={theme}
+              mapView={mapView}
+              sidebarCollapsed={sidebarIsCollapsed}
+              panelOpen={panelOpen}
+              hoveredPinId={hoveredPinId}
+              focusPinId={focusPinId}
+              focusPinSignal={focusPinSignal}
+              onMapReady={handleMapReady}
+              onMarkerDragState={setDraggingPinId}
+              onMarkerDragged={(id, lat, lon) => patchPin(id, { lat, lon })}
+              onMarkerClick={(id) => {
+                setPanelOpen(true);
+                setHighlightId(id);
+              }}
+            />
+
+            {!panelOpen && pins.length > 0 && (
+              <button className="pin-reopen" onClick={() => setPanelOpen(true)}>
+                <IconList size={14} /> Show pins ({pins.length})
+              </button>
+            )}
+
+            <PinPanel
+              open={panelOpen}
+              pins={pins}
+              region={regionInfo}
+              config={config}
+              highlightId={highlightId}
+              draggingId={draggingPinId}
+              onClose={() => {
+                setPanelOpen(false);
+                setHoveredPinId(null);
+              }}
+              onClearAll={clearAllPins}
+              onPatchPin={patchPin}
+              onTypeChange={changePinType}
+              onDeletePin={deletePin}
+              onPinHover={setHoveredPinId}
+              onPinFocus={(id) => {
+                setFocusPinId(id);
+                setFocusPinSignal((signal) => signal + 1);
+              }}
+              onHighlightDone={() => setHighlightId(null)}
+            />
+            </div>
+          </div>
+
+          <div className="name-strip" aria-hidden={pins.length === 0}>
+            {pins.length > 0 && (
+              <span className="name-strip-text" title={names.join(" · ")}>
+                <strong>Export preview</strong> {names.slice(0, 4).join(" · ")}
+                {names.length > 4 ? ` · +${names.length - 4} more` : ""}
+              </span>
+            )}
+          </div>
+        </section>
+        </main>
+      </div>
+
+      <Toasts toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
+      <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+    </div>
+  );
+}

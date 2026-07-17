@@ -1,0 +1,133 @@
+export type PinType = "TMC" | "ATR" | "OTHER";
+
+export interface Pin {
+  /** Client-side id for React keys and marker bookkeeping (not sent meaning to backend). */
+  id: string;
+  lat: number;
+  lon: number;
+  origName: string;
+  type: PinType;
+  label: string;
+  persons: number;
+  tmcDuration: string;
+  atrSubtypeSelect: string;
+  atrDurationCustom: string;
+  speedRequest: boolean;
+  otherColorKey: string;
+  /** Optional suffix override after the dash, used only for OTHER pins. */
+  otherSuffix: string;
+}
+
+/** Pin as returned by POST /api/parse (no client id yet). */
+export type ServerPin = Omit<Pin, "id">;
+
+export interface RegionInfo {
+  key: string;
+  label: string;
+  atrSubtypes: string[];
+  filenameTemplate: string;
+  hideAtrDuration: boolean;
+  allowSpeedToggle: boolean;
+}
+
+export interface OtherPreset {
+  key: string;
+  label: string;
+  hex: string;
+}
+
+export interface AppConfig {
+  version: string;
+  googleMapsApiKey: string;
+  defaultRegion: string;
+  defaultFilenameTemplate: string;
+  polygonRadiusMeters: number;
+  defaultOtherKey: string;
+  otherPinPresets: OtherPreset[];
+  regions: RegionInfo[];
+}
+
+export interface CsvRow {
+  street: string;
+  city: string;
+  state: string;
+  address: string;
+}
+
+export interface PendingPlace {
+  lat: number;
+  lon: number;
+  name: string;
+}
+
+/** Auto-detected Windows user from GET /api/me (NTLM handshake + LDAP). */
+export interface CurrentUser {
+  authenticated: boolean;
+  /** Full name from Active Directory (e.g. "Gabriel Ayra Reyes"), if found. */
+  displayName: string | null;
+  /** Windows account name (e.g. "nds-26013"). */
+  samAccountName: string | null;
+  remoteUser: string | null;
+  source: string | null;
+  createdBy: string | null;
+  email: string;
+  distinguishedName: string | null;
+  memberOf: string[];
+}
+
+export const TYPE_ACCENTS: Record<PinType, string> = {
+  TMC: "#FFD700",
+  ATR: "#e05555",
+  OTHER: "#8E44AD",
+};
+
+const newId = (): string =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `pin-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+export function newPin(
+  lat: number,
+  lon: number,
+  origName: string,
+  defaultOtherKey: string,
+): Pin {
+  return {
+    id: newId(),
+    lat,
+    lon,
+    origName,
+    type: "TMC",
+    label: "",
+    persons: 1,
+    tmcDuration: "",
+    atrSubtypeSelect: "",
+    atrDurationCustom: "",
+    speedRequest: false,
+    otherColorKey: defaultOtherKey,
+    otherSuffix: "",
+  };
+}
+
+export function withClientId(pin: ServerPin): Pin {
+  return { ...pin, otherSuffix: pin.otherSuffix ?? "", id: newId() };
+}
+
+/** Google Earth stock pushpin, used for both the live map and the exported KMZ. */
+export function pushpinUrl(key: string): string {
+  return `https://maps.google.com/mapfiles/kml/pushpin/${key}-pushpin.png`;
+}
+
+export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
+  if (pin.type === "OTHER") return pushpinUrl(pin.otherColorKey || defaultOtherKey);
+  if (pin.type === "TMC") return pushpinUrl("ylw");
+  return pushpinUrl(pin.speedRequest ? "grn" : "red");
+}
+
+/** Accent color for a pin's card border / legend chip. */
+export function pinAccentHex(pin: Pin, presets: OtherPreset[], defaultOtherKey: string): string {
+  if (pin.type === "TMC") return TYPE_ACCENTS.TMC;
+  if (pin.type === "ATR") return pin.speedRequest ? "#3db87a" : "#e05555";
+  const key = pin.otherColorKey || defaultOtherKey;
+  return presets.find((p) => p.key === key)?.hex ?? TYPE_ACCENTS.OTHER;
+}

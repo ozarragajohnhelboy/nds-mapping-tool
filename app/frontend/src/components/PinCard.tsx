@@ -1,0 +1,226 @@
+import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
+import { pinAccentHex } from "../types";
+import { IconPin, IconX } from "./icons";
+
+interface Props {
+  pin: Pin;
+  name: string;
+  region: RegionInfo;
+  presets: OtherPreset[];
+  defaultOtherKey: string;
+  highlighted: boolean;
+  dragging: boolean;
+  onPatch: (patch: Partial<Pin>) => void;
+  onTypeChange: (type: PinType) => void;
+  onDelete: () => void;
+  onHover: (hovered: boolean) => void;
+  onFocusMap: () => void;
+}
+
+export function PinCard({
+  pin,
+  name,
+  region,
+  presets,
+  defaultOtherKey,
+  highlighted,
+  dragging,
+  onPatch,
+  onTypeChange,
+  onDelete,
+  onHover,
+  onFocusMap,
+}: Props) {
+  const accent = pinAccentHex(pin, presets, defaultOtherKey);
+
+  return (
+    <div
+      className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""}`}
+      style={{ borderLeftColor: accent }}
+      data-pin-id={pin.id}
+      title="Click the card to focus this pin on the map"
+      onMouseEnter={() => onHover(true)}
+      onMouseLeave={() => onHover(false)}
+      onClick={(event) => {
+        const target = event.target as HTMLElement;
+        if (!target.closest("button, input, select, label")) onFocusMap();
+      }}
+    >
+      <div className="pin-card-head">
+        <div className="pin-card-title">
+          <div className="pin-name" title={`Current export name: ${name}`}>
+            {name}
+          </div>
+          {pin.origName !== name && (
+            <div className="pin-origin" title={`Imported as ${pin.origName}`}>
+              Source: {pin.origName}
+            </div>
+          )}
+          <div className="coord-text">
+            {pin.lat.toFixed(6)}, {pin.lon.toFixed(6)}
+          </div>
+        </div>
+        <button
+          className="icon-btn pin-focus-btn"
+          title="Focus this pin on the map"
+          aria-label={`Focus ${name} on the map`}
+          onClick={onFocusMap}
+        >
+          <IconPin size={13} />
+        </button>
+        <select
+          className="tag-select"
+          value={pin.type}
+          aria-label="Pin study type"
+          onChange={(event) => onTypeChange(event.target.value as PinType)}
+        >
+          <option value="TMC">TMC</option>
+          <option value="ATR">ATR</option>
+          <option value="OTHER">OTHER</option>
+        </select>
+        <button
+          className="icon-btn icon-btn-danger"
+          title="Remove this pin"
+          aria-label={`Remove pin ${name}`}
+          onClick={onDelete}
+        >
+          <IconX size={13} />
+        </button>
+      </div>
+
+      <div className="pin-card-body">
+        <div className="extra-field">
+          <label>Label (optional — defaults to “{pin.type}”)</label>
+          <input
+            className="mini-input"
+            type="text"
+            placeholder={pin.type}
+            value={pin.label}
+            onChange={(event) => onPatch({ label: event.target.value })}
+          />
+        </div>
+
+        {pin.type === "TMC" && (
+          <div className="extra-grid">
+            <div className="extra-field">
+              <label>Duration</label>
+              <input
+                className="mini-input"
+                type="text"
+                placeholder="e.g. 6HR, 48HR"
+                value={pin.tmcDuration}
+                onChange={(event) => onPatch({ tmcDuration: event.target.value })}
+              />
+            </div>
+            <div className="extra-field">
+              <label>Persons</label>
+              <input
+                className="mini-input"
+                type="number"
+                min={1}
+                value={pin.persons}
+                onChange={(event) => {
+                  const parsed = parseInt(event.target.value, 10);
+                  onPatch({ persons: Number.isNaN(parsed) || parsed < 1 ? 1 : parsed });
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {pin.type === "ATR" && (
+          <>
+            <div className="extra-grid">
+              {!region.hideAtrDuration && (
+                <div className="extra-field">
+                  <label>Duration</label>
+                  <input
+                    className="mini-input"
+                    type="text"
+                    placeholder="e.g. 48-HR, 72-HR"
+                    value={pin.atrDurationCustom}
+                    onChange={(event) => onPatch({ atrDurationCustom: event.target.value })}
+                  />
+                </div>
+              )}
+              {region.atrSubtypes.length > 0 && (
+                <div className="extra-field">
+                  <label>Count type</label>
+                  <select
+                    className="mini-select"
+                    value={pin.atrSubtypeSelect}
+                    onChange={(event) => onPatch({ atrSubtypeSelect: event.target.value })}
+                  >
+                    <option value="">— select —</option>
+                    {region.atrSubtypes.map((subtype) => (
+                      <option key={subtype} value={subtype}>
+                        {subtype}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+            {region.allowSpeedToggle && (
+              <label className={`speed-toggle ${pin.speedRequest ? "checked" : ""}`}>
+                <input
+                  type="checkbox"
+                  checked={pin.speedRequest}
+                  onChange={(event) => onPatch({ speedRequest: event.target.checked })}
+                />
+                <span>
+                  {pin.speedRequest
+                    ? "🟢 Green pin (speed requested)"
+                    : "🔴 Red pin (standard)"}
+                </span>
+              </label>
+            )}
+          </>
+        )}
+
+        {pin.type === "OTHER" && (
+          <>
+            <div className="extra-field other-suffix-field">
+              <label>Suffix (optional — defaults to automatic number)</label>
+              <div className="suffix-input-row">
+                <span aria-hidden="true">−</span>
+                <input
+                  className="mini-input"
+                  type="text"
+                  maxLength={40}
+                  placeholder={name.split("-").slice(1).join("-") || "001"}
+                  value={pin.otherSuffix}
+                  aria-label={`Name suffix for ${pin.origName}`}
+                  onChange={(event) => onPatch({ otherSuffix: event.target.value })}
+                />
+              </div>
+            </div>
+            <div className="extra-field">
+              <label>Pin color</label>
+              <div className="swatch-row" role="radiogroup" aria-label="Pin color">
+                {presets.map((preset) => (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={(pin.otherColorKey || defaultOtherKey) === preset.key}
+                    className={`swatch ${
+                      (pin.otherColorKey || defaultOtherKey) === preset.key ? "selected" : ""
+                    }`}
+                    style={{ background: preset.hex }}
+                    title={preset.label}
+                    onClick={() => onPatch({ otherColorKey: preset.key })}
+                  />
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        <div key={name} className="name-preview" title="Final name in the exported KMZ">
+          {name}
+        </div>
+      </div>
+    </div>
+  );
+}
