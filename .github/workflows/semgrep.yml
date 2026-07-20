@@ -44,9 +44,10 @@ jobs:
               --config=p/secrets \
               --config=p/dockerfile \
               --config=p/python \
-              --config=p/javascript \
+              --config=p/typescript \
               --json \
-              --output=/src/reports/semgrep-security.json
+              --output=/src/reports/semgrep-security.json \
+              /src/backend /src/frontend /src/Dockerfile /src/docker-compose.yml
 
       - name: Run Semgrep Code Quality Scan (JSON)
         if: github.event_name != 'pull_request'
@@ -61,9 +62,10 @@ jobs:
             semgrep scan \
               --config=p/default \
               --config=p/python \
-              --config=p/javascript \
+              --config=p/typescript \
               --json \
-              --output=/src/reports/semgrep-quality.json
+              --output=/src/reports/semgrep-quality.json \
+              /src/backend /src/frontend /src/Dockerfile /src/docker-compose.yml
 
       - name: PR Guard - Block on Semgrep ERROR findings
         if: github.event_name == 'pull_request'
