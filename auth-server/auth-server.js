@@ -37,7 +37,7 @@ if (!AD_BIND_USER) missing.push("AD_BIND_USER");
 if (!AD_BIND_PW)   missing.push("AD_BIND_PASSWORD");
 if (missing.length) {
   console.error("[auth-server] FATAL — missing required env var(s):", missing.join(", "));
-  console.error("[auth-server] Add them to app/.env on the server, then redeploy.");
+  console.error("[auth-server] Add them to .env on the server, then redeploy.");
   process.exit(1);
 }
 

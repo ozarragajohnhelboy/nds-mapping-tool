@@ -1,0 +1,181 @@
+name: Rolling Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  deployments: write
+  issues: write
+
+jobs:
+  deploy-dev:
+    name: Deploy DEV
+    runs-on: [self-hosted, Linux, X64]
+    environment: dev
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-dev-${{ github.ref }}
+      cancel-in-progress: true
+    env: &deploy_env
+      DEPLOY_SSH_HOST: ${{ vars.DEPLOY_SSH_HOST }}
+      DEPLOY_APP_DIR: ${{ vars.DEPLOY_APP_DIR }}
+      DEPLOY_SSH_USER: ${{ vars.DEPLOY_SSH_USER }}
+    steps: &deploy_steps
+      - name: Validate environment variables
+        run: |
+          if [ -z "${DEPLOY_SSH_HOST}" ] || [ -z "${DEPLOY_APP_DIR}" ]; then
+            echo "::error::Set Variables DEPLOY_SSH_HOST and DEPLOY_APP_DIR on this GitHub Environment."
+            exit 1
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+
+      - name: Install SSH key
+        uses: shimataro/ssh-key-action@87a8f067114a8ce263df83e9ed5c849953548bc3 # v2.8.1
+        with:
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          known_hosts: "unnecessary"
+          if_key_exists: replace
+
+      - name: Debug env vars
+        run: |
+          echo "DEPLOY_SSH_USER='${DEPLOY_SSH_USER}'"
+          echo "DEPLOY_SSH_HOST='${DEPLOY_SSH_HOST}'"
+          printf 'DEPLOY_APP_DIR (visible): [%s]\n' "${DEPLOY_APP_DIR}"
+          printf 'DEPLOY_APP_DIR (hex): ' ; printf '%s' "${DEPLOY_APP_DIR}" | hexdump -C || true
+
+      - name: Sync app to server
+        run: |
+          # 1. Run the remote directory creation command explicitly first
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "mkdir -p \"${DEPLOY_APP_DIR}\""
+          
+          # 2. Run a clean, standard rsync command without the messy --rsync-path flag
+          rsync -avz --delete \
+            --exclude '.git/' \
+            --exclude '.github/' \
+            --exclude '.venv/' \
+            --exclude '.pytest_cache/' \
+            --exclude '__pycache__/' \
+            --exclude '.vscode/' \
+            --exclude '.env/' \
+            -e "ssh -o StrictHostKeyChecking=no" \
+            ./ "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}:${DEPLOY_APP_DIR}/"
+
+      - name: Write .env on server from environment secret
+        env:
+          MAPPING_TOOL_ENV: ${{ secrets.MAPPING_TOOL_ENV }}
+        run: |
+          if [ -z "${{ env.MAPPING_TOOL_ENV }}" ]; then
+            echo "::error::Set Environment secret MAPPING_TOOL_ENV (multiline .env) for this GitHub Environment."
+            exit 1
+          fi
+          # Single quotes around 'EOF' prevent local bash expansion of secrets over SSH
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "cat > '${DEPLOY_APP_DIR}/.env' && chmod 600 '${DEPLOY_APP_DIR}/.env'" << 'EOF'
+          ${{ env.MAPPING_TOOL_ENV }}
+          EOF
+
+      - name: Stop existing stack and free ports
+        run: |
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "set -euo pipefail; cd '${DEPLOY_APP_DIR}' && docker compose -f docker-compose.yml --profile pubsub down --remove-orphans --timeout 20"
+
+      - name: Docker Compose up on server
+        id: compose_up
+        run: |
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "set -euo pipefail; cd '${DEPLOY_APP_DIR}' && echo \"Deploying ${{ github.sha }}\" && docker compose -f docker-compose.yml --profile pubsub up -d --build && docker image prune -f"
+
+      - name: Verify auth config on server
+        run: |
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "set -euo pipefail; cd '${DEPLOY_APP_DIR}' && echo \"===== .env AUTH_METHOD =====\" && (grep -E '^AUTH_METHOD=' .env || echo \"AUTH_METHOD not set in .env (defaults to proxy)\") && echo \"===== backend auth-status =====\" && (curl -fsS http://127.0.0 || true) && echo \"===== pubsub-worker health (HTTPS :443 via Apache) =====\" && (curl -fsSk \"https://127.0.0\" || echo \"HTTPS /api/gcs-events/ health check failed (rebuild apache after deploy)\")"
+
+      - name: Collect Docker diagnostics from server
+        if: ${{ always() && (steps.compose_up.outcome == 'failure' || steps.compose_up.outcome == 'cancelled') }}
+        run: |
+          ssh -o StrictHostKeyChecking=no "${DEPLOY_SSH_USER}@${DEPLOY_SSH_HOST}" "set +e; cd '${DEPLOY_APP_DIR}' || exit 0; echo \"===== docker compose ps =====\"; docker compose -f docker-compose.yml --profile pubsub ps || true; echo \"===== docker compose logs (last 300 lines per service) =====\"; docker compose -f docker-compose.yml --profile pubsub logs --no-color --tail=300 || true"
+
+  approve-test:
+    name: Approve TEST
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+    concurrency:
+      group: approve-test-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: ${{ secrets.TEST_APPROVERS }}
+          minimum-approvals: 1
+          issue-title: "Deploy ${{ github.sha }} to TEST"
+          issue-body: "Review the DEV deployment, then comment 'approve' or 'deny'."
+
+  deploy-test:
+    name: Deploy TEST
+    needs: approve-test
+    runs-on: [self-hosted, Linux, X64]
+    environment: test
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-test-${{ github.ref }}
+      cancel-in-progress: true
+    env: *deploy_env
+    steps: *deploy_steps
+
+  approve-uat:
+    name: Approve UAT
+    needs: deploy-test
+    runs-on: ubuntu-latest
+    concurrency:
+      group: approve-uat-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: ${{ secrets.UAT_APPROVERS }}
+          minimum-approvals: 1
+          issue-title: "Deploy ${{ github.sha }} to UAT"
+          issue-body: "Review the TEST deployment, then comment 'approve' or 'deny'."
+
+  deploy-uat:
+    name: Deploy UAT
+    needs: approve-uat
+    runs-on: [self-hosted, Linux, X64]
+    environment: uat
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-uat-${{ github.ref }}
+      cancel-in-progress: true
+    env: *deploy_env
+    steps: *deploy_steps
+
+  approve-prod:
+    name: Approve PROD
+    needs: deploy-uat
+    runs-on: ubuntu-latest
+    concurrency:
+      group: approve-prod-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: trstringer/manual-approval@fa642940caf8412403569b28b2db4a1df08a83a3 # v1
+        with:
+          secret: ${{ secrets.GITHUB_TOKEN }}
+          approvers: ${{ secrets.PROD_APPROVERS }}
+          minimum-approvals: 1
+          issue-title: "Deploy ${{ github.sha }} to PROD"
+          issue-body: "Review the UAT deployment, then comment 'approve' or 'deny'."
+
+  deploy-prod:
+    name: Deploy PROD
+    needs: approve-prod
+    runs-on: [self-hosted, Linux, X64]
+    environment: prod
+    timeout-minutes: 20
+    concurrency:
+      group: deploy-prod-${{ github.ref }}
+      cancel-in-progress: false
+    env: *deploy_env
+    steps: *deploy_steps

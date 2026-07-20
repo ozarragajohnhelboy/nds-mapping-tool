@@ -1,7 +1,7 @@
 """Application settings, loaded from environment variables / .env file.
 
-For local development a single `.env` at the project root (app/) is picked up
-via the "../.env" entry below (the backend runs with `backend/` as its CWD).
+For local development a single `.env` at the project root is picked up via the
+"../.env" entry below (the backend runs with `backend/` as its CWD).
 In Docker, docker-compose injects the same variables through `env_file`.
 """
 from functools import lru_cache

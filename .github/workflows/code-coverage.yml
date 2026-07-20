@@ -1,0 +1,92 @@
+﻿name: "Code Coverage Analysis"
+
+on:
+  pull_request:
+    branches: [ "main"]
+  push:
+    branches: [ "main"]
+
+jobs:
+  test-and-cover:
+    name: Coverage (${{ matrix.project }})
+    # Runs natively on your corporate devops-01 machine
+    runs-on: [self-hosted, Linux, X64]
+    
+    permissions:
+      contents: read
+
+    strategy:
+      fail-fast: false
+      matrix:
+        # Categorized by matching technology stacks
+        include:
+          - project: 'backend'
+            type: 'python'
+            dir: './backend'
+            report_path: './backend-coverage.xml'
+          - project: 'frontend'
+            type: 'vitest'
+            dir: './frontend'
+            report_path: './frontend/coverage/cobertura-coverage.xml'
+          - project: 'auth-server'
+            type: 'vitest'
+            dir: './auth-server'
+            report_path: './auth-server/coverage/cobertura-coverage.xml'
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+
+    # ==========================================
+    # PYTHON MODULES (backend)
+    # ==========================================
+    - name: Set up Python
+      if: matrix.type == 'python'
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      with:
+        python-version: '3.11'
+
+    - name: Install Python dependencies
+      if: matrix.type == 'python'
+      working-directory: ${{ matrix.dir }}
+      run: |
+        python -m pip install --upgrade pip
+        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+        pip install pytest pytest-cov
+
+    - name: Run Python Coverage
+      if: matrix.type == 'python'
+      working-directory: ${{ matrix.dir }}
+      # Outputs out-of-source Cobertura XML files to prevent monorepo conflicts
+      run: pytest --cov=./ --cov-report=xml:../${{ matrix.project }}-coverage.xml
+
+    # ==========================================
+    # NODE MODULES (Vitest + @vitest/coverage-v8)
+    # ==========================================
+    - name: Set up Node.js
+      if: matrix.type == 'vitest'
+      uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      with:
+        node-version: '24'
+
+    - name: Install Node dependencies
+      if: matrix.type == 'vitest'
+      working-directory: ${{ matrix.dir }}
+      run: npm ci
+
+    - name: Run Vitest coverage
+      if: matrix.type == 'vitest'
+      working-directory: ${{ matrix.dir }}
+      # 70% thresholds enforced in each project's vitest config
+      run: npm run test:coverage
+
+    # ==========================================
+    # PRODUCTION GRADE ARTIFACT ARCHIVING
+    # ==========================================
+    - name: Archive Coverage Reports Securely
+      uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+      with:
+        name: code-coverage-${{ matrix.project }}-${{ github.sha }}
+        path: ${{ matrix.report_path }}
+        retention-days: 14 # Keeps storage clean by auto-purging old builds after 2 weeks
+        if-no-files-found: error # Explicitly fails if tests didn't actually generate files
