@@ -14,9 +14,6 @@ services:
       # The frontend reaches the backend through nginx, not this port.
       # (Host port 8001 because another project on this machine already uses 8000.)
       - "8001:8000"
-    depends_on:
-      db:
-        condition: service_healthy
     restart: unless-stopped
 
   frontend:
