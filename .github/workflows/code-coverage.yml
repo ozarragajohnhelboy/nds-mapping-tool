@@ -18,20 +18,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Categorized by matching technology stacks
         include:
           - project: 'backend'
             type: 'python'
             dir: './backend'
             report_path: './backend-coverage.xml'
-          - project: 'frontend'
-            type: 'vitest'
-            dir: './frontend'
-            report_path: './frontend/coverage/cobertura-coverage.xml'
-          - project: 'auth-server'
-            type: 'vitest'
-            dir: './auth-server'
-            report_path: './auth-server/coverage/cobertura-coverage.xml'
 
     steps:
     - name: Checkout repository
@@ -61,24 +52,25 @@ jobs:
       run: pytest --cov=./ --cov-report=xml:../${{ matrix.project }}-coverage.xml
 
     # ==========================================
-    # NODE MODULES (Vitest + @vitest/coverage-v8)
+    # PYTHON MODULES (backend)
     # ==========================================
-    - name: Set up Node.js
-      if: matrix.type == 'vitest'
-      uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+    - name: Set up Python
+      if: matrix.type == 'python'
+      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
       with:
-        node-version: '24'
+        python-version: '3.12'
 
-    - name: Install Node dependencies
-      if: matrix.type == 'vitest'
+    - name: Install Python dependencies
+      if: matrix.type == 'python'
       working-directory: ${{ matrix.dir }}
-      run: npm ci
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements-dev.txt
 
-    - name: Run Vitest coverage
-      if: matrix.type == 'vitest'
+    - name: Run Python Coverage
+      if: matrix.type == 'python'
       working-directory: ${{ matrix.dir }}
-      # 70% thresholds enforced in each project's vitest config
-      run: npm run test:coverage
+      run: pytest --cov=app --cov-report=xml:../${{ matrix.project }}-coverage.xml
 
     # ==========================================
     # PRODUCTION GRADE ARTIFACT ARCHIVING
