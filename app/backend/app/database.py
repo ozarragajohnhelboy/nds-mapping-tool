@@ -87,11 +87,15 @@ def record_file_activity(
     *,
     filename: str,
     file_type: str,
+    file_base64: str | None,
     action: str,
     created_by: str,
     database_url: str | None = None,
 ) -> int:
-    """Insert one successful upload or download and return its row ID."""
+    """Insert one successful upload or download and return its row ID.
+
+    file_base64 is NULL when content storage is disabled (STORE_FILE_BASE64).
+    """
     clean_filename = filename.strip()
     clean_file_type = file_type.strip().upper()
     clean_action = action.strip().lower()
@@ -109,14 +113,17 @@ def record_file_activity(
         row_id = connection.execute(
             text(
                 """
-                INSERT INTO file_activity (filename, file_type, action, created_by)
-                VALUES (:filename, :file_type, :action, :created_by)
+                INSERT INTO file_activity
+                    (filename, file_type, file_base64, action, created_by)
+                VALUES
+                    (:filename, :file_type, :file_base64, :action, :created_by)
                 RETURNING id
                 """
             ),
             {
                 "filename": clean_filename,
                 "file_type": clean_file_type,
+                "file_base64": file_base64,
                 "action": clean_action,
                 "created_by": clean_created_by,
             },

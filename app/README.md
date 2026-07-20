@@ -91,6 +91,7 @@ Frontend type-safety: `npm run typecheck` (strict TypeScript; `npm run build` ru
 | `POSTGRES_PORT` | Windows/DBeaver port for local PostgreSQL. Defaults to `5433` to avoid clashing with BT Upload's `5432`. |
 | `DATABASE_URL` | PostgreSQL URL used by local scripts and future deployments. For Docker, the backend connects internally through `db:5432`; from Windows/DBeaver use `localhost:5433`. |
 | `DB_SCHEMA` | PostgreSQL schema for migrations and the `file_activity` table. Defaults to `public`. |
+| `STORE_FILE_BASE64` | `true` (default) stores each uploaded/downloaded file's content base64-encoded in `file_activity.file_base64`; `false` leaves the column `NULL` and records metadata only. |
 | `USAGE_LOG_PATH` | JSONL file for anonymous usage pings (in Docker: `/data/usage_logs.jsonl` on the `usage-data` volume). |
 | `AUTH_METHOD` | `ntlm` (default/current local behavior) or `proxy` (BT Upload's Apache Kerberos/GSSAPI production behavior). |
 | `AD_DC` / `AD_BASE_DN` / `AD_BIND_USER` / `AD_BIND_PASSWORD` | Active Directory (LDAP) connection used to turn the detected Windows login into a full display name — same values bt-upload-app uses. Leave blank to skip the lookup (the chip then shows the raw account name). |
@@ -212,8 +213,12 @@ app/
 
 The backend automatically applies pending migrations at startup. To migrate
 manually, run `python scripts/migrate.py` from `app/backend`. The
-`file_activity` table stores `filename`, `file_type`, `action`, `created_by`,
-and `created_at`; `action` is constrained to `upload` or `download`.
+`file_activity` table stores `filename`, `file_type`, `file_base64`, `action`,
+`created_by`, and `created_at`; `action` is constrained to `upload` or
+`download`. `file_base64` holds the exact file content — the uploaded KMZ/KML/
+CSV bytes or the generated KMZ download — encoded as base64. It is `NULL` for
+rows recorded before the column existed and for rows recorded while the
+`STORE_FILE_BASE64` flag is off.
 
 Only successfully parsed uploads and successfully generated downloads are
 recorded. `created_by` prefers the AD display name, then the Windows account,

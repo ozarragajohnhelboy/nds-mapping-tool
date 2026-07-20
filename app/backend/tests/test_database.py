@@ -79,9 +79,14 @@ def test_migration_runner_uses_only_idempotent_sql(monkeypatch):
     monkeypatch.setattr(database, "get_engine", lambda _url=None: engine)
 
     assert database.run_migrations("postgresql://unused") == [
-        "001_create_file_activity.sql"
+        "001_create_file_activity.sql",
+        "002_add_file_base64.sql",
     ]
     assert "CREATE TABLE IF NOT EXISTS file_activity" in engine.connection.driver_sql[0]
+    assert "file_base64 TEXT" in engine.connection.driver_sql[0]
+    assert "ADD COLUMN IF NOT EXISTS file_base64" in engine.connection.driver_sql[1]
+    # The one-time column reorder must be guarded so re-runs are no-ops.
+    assert "IF base64_position = 4 THEN" in engine.connection.driver_sql[1]
     executed_sql = "\n".join(sql for sql, _params in engine.connection.executed)
     assert "schema_migrations" not in executed_sql
 
@@ -93,6 +98,7 @@ def test_record_file_activity_normalizes_and_inserts_values(monkeypatch):
     row_id = database.record_file_activity(
         filename=" map.kmz ",
         file_type="kmz",
+        file_base64="bWFwLWJ5dGVz",
         action="DOWNLOAD",
         created_by="Gabriel Test",
     )
@@ -106,9 +112,30 @@ def test_record_file_activity_normalizes_and_inserts_values(monkeypatch):
     assert insert == {
         "filename": "map.kmz",
         "file_type": "KMZ",
+        "file_base64": "bWFwLWJ5dGVz",
         "action": "download",
         "created_by": "Gabriel Test",
     }
+
+
+def test_record_file_activity_stores_null_when_content_disabled(monkeypatch):
+    engine = FakeEngine()
+    monkeypatch.setattr(database, "get_engine", lambda _url=None: engine)
+
+    database.record_file_activity(
+        filename="map.kmz",
+        file_type="KMZ",
+        file_base64=None,
+        action="upload",
+        created_by="Gabriel Test",
+    )
+
+    insert = next(
+        params
+        for sql, params in engine.connection.executed
+        if "INSERT INTO file_activity" in sql
+    )
+    assert insert["file_base64"] is None
 
 
 def test_record_file_activity_rejects_unknown_action():
@@ -116,6 +143,7 @@ def test_record_file_activity_rejects_unknown_action():
         database.record_file_activity(
             filename="map.kmz",
             file_type="KMZ",
+            file_base64="bWFwLWJ5dGVz",
             action="delete",
             created_by="Gabriel Test",
         )

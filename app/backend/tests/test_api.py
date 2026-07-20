@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import zipfile
@@ -11,9 +12,13 @@ from app.main import create_app
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def client(tmp_path, monkeypatch, request):
     monkeypatch.setenv("USAGE_LOG_PATH", str(tmp_path / "usage.jsonl"))
     monkeypatch.setenv("WINDOWS_USER", "test-user")
+    # Indirect parametrization may supply extra env overrides, e.g.
+    # {"STORE_FILE_BASE64": "false"}.
+    for key, value in getattr(request, "param", {}).items():
+        monkeypatch.setenv(key, value)
     monkeypatch.setattr(ntlm_sso, "resolve_created_by_display_name", lambda _user: None)
     activity_records = []
     monkeypatch.setattr(
@@ -101,20 +106,25 @@ def test_generate_endpoint_returns_kmz(client):
 
 
 def test_successful_uploads_and_downloads_are_recorded(client, sample_input_kmz):
+    csv_bytes = b"Main St,Austin,TX\n"
     client.post(
         "/api/parse",
         files={"file": ("input.kmz", sample_input_kmz, "application/octet-stream")},
     )
     client.post(
         "/api/parse-csv",
-        files={"file": ("locations.csv", b"Main St,Austin,TX\n", "text/csv")},
+        files={"file": ("locations.csv", csv_bytes, "text/csv")},
     )
-    client.post(
+    generate_response = client.post(
         "/api/generate",
         json={"pins": [{"lat": 40.6, "lon": -73.9}], "fileName": "My Map"},
     )
 
-    assert client.activity_records == [
+    records = client.activity_records
+    assert [
+        {key: value for key, value in record.items() if key != "file_base64"}
+        for record in records
+    ] == [
         {
             "filename": "input.kmz", "file_type": "KMZ",
             "action": "upload", "created_by": "test-user",
@@ -128,6 +138,30 @@ def test_successful_uploads_and_downloads_are_recorded(client, sample_input_kmz)
             "action": "download", "created_by": "test-user",
         },
     ]
+    # The stored base64 must decode back to the exact bytes that moved.
+    assert base64.b64decode(records[0]["file_base64"]) == sample_input_kmz
+    assert base64.b64decode(records[1]["file_base64"]) == csv_bytes
+    assert base64.b64decode(records[2]["file_base64"]) == generate_response.content
+
+
+@pytest.mark.parametrize("client", [{"STORE_FILE_BASE64": "false"}], indirect=True)
+def test_flag_off_records_activity_without_file_content(client):
+    client.post(
+        "/api/parse-csv",
+        files={"file": ("locations.csv", b"Main St,Austin,TX\n", "text/csv")},
+    )
+    client.post(
+        "/api/generate",
+        json={"pins": [{"lat": 40.6, "lon": -73.9}], "fileName": "My Map"},
+    )
+
+    assert [record["filename"] for record in client.activity_records] == [
+        "locations.csv",
+        "My Map.kmz",
+    ]
+    assert all(
+        record["file_base64"] is None for record in client.activity_records
+    )
 
 
 def test_generate_rejects_empty_pin_list(client):
