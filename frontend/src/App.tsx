@@ -17,6 +17,7 @@ import {
   IconChevronRight,
   IconDownload,
   IconList,
+  IconLock,
   IconMoon,
   IconPin,
   IconSpinner,
@@ -623,26 +624,36 @@ export default function App() {
               className={`workflow-section ${pins.length === 0 ? "is-locked" : ""}`}
               ref={exportSectionRef}
             >
-              <div className="sidebar-step">
-                <span className="step-num">2</span>
-                <div>
-                  <strong>Configure &amp; export</strong>
-                  <small>Set the region, tags and output name</small>
+              <div className="workflow-section-body" inert={pins.length === 0}>
+                <div className="sidebar-step">
+                  <span className="step-num">2</span>
+                  <div>
+                    <strong>Configure &amp; export</strong>
+                    <small>Set the region, tags and output name</small>
+                  </div>
                 </div>
+                <SettingsPanel
+                  config={config}
+                  region={region}
+                  fileName={fileName}
+                  pinCount={pins.length}
+                  generating={generating}
+                  successMessage={successMessage}
+                  onRegionChange={changeRegion}
+                  onFileNameChange={setFileName}
+                  onResetFileName={() => setFileName(regionInfo.filenameTemplate)}
+                  onBulkApply={bulkApply}
+                  onGenerate={() => void handleGenerate()}
+                />
               </div>
-              <SettingsPanel
-                config={config}
-                region={region}
-                fileName={fileName}
-                pinCount={pins.length}
-                generating={generating}
-                successMessage={successMessage}
-                onRegionChange={changeRegion}
-                onFileNameChange={setFileName}
-                onResetFileName={() => setFileName(regionInfo.filenameTemplate)}
-                onBulkApply={bulkApply}
-                onGenerate={() => void handleGenerate()}
-              />
+              {pins.length === 0 && (
+                <div className="section-lock">
+                  <span className="section-lock-badge">
+                    <IconLock size={13} />
+                    Add a pin to unlock
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 

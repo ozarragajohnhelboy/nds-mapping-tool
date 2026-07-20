@@ -4,7 +4,6 @@ import {
   IconCheck,
   IconDownload,
   IconLayers,
-  IconLock,
   IconRotateCcw,
   IconSpinner,
 } from "./icons";
@@ -54,11 +53,6 @@ export function SettingsPanel({
     <section className={`side-panel ${locked ? "locked" : ""}`} aria-disabled={locked}>
       <h3 className="side-panel-title">
         <IconLayers size={13} /> Project settings
-        {locked && (
-          <span className="locked-tag">
-            <IconLock size={11} /> add pins first
-          </span>
-        )}
       </h3>
 
       <div className="field-group">
