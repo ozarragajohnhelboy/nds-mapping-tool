@@ -5,7 +5,7 @@ services:
     build: ./backend
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-mapping_tool}:${POSTGRES_PASSWORD:-mapping_tool}@db:5432/${POSTGRES_DB:-mapping_tool}
+      # DATABASE_URL / DB_SCHEMA come from .env.
       USAGE_LOG_PATH: /data/usage_logs.jsonl
     volumes:
       - usage-data:/data
