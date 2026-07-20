@@ -1,7 +1,5 @@
-# Package-manager caches / installed deps
-.pnpm-store/
-node_modules/
-dist/
+# Environment — contains the real API key
+.env
 
 # Python
 __pycache__/
@@ -9,15 +7,12 @@ __pycache__/
 .pytest_cache/
 .venv/
 venv/
+backend/data/
 
-# Local databases / data
-*.db
-app/mapping_tool.db
-app/backend/data/
+# Node
+node_modules/
+dist/
 
-# Secrets
-.env
-
-# OS / editor noise
+# OS/editor noise
 .DS_Store
 Thumbs.db
