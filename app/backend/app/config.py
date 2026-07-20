@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     # PostgreSQL activity database, using the same URL convention as BT Upload.
     database_url: str = ""
     db_schema: str = "public"
+    # When true, each uploaded/downloaded file's content is stored
+    # base64-encoded in file_activity.file_base64; false leaves it NULL.
+    store_file_base64: bool = True
 
     # ── Windows identity (ported from bt-upload-app) ───────────────────────
     #   "ntlm"  = browser NTLM detection on GET /api/me (local/legacy mode).

@@ -1,4 +1,5 @@
 """API routes. All endpoints live under /api (nginx proxies that prefix)."""
+import base64
 import json
 import logging
 from datetime import datetime, timezone
@@ -114,12 +115,16 @@ def _created_by(request: Request) -> str:
 
 
 def _record_file_activity(
-    request: Request, *, filename: str, file_type: str, action: str
+    request: Request, *, filename: str, file_type: str, action: str, content: bytes
 ) -> None:
+    store_content = get_settings().store_file_base64
     try:
         record_file_activity(
             filename=filename,
             file_type=file_type,
+            file_base64=(
+                base64.b64encode(content).decode("ascii") if store_content else None
+            ),
             action=action,
             created_by=_created_by(request),
         )
@@ -145,6 +150,7 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
         filename=filename,
         file_type=_file_type(filename),
         action="upload",
+        content=data,
     )
     return ParseResponse(pins=pins, file_name=filename, skipped=skipped)
 
@@ -164,6 +170,7 @@ async def parse_csv(request: Request, file: UploadFile = File(...)) -> ParseCsvR
         filename=filename,
         file_type=_file_type(filename, "CSV"),
         action="upload",
+        content=data,
     )
     return response
 
@@ -180,6 +187,7 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
         filename=filename,
         file_type="KMZ",
         action="download",
+        content=kmz,
     )
     return Response(
         content=kmz,
