@@ -40,8 +40,9 @@ def health() -> dict:
 def me(request: Request) -> dict:
     """The signed-in Windows user, resolved through the BT-compatible AD path.
 
-    In local mode NtlmSsoMiddleware supplies the browser/session identity; in
-    production mode ProxyAuthMiddleware supplies Apache's Kerberos identity.
+    Default mode: JwtAuthMiddleware has already verified the auth-server's JWT,
+    so reaching this line at all means the caller is authenticated. The legacy
+    ntlm/proxy modes fill the same request.state fields.
     """
     remote_user = getattr(request.state, "remote_user", None)
     sam = getattr(request.state, "sam_account_name", None)

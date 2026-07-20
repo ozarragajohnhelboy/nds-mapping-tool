@@ -1,4 +1,4 @@
-import base64
+﻿import base64
 import io
 import json
 import zipfile
@@ -10,11 +10,14 @@ from app import ntlm_sso, routes
 from app.config import get_settings
 from app.main import create_app
 
+from conftest import TEST_JWT_SECRET, auth_header
+
 
 @pytest.fixture
 def client(tmp_path, monkeypatch, request):
     monkeypatch.setenv("USAGE_LOG_PATH", str(tmp_path / "usage.jsonl"))
     monkeypatch.setenv("WINDOWS_USER", "test-user")
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
     # Indirect parametrization may supply extra env overrides, e.g.
     # {"STORE_FILE_BASE64": "false"}.
     for key, value in getattr(request, "param", {}).items():
@@ -27,7 +30,8 @@ def client(tmp_path, monkeypatch, request):
         lambda **record: activity_records.append(record),
     )
     get_settings.cache_clear()
-    test_client = TestClient(create_app())
+    # Every /api call needs a Bearer token now â€” sign one for the whole suite.
+    test_client = TestClient(create_app(), headers=auth_header())
     test_client.activity_records = activity_records
     yield test_client
     get_settings.cache_clear()
@@ -127,15 +131,15 @@ def test_successful_uploads_and_downloads_are_recorded(client, sample_input_kmz)
     ] == [
         {
             "filename": "input.kmz", "file_type": "KMZ",
-            "action": "upload", "created_by": "test-user",
+            "action": "upload", "created_by": "Test User",
         },
         {
             "filename": "locations.csv", "file_type": "CSV",
-            "action": "upload", "created_by": "test-user",
+            "action": "upload", "created_by": "Test User",
         },
         {
             "filename": "My Map.kmz", "file_type": "KMZ",
-            "action": "download", "created_by": "test-user",
+            "action": "download", "created_by": "Test User",
         },
     ]
     # The stored base64 must decode back to the exact bytes that moved.

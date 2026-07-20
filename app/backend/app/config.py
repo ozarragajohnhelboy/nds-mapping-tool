@@ -35,9 +35,14 @@ class Settings(BaseSettings):
     store_file_base64: bool = True
 
     # ── Windows identity (ported from bt-upload-app) ───────────────────────
-    #   "ntlm"  = browser NTLM detection on GET /api/me (local/legacy mode).
-    #   "proxy" = Apache GSSAPI/Kerberos X-Remote-User (BT Upload production mode).
-    auth_method: str = "ntlm"
+    #   "jwt"   = auth-server validates NTLM/password against AD and issues a
+    #             JWT; every /api call must carry it (BT Upload's default).
+    #   "ntlm"  = legacy browser NTLM *detection* on GET /api/me — labels work
+    #             but authenticates nothing; anonymous users still get through.
+    #   "proxy" = Apache GSSAPI/Kerberos X-Remote-User (BT Upload's Apache mode).
+    auth_method: str = "jwt"
+    # HS256 secret shared with auth-server; required when AUTH_METHOD=jwt.
+    jwt_secret: str = ""
     # The browser silently completes an NTLM handshake on GET /api/me, then
     # the Windows username is resolved to a full name via Active Directory.
     # Only /api/me challenges; every other endpoint works without identity.

@@ -13,7 +13,10 @@ stock pushpin colors, all grouped into folders exactly like the old macro.
 ```
 Browser ──► nginx (frontend container, :8080)
               ├── serves the built React app
-              └── proxies /api/* ──► FastAPI (backend container, :8000)
+              ├── proxies /auth/* ─► auth-server (Node, :3001)
+              │                        └── NTLM/password ─► Active Directory ─► JWT
+              └── proxies /api/*  ─► FastAPI (backend container, :8000)
+                                        ├── verifies the JWT on every request
                                         ├── parses KMZ/KML/CSV
                                         ├── builds names + KMZ export
                                         ├── serves config (incl. Maps key from .env)
@@ -22,10 +25,11 @@ Google Maps JS API (map, place search, geocoding) loads in the browser with the
 key the backend hands out at runtime — changing the key never needs a rebuild.
 ```
 
-For a shared company deployment, the app also supports BT Upload's production
-identity path: Apache validates the user's Windows Kerberos ticket, forwards
-`X-Remote-User`, and the backend resolves the account to its AD display name.
-See [BT-compatible Windows identity](#bt-compatible-windows-identity).
+**Sign-in is required.** Nothing renders until Active Directory has vouched for
+the visitor — the same `auth-server` gateway bt-upload-app uses. Domain-joined
+PCs sign in silently; everyone else gets the Windows prompt, and cancelling it
+lands on the app's own sign-in screen rather than inside the app. See
+[Sign-in and Windows identity](#sign-in-and-windows-identity).
 
 ## Quick start (Docker)
 
@@ -93,13 +97,15 @@ Frontend type-safety: `npm run typecheck` (strict TypeScript; `npm run build` ru
 | `DB_SCHEMA` | PostgreSQL schema for migrations and the `file_activity` table. Defaults to `public`. |
 | `STORE_FILE_BASE64` | `true` (default) stores each uploaded/downloaded file's content base64-encoded in `file_activity.file_base64`; `false` leaves the column `NULL` and records metadata only. |
 | `USAGE_LOG_PATH` | JSONL file for anonymous usage pings (in Docker: `/data/usage_logs.jsonl` on the `usage-data` volume). |
-| `AUTH_METHOD` | `ntlm` (default/current local behavior) or `proxy` (BT Upload's Apache Kerberos/GSSAPI production behavior). |
-| `AD_DC` / `AD_BASE_DN` / `AD_BIND_USER` / `AD_BIND_PASSWORD` | Active Directory (LDAP) connection used to turn the detected Windows login into a full display name — same values bt-upload-app uses. Leave blank to skip the lookup (the chip then shows the raw account name). |
-| `WINDOWS_USER` | Fallback identity (sAMAccountName) when the browser can't complete the NTLM handshake — mirrors bt-upload-app's local-dev fallback. |
-| `NTLM_ENABLED` | `true` (default) lets `GET /api/me` drive the silent browser NTLM handshake. Set `false` to only use `WINDOWS_USER`. |
-| `NTLM_SESSION_SECRET` | Optional explicit secret for signing the 24 h NTLM-mode session cookie; derived from `AD_BIND_PASSWORD` when empty. |
+| `AUTH_METHOD` | `jwt` (default — auth-server + AD validation), `ntlm` (legacy detection only, no gate) or `proxy` (Apache Kerberos/GSSAPI). |
+| `JWT_SECRET` | **Required in `jwt` mode.** HS256 secret the auth-server signs with and the backend verifies with. The backend refuses to start without it. |
+| `JWT_EXPIRES` | Session lifetime before the silent refresh renews it. Defaults to `8h`. |
+| `AD_DC` / `AD_BASE_DN` / `AD_BIND_USER` / `AD_BIND_PASSWORD` | Active Directory (LDAP) connection — same values bt-upload-app uses. The bind service account is **required** in `jwt` mode: auth-server exits at startup without it. |
+| `AD_DOMAIN` / `AD_LDAP_URL` | Optional overrides for the NetBIOS domain shown in the Windows prompt and the LDAP URL used to validate NTLM (defaults to `ldap://$AD_DC:389`). |
+| `WINDOWS_USER` | Legacy `ntlm`/`proxy` fallback identity (sAMAccountName). Ignored in `jwt` mode. |
+| `NTLM_ENABLED` / `NTLM_SESSION_SECRET` | Legacy `ntlm`-mode knobs: whether `GET /api/me` challenges, and the session-cookie signing secret. Ignored in `jwt` mode. |
 
-## BT-compatible Windows identity
+## Sign-in and Windows identity
 
 The two supported modes use the same account normalization and LDAP profile
 lookup as BT Upload. A login such as `DOMAIN\\jdoe` or
@@ -108,15 +114,39 @@ lookup as BT Upload. A login such as `DOMAIN\\jdoe` or
 office OU therefore does not affect detection as long as the account belongs
 under that directory base and the server can reach the domain controller.
 
-### Local/internal mode: `AUTH_METHOD=ntlm`
+### Default mode: `AUTH_METHOD=jwt`
 
-This preserves the existing Mapping Tool behavior. Only `GET /api/me` starts
-the browser NTLM handshake; a signed 24-hour cookie then carries the identity
-on later requests. If detection fails, the app stays available anonymously.
-This mode identifies the username but does not cryptographically validate the
-NTLM response, so it must not be the security boundary for database auditing.
+The `auth-server` container (ported verbatim from bt-upload-app) is the only
+component that *validates* credentials: `express-ntlm` forwards the browser's
+NTLM Type 3 message to the domain controller for a SASL bind, so a wrong
+password is rejected. It then looks the account up in LDAP and signs an HS256
+JWT (`username`, `name`, `email`) with `JWT_SECRET`.
 
-### Shared production mode: `AUTH_METHOD=proxy`
+What the user sees:
+
+1. **Domain-joined PC on the intranet** — the handshake completes silently and
+   the app opens with their name in the sidebar.
+2. **Raw IP / off-domain** — Windows shows its native credential prompt.
+   Correct credentials open the app.
+3. **Cancelled or wrong credentials** — the app's own sign-in screen, offering
+   another Windows attempt or an employee ID + device password form (validated
+   by an LDAP bind through `POST /auth/api/auth/login`).
+
+`JwtAuthMiddleware` then requires `Authorization: Bearer <token>` on every
+`/api/*` request — only `/api/health` and the docs stay open — so an
+unauthenticated browser cannot parse, generate or download anything. The token
+lives in `sessionStorage` (gone when the tab closes) and is renewed silently on
+activity; a `401` mid-session returns the user to the sign-in screen.
+
+### Legacy mode: `AUTH_METHOD=ntlm`
+
+The pre-auth-server behavior, kept for reference and offline development. Only
+`GET /api/me` starts the browser handshake and a signed 24-hour cookie carries
+the identity afterwards; **detection failure leaves the app usable
+anonymously**. It parses the username without cryptographically validating it,
+so it identifies rather than authenticates — do not use it as a gate.
+
+### Apache/Kerberos mode: `AUTH_METHOD=proxy`
 
 This is the BT Upload production model. Put the application behind the company
 Apache GSSAPI/Kerberos proxy, have Apache replace and set `X-Remote-User` from
@@ -152,7 +182,10 @@ supplied `X-Remote-User` header.
 | `POST /api/parse-csv` | CSV upload → address rows and an `upload` activity row. |
 | `POST /api/generate` | Pins + region + filename → KMZ download and a `download` activity row. |
 | `POST /api/usage` | Anonymous usage ping (replaces the macro's never-configured Firebase logging). Stamped with the detected user when known. |
-| `GET /api/me` | Current Windows/AD profile. In `ntlm` mode this drives the quiet-first browser handshake; in `proxy` mode it reads the Kerberos-authenticated identity supplied by Apache. Returns account, display name, email, DN, groups and identity source. |
+| `GET /api/me` | Current Windows/AD profile of the signed-in user — account, display name, email, DN, groups and identity source. |
+
+All `/api` endpoints except `/api/health` require the Bearer token. The sign-in
+gateway itself is proxied under `/auth/` — see [auth-server/README.md](auth-server/README.md).
 
 ## Feature parity with the v3 macro
 
@@ -166,7 +199,9 @@ Everything the macro did, same rules, same output:
 - Regions: NoCal, SoCal, FL & SE, NE & Mid Atlantic, South Central — controlling ATR subtype presets, duration-field visibility, the speed toggle (South Central only) and the filename template (auto-swapped only if you haven't edited it)
 - Bulk "set all pins to one study" with color/label for OTHER
 - Clear pins, live name previews, generate & download `<name>.kmz`
-- First-visit name prompt + per-session usage log (Firebase → simple backend JSONL)
+- Per-session usage log (Firebase → simple backend JSONL). The macro's
+  first-visit "what's your name?" prompt is gone: every visitor is now an
+  authenticated AD user, so pings are stamped with their real display name.
 
 ### Deliberate improvements
 
@@ -184,11 +219,17 @@ Everything the macro did, same rules, same output:
 
 ```
 app/
-├── docker-compose.yml      # frontend :8080, backend :8001→8000, persistent data volume
+├── docker-compose.yml      # frontend :8080, backend :8001→8000, auth-server, db, volumes
 ├── .env / .env.example
+├── auth-server/            # Node NTLM→AD→JWT gateway (ported from bt-upload-app)
+│   ├── auth-server.js      # /api/auth/{ntlm,login,refresh,me}
+│   └── auth-utils.js
 ├── backend/
 │   ├── app/
-│   │   ├── main.py         # FastAPI app + CORS
+│   │   ├── main.py         # FastAPI app + CORS + the AUTH_METHOD middleware
+│   │   ├── jwt_auth.py     # default gate: Bearer JWT required on every /api call
+│   │   ├── ntlm_sso.py     # legacy AUTH_METHOD=ntlm identity (no gate)
+│   │   ├── proxy_auth.py   # AUTH_METHOD=proxy (Apache Kerberos X-Remote-User)
 │   │   ├── routes.py       # /api endpoints
 │   │   ├── config.py       # .env settings, including PostgreSQL config
 │   │   ├── database.py     # PostgreSQL engine, migrations, activity inserts
@@ -199,14 +240,15 @@ app/
 │   │   ├── geometry.py     # 50 m square ring, JS-identical float formatting
 │   │   ├── kml_io.py       # KMZ/KML/CSV parsing
 │   │   └── kmz_builder.py  # KML/KMZ generation (byte-compatible with v3)
-│   └── tests/              # 87 tests incl. database and golden round-trip coverage
+│   └── tests/              # 101 tests incl. the auth gate, database and golden round-trip coverage
 └── frontend/
     ├── src/
     │   ├── App.tsx         # state + orchestration
+    │   ├── auth.ts         # JWT storage, NTLM/password sign-in, authFetch
     │   ├── naming.ts       # live-preview mirror of backend naming (keep in sync!)
     │   ├── api.ts / maps.ts / types.ts
-    │   └── components/     # MapCanvas, PinPanel, PinCard, Search/Upload/Settings panels, dialogs, toasts
-    └── nginx.conf          # serves SPA + proxies /api → backend
+    │   └── components/     # AuthGate/SignInScreen, MapCanvas, PinPanel, PinCard, Search/Upload/Settings panels, dialogs, toasts
+    └── nginx.conf          # serves SPA + proxies /api → backend, /auth → auth-server
 ```
 
 ## File activity database

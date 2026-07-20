@@ -1,0 +1,144 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  AUTH_EXPIRED_EVENT,
+  bootstrapAuth,
+  clearToken,
+  fetchAuthUser,
+  getToken,
+  loginWithPassword,
+  refreshAuthToken,
+  tokenNeedsRefresh,
+} from "../auth";
+import { SignInScreen } from "./SignInScreen";
+
+type Phase = "checking" | "signed-in" | "signed-out";
+
+/** Renew the token on activity, as bt-upload-app's useAuthRefresh does. */
+const ACTIVITY_THROTTLE_MS = 45 * 1000;
+const MIN_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
+const BACKGROUND_CHECK_MS = 3 * 60 * 1000;
+const ACTIVITY_EVENTS = ["mousedown", "keydown", "click", "touchstart", "scroll"] as const;
+
+/**
+ * Nothing renders until the auth-server has issued a JWT.
+ *
+ * On load it reuses a token from this browser session, else runs the NTLM
+ * handshake (silent on domain-joined PCs, a Windows prompt elsewhere). Cancel
+ * or bad credentials → the sign-in screen, not the app.
+ */
+export function AuthGate({ children }: { children: React.ReactNode }) {
+  const [phase, setPhase] = useState<Phase>("checking");
+  const [invalidCredentials, setInvalidCredentials] = useState(false);
+  const [error, setError] = useState("");
+
+  const runBootstrap = useCallback(async () => {
+    setPhase("checking");
+    setError("");
+    const attempt = await bootstrapAuth();
+    setInvalidCredentials(attempt.invalidCredentials);
+    setError(attempt.error ?? "");
+    setPhase(attempt.user ? "signed-in" : "signed-out");
+  }, []);
+
+  // Boot: existing session token first (no prompt), then NTLM.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (getToken() && (await fetchAuthUser())) {
+        if (!cancelled) setPhase("signed-in");
+        return;
+      }
+      if (!cancelled) await runBootstrap();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [runBootstrap]);
+
+  // A 401 mid-session (expired or revoked token) takes the screen back.
+  useEffect(() => {
+    const onExpired = () => {
+      setInvalidCredentials(false);
+      setError("Your session ended. Please sign in again.");
+      setPhase("signed-out");
+    };
+    window.addEventListener(AUTH_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired);
+  }, []);
+
+  // Silent renewal while the user is working — no prompt, no reload.
+  useEffect(() => {
+    if (phase !== "signed-in") return;
+    let lastActivityCheck = 0;
+    let lastRefreshAttempt = 0;
+    let refreshInFlight = false;
+
+    const tryRefresh = async () => {
+      const token = getToken();
+      if (!token || !tokenNeedsRefresh(token) || refreshInFlight) return;
+      const now = Date.now();
+      if (now - lastRefreshAttempt < MIN_REFRESH_INTERVAL_MS) return;
+      lastRefreshAttempt = now;
+      refreshInFlight = true;
+      try {
+        await refreshAuthToken();
+      } finally {
+        refreshInFlight = false;
+      }
+    };
+
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastActivityCheck < ACTIVITY_THROTTLE_MS) return;
+      lastActivityCheck = now;
+      void tryRefresh();
+    };
+
+    for (const event of ACTIVITY_EVENTS) {
+      window.addEventListener(event, onActivity, { passive: true });
+    }
+    const interval = window.setInterval(() => {
+      if (!document.hidden) void tryRefresh();
+    }, BACKGROUND_CHECK_MS);
+
+    return () => {
+      for (const event of ACTIVITY_EVENTS) {
+        window.removeEventListener(event, onActivity);
+      }
+      window.clearInterval(interval);
+    };
+  }, [phase]);
+
+  const handlePasswordLogin = useCallback(async (username: string, password: string) => {
+    const attempt = await loginWithPassword(username, password);
+    setInvalidCredentials(attempt.invalidCredentials);
+    setError(attempt.error ?? "");
+    if (attempt.user) setPhase("signed-in");
+  }, []);
+
+  const handleRetryWindows = useCallback(() => {
+    clearToken();
+    void runBootstrap();
+  }, [runBootstrap]);
+
+  if (phase === "checking") {
+    return (
+      <div className="signin-screen">
+        <div className="signin-checking">Checking your Windows sign-in…</div>
+      </div>
+    );
+  }
+
+  if (phase === "signed-out") {
+    return (
+      <SignInScreen
+        onRetryWindows={handleRetryWindows}
+        onPasswordLogin={handlePasswordLogin}
+        invalidCredentials={invalidCredentials}
+        error={error}
+      />
+    );
+  }
+
+  return <>{children}</>;
+}
