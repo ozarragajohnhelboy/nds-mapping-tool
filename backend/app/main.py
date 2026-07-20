@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .config import APP_VERSION, get_settings
 from .database import run_migrations
+from .jwt_auth import JwtAuthMiddleware
 from .ntlm_sso import NtlmSsoMiddleware
 from .proxy_auth import ProxyAuthMiddleware
 from .routes import router
@@ -18,9 +19,11 @@ async def lifespan(_app: FastAPI):
 
 def create_app() -> FastAPI:
     settings = get_settings()
-    auth_method = (settings.auth_method or "ntlm").strip().lower()
-    if auth_method not in {"ntlm", "proxy"}:
-        raise ValueError("AUTH_METHOD must be 'ntlm' or 'proxy'.")
+    auth_method = (settings.auth_method or "jwt").strip().lower()
+    if auth_method not in {"jwt", "ntlm", "proxy"}:
+        raise ValueError("AUTH_METHOD must be 'jwt', 'ntlm' or 'proxy'.")
+    if auth_method == "jwt" and not (settings.jwt_secret or "").strip():
+        raise ValueError("AUTH_METHOD=jwt requires JWT_SECRET (shared with auth-server).")
 
     app = FastAPI(
         title="NDS Mapping Tool API",
@@ -32,7 +35,9 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     # Added before CORS so CORS runs outermost and decorates auth responses.
-    if auth_method == "proxy":
+    if auth_method == "jwt":
+        app.add_middleware(JwtAuthMiddleware)
+    elif auth_method == "proxy":
         app.add_middleware(ProxyAuthMiddleware)
     else:
         app.add_middleware(NtlmSsoMiddleware)

@@ -1,4 +1,4 @@
-/* NDS Mapping Tool — rebuilt workspace UI */
+﻿/* NDS Mapping Tool â€” rebuilt workspace UI */
 
 * {
   box-sizing: border-box;
@@ -590,9 +590,23 @@ html[data-theme="dark"] .sidebar-user-avatar { color: var(--amber-500); }
 .pin-reopen { position: absolute; z-index: 50; top: 14px; right: 14px; display: inline-flex; min-height: 40px; align-items: center; gap: 8px; padding: 9px 14px; border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 12px; background: var(--pine-900); color: #fff; font-size: 11px; font-weight: 700; box-shadow: 0 10px 30px rgba(10, 37, 34, 0.22); cursor: pointer; transition: transform 180ms var(--ease-out), background-color 180ms; animation: reveal-down 0.3s var(--ease-out) both; }
 .pin-reopen:hover { transform: translate3d(0, -2px, 0); background: var(--pine-700); }
 
-.name-banner { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; padding: 11px 13px; border: 1px solid #eed6a7; border-radius: var(--radius-md); background: var(--amber-100); color: #6d5526; box-shadow: var(--shadow-sm); animation: reveal-down 0.35s var(--ease-out) both; }
-.name-banner-text { font-size: 11px; white-space: nowrap; }
-.name-banner input { min-width: 100px; flex: 1; min-height: 34px; background: rgba(255, 255, 255, 0.82); }
+/* Sign-in gate — the only screen an unauthenticated visitor sees */
+
+.signin-screen { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: var(--canvas); }
+.signin-checking { color: var(--ink-soft); font: 11px var(--mono); letter-spacing: 0.06em; text-transform: uppercase; animation: fade-in 0.3s ease-out both; }
+.signin-card { display: flex; width: min(400px, 100%); flex-direction: column; gap: 16px; padding: 30px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-md); animation: reveal-up 0.35s var(--ease-out) both; }
+.signin-brand { display: flex; flex-direction: column; gap: 6px; }
+.signin-title { color: var(--ink); font-size: 19px; font-weight: 800; letter-spacing: -0.02em; }
+.signin-sub { color: var(--ink-soft); font-size: 12px; line-height: 1.6; }
+.signin-alert { padding: 10px 12px; border: 1px solid rgba(216, 84, 84, 0.35); border-radius: var(--radius-sm); background: var(--red-soft); color: var(--red); font-size: 11px; line-height: 1.6; }
+.signin-alert.is-warn { border-color: rgba(67, 133, 212, 0.35); background: var(--blue-soft); color: var(--blue); }
+.signin-windows { width: 100%; justify-content: center; }
+.signin-divider { display: flex; align-items: center; gap: 10px; color: var(--ink-faint); font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; }
+.signin-divider::before, .signin-divider::after { flex: 1; height: 1px; background: var(--border); content: ""; }
+.signin-form { display: flex; flex-direction: column; gap: 12px; }
+.signin-form .btn { justify-content: center; }
+.signin-field { display: flex; flex-direction: column; gap: 5px; color: var(--ink-soft); font-size: 11px; font-weight: 600; }
+
 .name-strip { display: flex; min-height: 24px; flex: 0 0 auto; align-items: center; padding: 0 4px; }
 .name-strip-text { max-width: 100%; overflow: hidden; color: var(--ink-faint); font: 9px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .name-strip-text strong { margin-right: 8px; color: var(--pine-700); font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
@@ -654,7 +668,7 @@ html[data-theme="dark"] .sidebar-user-avatar { color: var(--amber-500); }
 .speed-toggle input { width: 15px; min-height: 15px; height: 15px; accent-color: var(--green); }
 .speed-toggle.checked { color: #247b5c; font-weight: 500; }
 .name-preview { margin-top: 11px; padding: 8px 9px; border-radius: var(--radius-xs); background: var(--amber-100); color: #765820; font: 9px/1.5 var(--mono); overflow-wrap: anywhere; animation: name-update 0.36s var(--ease-out) both; }
-.name-preview::before { margin-right: 4px; color: var(--amber-500); content: "→"; }
+.name-preview::before { margin-right: 4px; color: var(--amber-500); content: "â†’"; }
 @keyframes name-update { from { opacity: 0.35; transform: translate3d(-6px, 0, 0); } 55% { background-color: rgba(242, 197, 111, 0.3); } }
 .suffix-input-row { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 240ms; }
 .suffix-input-row:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
@@ -672,8 +686,6 @@ html[data-theme="dark"] .map-overlay { background: rgba(7, 20, 17, 0.7); }
 html[data-theme="dark"] .map-overlay-passive { background: transparent; }
 html[data-theme="dark"] .map-overlay-card { border-color: rgba(255, 255, 255, 0.1); background: rgba(16, 33, 29, 0.92); }
 html[data-theme="dark"] .pin-panel { background: rgba(16, 33, 29, 0.98); }
-html[data-theme="dark"] .name-banner { border-color: rgba(231, 173, 74, 0.38); color: var(--amber-400); }
-html[data-theme="dark"] .name-banner input { background: rgba(16, 33, 29, 0.84); }
 html[data-theme="dark"] .name-preview { color: var(--amber-400); }
 html[data-theme="dark"] .success-message { border-color: rgba(85, 199, 146, 0.3); color: #72d9aa; }
 
@@ -781,9 +793,6 @@ select {
   .pin-panel { width: 100%; max-width: 100%; }
   .pin-panel-head { padding-left: 13px; }
   .pin-panel-actions .btn { padding-inline: 8px; }
-  .name-banner { align-items: stretch; flex-wrap: wrap; }
-  .name-banner-text { width: 100%; white-space: normal; }
-  .name-banner input { flex-basis: 150px; }
   .toast-stack { right: 12px; bottom: 12px; width: calc(100vw - 24px); }
 }
 
