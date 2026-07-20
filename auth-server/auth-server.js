@@ -14,7 +14,15 @@ const {
   resolveLoginUserDn,
   userFromJwtPayload,
   refreshGraceExceeded,
+  clientIpFromRequest,
+  parseCidrList,
+  isInternalClient,
 } = require("./auth-utils");
+const {
+  isEnabled: userTableEnabled,
+  verifyExternalUser,
+  recordSignIn,
+} = require("./users");
 
 // ── Config (from environment) ─────────────────────────────────────────────────
 const PORT        = parseInt(process.env.AUTH_PORT  || "3001", 10);
@@ -40,6 +48,15 @@ if (missing.length) {
   console.error("[auth-server] Add them to .env on the server, then redeploy.");
   process.exit(1);
 }
+
+// Which client addresses count as "inside the NDS network". Only those browsers
+// are sent through the NTLM handshake; everyone else goes straight to the app's
+// own sign-in screen, so outside users never meet the Windows password box.
+const INTERNAL_NETWORKS = parseCidrList(
+  process.env.INTERNAL_NETWORKS || "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+);
+// Master switch: NTLM_AUTO_SIGNIN=false disables the handshake everywhere.
+const NTLM_AUTO_SIGNIN = String(process.env.NTLM_AUTO_SIGNIN || "true").toLowerCase() !== "false";
 
 const CORS_ORIGINS = parseCorsOrigins(
   process.env.CORS_ORIGINS || "http://localhost,http://localhost:5173"
@@ -179,9 +196,31 @@ function signToken(user) {
     username: user.username,
     name: user.name,
     email: user.email,
+    // Where the credentials were checked: AD, or the app_users table.
+    source: user.source === "external" ? "external" : "ad",
   };
   return jwt.sign(claims, JWT_SECRET, { expiresIn: JWT_EXPIRES });
 }
+
+// ── Route 0: Which sign-in the browser should attempt ────────────────────────
+// The frontend asks this before anything else. The Windows password box in the
+// browser is not ours — it is what the browser shows for a 401 carrying
+// "WWW-Authenticate: NTLM", and there is no way to answer that challenge without
+// risking the box appearing. So we only issue the challenge to clients whose
+// address is inside the NDS network; for everyone else the app shows its own
+// "Sign in to continue" screen instead.
+app.get("/api/auth/mode", (req, res) => {
+  const clientIp = clientIpFromRequest(req);
+  const internal = isInternalClient(clientIp, INTERNAL_NETWORKS);
+  console.log("[MODE] client ip:", clientIp || "(unknown)", "→", internal ? "internal" : "external");
+  res.json({
+    network: internal ? "internal" : "external",
+    // The frontend runs the NTLM handshake only when this is true.
+    ntlm: internal && NTLM_AUTO_SIGNIN,
+    externalAccounts: userTableEnabled(),
+    clientIp,
+  });
+});
 
 // ── Route 1: NTLM auto-negotiate (validated against AD) ───────────────────────
 // Domain-joined PCs: seamless SSO via cached Windows session.
@@ -229,6 +268,7 @@ app.get(
       }
 
       console.log("[NTLM] success — issuing JWT for:", user.username, "name:", user.name);
+      await recordSignIn(user);
       res.json({ token: signToken(user), user });
     } catch (err) {
       // NTLM succeeded — issue JWT from Windows identity when LDAP unreachable from Docker.
@@ -239,44 +279,102 @@ app.get(
         name: sAMAccountName,
         email: "",
       };
+      await recordSignIn(ntlmUser);
       res.json({ token: signToken(ntlmUser), user: ntlmUser });
     }
   }
 );
 
-// ── Route 2: Manual login — for dev (raw IP, no intranet zone) ────────────────
-// React POST { username, password } → validates creds via LDAP bind, returns JWT.
+/** Validate a Windows login by binding to AD as that user. */
+function verifyAdUser(username, password) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try { verifyClient.unbind(); } catch { /* already closed */ }
+      resolve(result);
+    };
+
+    const userDn = resolveLoginUserDn(username, AD_DC, AD_BASE_DN);
+    // AD_LDAP_URL, not `ldap://${AD_DC}`: it carries the port, and it is the
+    // same endpoint the startup probe reports as reachable.
+    const verifyClient = ldap.createClient({
+      url: AD_LDAP_URL,
+      connectTimeout: LDAP_CONNECT_MS,
+      timeout: LDAP_OP_MS,
+      reconnect: false,
+    });
+
+    verifyClient.on("error", (err) => {
+      console.error("[LOGIN] AD connection error:", err.message, "| url:", AD_LDAP_URL);
+      try { verifyClient.destroy(); } catch { /* already destroyed */ }
+      finish({ status: "unavailable", detail: err.message });
+    });
+
+    verifyClient.bind(userDn, password, (bindErr) => {
+      if (bindErr) {
+        // Logged because "invalid credentials" is indistinguishable from a
+        // malformed bind DN at the sign-in screen — this line tells them apart.
+        console.warn("[LOGIN] AD bind rejected for", userDn, "—", bindErr.message);
+        return finish({ status: "invalid" });
+      }
+      finish({ status: "ok" });
+    });
+  });
+}
+
+// ── Route 2: Username + password sign-in (the app's own screen) ───────────────
+// Two kinds of account are accepted here, in this order:
+//   1. app_users — partners/contractors we hand an account to (no AD entry)
+//   2. Active Directory — NDS staff, validated by an LDAP bind
+// External accounts are checked first because the lookup is local and cheap, and
+// because it keeps those users working when AD or the LDAP link is down.
+// Either way the sign-in is stamped into app_users, so the table also records
+// who uses the app.
 app.post("/api/auth/login", async (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) {
     return res.status(400).json({ error: "username and password are required." });
   }
 
-  // Attempt to bind as the user to validate password
-  const userDn = resolveLoginUserDn(username, AD_DC);
-  const verifyClient = ldap.createClient({ url: `ldap://${AD_DC}` });
+  const external = await verifyExternalUser(username, password);
+  if (external.status === "ok") {
+    console.log("[LOGIN] external account:", external.user.username);
+    await recordSignIn(external.user);
+    return res.json({ token: signToken(external.user), user: external.user });
+  }
 
-  verifyClient.on("error", (err) => {
-    verifyClient.destroy();
-    return res.status(502).json({ error: "AD connection failed.", detail: err.message });
-  });
-
-  verifyClient.bind(userDn, password, async (bindErr) => {
-    verifyClient.unbind();
-    if (bindErr) {
+  const ad = await verifyAdUser(username, password);
+  if (ad.status === "unavailable") {
+    // AD is unreachable. If the external table was reachable and said no, the
+    // credentials are simply unknown to us; otherwise neither source could answer.
+    if (external.status === "invalid") {
       return res.status(401).json({ error: "Invalid credentials." });
     }
-    // Credentials valid — pull display name from service account lookup
-    try {
-      const sAMAccountName = username.split("@")[0];
-      const user = await lookupAdUser(sAMAccountName);
-      const profile = user || { username: sAMAccountName, name: sAMAccountName, email: "" };
-      res.json({ token: signToken(profile), user: profile });
-    } catch (err) {
-      console.error("[LOGIN] AD lookup error:", err.message);
-      res.status(502).json({ error: "AD lookup failed.", detail: err.message });
-    }
-  });
+    console.error("[LOGIN] no directory reachable:", ad.detail);
+    return res.status(502).json({ error: "AD connection failed.", detail: ad.detail });
+  }
+  if (ad.status === "invalid") {
+    return res.status(401).json({ error: "Invalid credentials." });
+  }
+
+  // AD accepted the password — enrich with the display name via the service account.
+  const sAMAccountName = String(username).split("@")[0];
+  try {
+    const user = await lookupAdUser(sAMAccountName);
+    const profile = user || { username: sAMAccountName, name: sAMAccountName, email: "" };
+    console.log("[LOGIN] AD account:", profile.username);
+    await recordSignIn(profile);
+    res.json({ token: signToken(profile), user: profile });
+  } catch (err) {
+    // The password was already validated, so a failed name lookup should not
+    // block sign-in — the backend can still enrich the name from its own LDAP.
+    console.error("[LOGIN] AD lookup error:", err.message, "— issuing JWT from the login name");
+    const profile = { username: sAMAccountName, name: sAMAccountName, email: "" };
+    await recordSignIn(profile);
+    res.json({ token: signToken(profile), user: profile });
+  }
 });
 
 // ── Route 3: Silent JWT refresh (no NTLM, no page reload) ────────────────────
@@ -328,6 +426,13 @@ if (require.main === module) {
     console.log(`[auth-server] LDAP url: ${AD_LDAP_URL}  Base: ${AD_BASE_DN}`);
     console.log(`[auth-server] NTLM domain: ${AD_DOMAIN}  DC: ${ntlmDomainControllerUrl(AD_LDAP_URL, AD_BASE_DN)}`);
     console.log(`[auth-server] CORS origins: ${CORS_ORIGINS.join(", ")}`);
+    console.log(
+      `[auth-server] NTLM auto sign-in: ${NTLM_AUTO_SIGNIN ? "on" : "off"}` +
+      `  internal networks: ${process.env.INTERNAL_NETWORKS || "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"}`
+    );
+    console.log(
+      `[auth-server] User table: ${userTableEnabled() ? "enabled (app_users — external accounts + sign-in log)" : "disabled (DATABASE_URL not set)"}`
+    );
     probeLdap().then(({ ok, detail }) => {
       if (ok) console.log("[auth-server] LDAP startup probe: OK");
       else console.error("[auth-server] LDAP startup probe FAILED:", detail);

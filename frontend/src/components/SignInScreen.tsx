@@ -4,21 +4,24 @@ import { INVALID_CREDENTIALS_MESSAGE } from "../auth";
 /**
  * Full-screen sign-in — the only thing an unauthenticated visitor can reach.
  *
- * Shown when the browser's Windows prompt was cancelled or rejected. "Try
- * Windows sign-in again" re-runs the NTLM handshake (which pops that prompt
- * once more); the form below is the fallback for machines that cannot do it,
- * validated by an LDAP bind in the auth-server.
+ * The form accepts both kinds of account: an NDS employee ID (validated against
+ * Active Directory) and an account NDS issued to someone outside the network
+ * (validated against the `app_users` table). "Try Windows sign-in again"
+ * re-runs the NTLM handshake and is only offered to clients inside the network,
+ * where it can actually succeed.
  */
 export function SignInScreen({
   onRetryWindows,
   onPasswordLogin,
   invalidCredentials,
   error,
+  showWindowsSignIn,
 }: {
   onRetryWindows: () => void;
   onPasswordLogin: (username: string, password: string) => Promise<void>;
   invalidCredentials: boolean;
   error: string;
+  showWindowsSignIn: boolean;
 }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -43,7 +46,8 @@ export function SignInScreen({
           <span className="eyebrow">NDS Mapping Tool</span>
           <h1 className="signin-title">Sign in to continue</h1>
           <p className="signin-sub">
-            This tool is for NDS staff. Sign in with your Windows account to build KMZ files.
+            Sign in to build KMZ files. NDS staff use their Windows account;
+            everyone else uses the account NDS issued them.
           </p>
         </div>
 
@@ -53,22 +57,26 @@ export function SignInScreen({
           </p>
         )}
 
-        <button
-          type="button"
-          className="btn btn-primary signin-windows"
-          onClick={onRetryWindows}
-          disabled={busy}
-        >
-          Try Windows sign-in again
-        </button>
+        {showWindowsSignIn && (
+          <>
+            <button
+              type="button"
+              className="btn btn-primary signin-windows"
+              onClick={onRetryWindows}
+              disabled={busy}
+            >
+              Try Windows sign-in again
+            </button>
 
-        <div className="signin-divider">
-          <span>or use your employee ID</span>
-        </div>
+            <div className="signin-divider">
+              <span>or sign in below</span>
+            </div>
+          </>
+        )}
 
         <form className="signin-form" onSubmit={submit}>
           <label className="signin-field">
-            <span>Employee ID</span>
+            <span>Username or employee ID</span>
             <input
               type="text"
               autoComplete="username"
@@ -79,7 +87,7 @@ export function SignInScreen({
             />
           </label>
           <label className="signin-field">
-            <span>Device password</span>
+            <span>Password</span>
             <input
               type="password"
               autoComplete="current-password"

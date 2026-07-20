@@ -18,10 +18,13 @@ def make_token(
     username: str = "test-user",
     name: str = "Test User",
     secret: str = TEST_JWT_SECRET,
+    source: str = "ad",
 ) -> str:
-    """A token shaped exactly like the auth-server's (username/name/email)."""
+    """A token shaped exactly like the auth-server's (username/name/email/source)."""
     return pyjwt.encode(
-        {"username": username, "name": name, "email": ""}, secret, algorithm="HS256"
+        {"username": username, "name": name, "email": "", "source": source},
+        secret,
+        algorithm="HS256",
     )
 
 

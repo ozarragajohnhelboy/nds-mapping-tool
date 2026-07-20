@@ -81,14 +81,56 @@ def test_migration_runner_uses_only_idempotent_sql(monkeypatch):
     assert database.run_migrations("postgresql://unused") == [
         "001_create_file_activity.sql",
         "002_add_file_base64.sql",
+        "003_create_app_users.sql",
     ]
     assert "CREATE TABLE IF NOT EXISTS file_activity" in engine.connection.driver_sql[0]
     assert "file_base64 TEXT" in engine.connection.driver_sql[0]
     assert "ADD COLUMN IF NOT EXISTS file_base64" in engine.connection.driver_sql[1]
     # The one-time column reorder must be guarded so re-runs are no-ops.
     assert "IF base64_position = 4 THEN" in engine.connection.driver_sql[1]
+    assert "CREATE TABLE IF NOT EXISTS app_users" in engine.connection.driver_sql[2]
+    # pgcrypto is a convenience for hand-written INSERTs, not a hard requirement:
+    # a server that forbids CREATE EXTENSION must still get the table.
+    assert "EXCEPTION" in engine.connection.driver_sql[2]
     executed_sql = "\n".join(sql for sql, _params in engine.connection.executed)
     assert "schema_migrations" not in executed_sql
+
+
+def test_record_user_activity_upserts_a_staff_row(monkeypatch):
+    engine = FakeEngine()
+    monkeypatch.setattr(database, "get_engine", lambda _url=None: engine)
+
+    database.record_user_activity(username="NDS-26013", display_name="Gabriel Ayra Reyes")
+
+    sql, params = engine.connection.executed[-1]
+    assert "INSERT INTO app_users" in sql
+    assert "ON CONFLICT (username) DO UPDATE" in sql
+    # A hand-made external account must not be rewritten by a staff sign-in.
+    assert "WHERE app_users.source = 'internal'" in sql
+    assert params == {"username": "nds-26013", "display_name": "Gabriel Ayra Reyes"}
+
+
+def test_record_user_activity_only_stamps_external_accounts(monkeypatch):
+    """External rows carry a password we cannot reproduce — never re-insert them."""
+    engine = FakeEngine()
+    monkeypatch.setattr(database, "get_engine", lambda _url=None: engine)
+
+    database.record_user_activity(
+        username="acme.jsmith", display_name="John Smith", source="external"
+    )
+
+    sql, params = engine.connection.executed[-1]
+    assert sql.strip().startswith("UPDATE app_users SET last_login_at")
+    assert params == {"username": "acme.jsmith"}
+
+
+def test_record_user_activity_ignores_an_empty_username(monkeypatch):
+    engine = FakeEngine()
+    monkeypatch.setattr(database, "get_engine", lambda _url=None: engine)
+
+    database.record_user_activity(username="  ", display_name="Nobody")
+
+    assert engine.connection.executed == []
 
 
 def test_record_file_activity_normalizes_and_inserts_values(monkeypatch):
