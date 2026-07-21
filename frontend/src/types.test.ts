@@ -1,0 +1,147 @@
+import { describe, expect, it, vi } from "vitest";
+import {
+  TYPE_ACCENTS,
+  newPin,
+  pinAccentHex,
+  pinIconUrl,
+  pushpinUrl,
+  withClientId,
+} from "./types";
+import type { OtherPreset, Pin, ServerPin } from "./types";
+
+const base = (overrides: Partial<Pin> = {}): Pin => ({ ...newPin(1, 2, "orig", "blue"), ...overrides });
+
+describe("newPin", () => {
+  it("carries the coordinates, original name and default OTHER colour", () => {
+    const pin = newPin(41.5, -81.7, "E 9th & Euclid", "grn");
+    expect(pin).toMatchObject({
+      lat: 41.5,
+      lon: -81.7,
+      origName: "E 9th & Euclid",
+      otherColorKey: "grn",
+    });
+  });
+
+  it("defaults to a one-person TMC with no label or subtype", () => {
+    expect(newPin(0, 0, "", "blue")).toMatchObject({
+      type: "TMC",
+      label: "",
+      persons: 1,
+      tmcDuration: "",
+      atrSubtypeSelect: "",
+      atrDurationCustom: "",
+      speedRequest: false,
+      otherSuffix: "",
+    });
+  });
+
+  it("gives every pin a distinct id", () => {
+    const ids = new Set(Array.from({ length: 50 }, () => newPin(0, 0, "", "blue").id));
+    expect(ids.size).toBe(50);
+  });
+
+  it("still produces distinct ids without crypto.randomUUID", () => {
+    // Older browsers, and any page served over plain HTTP, have no randomUUID.
+    vi.stubGlobal("crypto", {});
+    try {
+      const a = newPin(0, 0, "", "blue").id;
+      const b = newPin(0, 0, "", "blue").id;
+      expect(a).toMatch(/^pin-\d+-/);
+      expect(a).not.toBe(b);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("withClientId", () => {
+  const serverPin: ServerPin = {
+    lat: 1,
+    lon: 2,
+    origName: "n",
+    type: "ATR",
+    label: "L",
+    persons: 1,
+    tmcDuration: "",
+    atrSubtypeSelect: "",
+    atrDurationCustom: "",
+    speedRequest: true,
+    otherColorKey: "red",
+    otherSuffix: "",
+  };
+
+  it("adds an id and keeps every server field", () => {
+    const pin = withClientId(serverPin);
+    expect(pin.id).toBeTruthy();
+    expect(pin).toMatchObject(serverPin);
+  });
+
+  it("defaults a missing otherSuffix to an empty string", () => {
+    const { otherSuffix: _drop, ...withoutSuffix } = serverPin;
+    expect(withClientId(withoutSuffix as ServerPin).otherSuffix).toBe("");
+  });
+
+  it("gives two pins parsed from the same row different ids", () => {
+    expect(withClientId(serverPin).id).not.toBe(withClientId(serverPin).id);
+  });
+});
+
+describe("pushpinUrl", () => {
+  it("builds the Google Earth stock pushpin url", () => {
+    expect(pushpinUrl("ylw")).toBe("https://maps.google.com/mapfiles/kml/pushpin/ylw-pushpin.png");
+  });
+});
+
+describe("pinIconUrl", () => {
+  it("uses the yellow pushpin for TMC", () => {
+    expect(pinIconUrl(base({ type: "TMC" }), "blue")).toBe(pushpinUrl("ylw"));
+  });
+
+  it("uses red for ATR, green when a speed study is requested", () => {
+    expect(pinIconUrl(base({ type: "ATR", speedRequest: false }), "blue")).toBe(pushpinUrl("red"));
+    expect(pinIconUrl(base({ type: "ATR", speedRequest: true }), "blue")).toBe(pushpinUrl("grn"));
+  });
+
+  it("uses the pin's own colour for OTHER", () => {
+    expect(pinIconUrl(base({ type: "OTHER", otherColorKey: "pink" }), "blue")).toBe(
+      pushpinUrl("pink"),
+    );
+  });
+
+  it("falls back to the configured default when an OTHER pin has no colour", () => {
+    expect(pinIconUrl(base({ type: "OTHER", otherColorKey: "" }), "blue")).toBe(pushpinUrl("blue"));
+  });
+});
+
+describe("pinAccentHex", () => {
+  const presets: OtherPreset[] = [
+    { key: "blue", label: "Blue", hex: "#3355ff" },
+    { key: "pink", label: "Pink", hex: "#ff55aa" },
+  ];
+
+  it("uses the shared TMC accent", () => {
+    expect(pinAccentHex(base({ type: "TMC" }), presets, "blue")).toBe(TYPE_ACCENTS.TMC);
+  });
+
+  it("switches the ATR accent to green for a speed request", () => {
+    expect(pinAccentHex(base({ type: "ATR", speedRequest: false }), presets, "blue")).toBe("#e05555");
+    expect(pinAccentHex(base({ type: "ATR", speedRequest: true }), presets, "blue")).toBe("#3db87a");
+  });
+
+  it("looks an OTHER pin's colour up in the presets", () => {
+    expect(pinAccentHex(base({ type: "OTHER", otherColorKey: "pink" }), presets, "blue")).toBe(
+      "#ff55aa",
+    );
+  });
+
+  it("falls back to the default key when the pin has no colour", () => {
+    expect(pinAccentHex(base({ type: "OTHER", otherColorKey: "" }), presets, "blue")).toBe("#3355ff");
+  });
+
+  it("falls back to the generic OTHER accent for an unknown key", () => {
+    expect(pinAccentHex(base({ type: "OTHER", otherColorKey: "chartreuse" }), presets, "blue")).toBe(
+      TYPE_ACCENTS.OTHER,
+    );
+    expect(pinAccentHex(base({ type: "OTHER" }), [], "blue")).toBe(TYPE_ACCENTS.OTHER);
+  });
+});

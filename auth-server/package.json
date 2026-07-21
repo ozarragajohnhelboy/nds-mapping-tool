@@ -4,7 +4,9 @@
   "description": "NTLM → LDAP → JWT auth gateway for the NDS Mapping Tool (ported from bt-upload-app)",
   "main": "auth-server.js",
   "scripts": {
-    "start": "node auth-server.js"
+    "start": "node auth-server.js",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
@@ -14,5 +16,10 @@
     "jsonwebtoken": "^9.0.2",
     "ldapjs": "^3.0.7",
     "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "^3.2.4",
+    "supertest": "^7.1.1",
+    "vitest": "^3.2.4"
   }
 }

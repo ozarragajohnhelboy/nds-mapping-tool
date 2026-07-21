@@ -51,7 +51,10 @@ jobs:
       working-directory: ${{ matrix.dir }}
       run: |
         python -m pip install --upgrade pip
-        if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+        # requirements-dev.txt pulls in requirements.txt plus the test-only
+        # dependencies (httpx, which Starlette's TestClient needs).
+        if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt;
+        elif [ -f requirements.txt ]; then pip install -r requirements.txt; fi
         pip install pytest pytest-cov
 
     - name: Run Python Coverage
