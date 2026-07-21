@@ -17,16 +17,13 @@ import io
 import json
 import re
 import zipfile
-from typing import TYPE_CHECKING
+from typing import Any
 
 from defusedxml.ElementTree import ParseError as XmlParseError
 from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
 from .models import CsvRow, Pin
-
-if TYPE_CHECKING:
-    from xml.etree.ElementTree import Element
 
 _CSV_HEADER_RE = re.compile(r"street|city|state", re.IGNORECASE)
 _APP_PIN_ID_RE = re.compile(r"^(tmc|atr|other)-pin-\d+$", re.IGNORECASE)
@@ -47,7 +44,7 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _first_child_text(elem: Element, name: str) -> str | None:
+def _first_child_text(elem: Any, name: str) -> str | None:
     for child in elem.iter():
         if _local(child.tag) == name:
             return child.text
@@ -55,7 +52,7 @@ def _first_child_text(elem: Element, name: str) -> str | None:
 
 
 def _metadata_pin(
-    placemark: Element,
+    placemark: Any,
     *,
     lat: float,
     lon: float,
@@ -80,7 +77,7 @@ def _metadata_pin(
 
 
 def _legacy_app_pin(
-    placemark: Element,
+    placemark: Any,
     *,
     lat: float,
     lon: float,
