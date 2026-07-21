@@ -29,9 +29,9 @@ const UNKNOWN_MODE: AuthMode = { network: "external", ntlm: false, externalAccou
  *
  * On load it reuses a token from this browser session. Failing that it asks the
  * auth-server whether this client is inside the NDS network: inside, the NTLM
- * handshake signs domain PCs in silently; outside, it is skipped entirely and
- * the app's own sign-in screen takes over — no browser password box for people
- * who could never answer it anyway.
+ * handshake signs staff in automatically from their Windows session; outside, it
+ * is skipped entirely and the app's own sign-in screen takes over — no browser
+ * password box for people who could never answer it anyway.
  */
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [phase, setPhase] = useState<Phase>("checking");

@@ -169,24 +169,42 @@ SELECT username, display_name, source, last_login_at
   FROM app_users ORDER BY last_login_at DESC NULLS LAST;
 ```
 
-## Who gets the Windows password box
-
-The password box the *browser* draws is not part of this app: it is what the
-browser shows for a `401` carrying `WWW-Authenticate: NTLM`, and it appears
-whenever the site is not in the Windows Intranet zone — a bare IP or `localhost`
-never is. Someone outside the network can never answer it, so they should never
-see it.
+## Automatic sign-in for staff, a form for everyone else
 
 At startup the frontend asks `GET /auth/api/auth/mode`. The auth-server compares
 the client address (`X-Real-IP`, forwarded by nginx) against `INTERNAL_NETWORKS`:
 
-- **inside** → run the NTLM handshake, signing domain-joined PCs in silently
-- **outside**, unreachable, or served from `localhost`/an IP → skip NTLM entirely
-  and show the app's own "Sign in to continue" screen
+- **inside the network** → run the NTLM handshake. The browser answers with the
+  Windows session already on the PC, the auth-server validates it against AD, and
+  the person is signed in without typing anything. The sign-in is written to
+  `app_users`, so staff appear in the table on their own.
+- **outside**, unreachable, or served from `localhost`/a bare IP → skip NTLM
+  entirely and show the app's own "Sign in to continue" screen, where an external
+  account signs in with the username and password we issued.
 
-That screen's form accepts both kinds of account: an NDS employee ID (validated
-by an LDAP bind) or an external account from the table above. `NTLM_AUTO_SIGNIN=false`
-turns the handshake off everywhere.
+The form also accepts an NDS employee ID (validated by an LDAP bind), as a
+fallback for staff whose browser cannot do the handshake.
+
+### When the browser shows its own password box
+
+Never, by design. That box is not part of this app: it is what the browser draws
+for a `401` carrying `WWW-Authenticate: NTLM`, and it appears whenever the site is
+**not** in the Windows Intranet zone — `localhost` and bare IPs never are. Since
+the handshake could only produce the box there, and never the silent sign-on it
+exists for, the frontend does not start it at all on those hosts and goes
+straight to its own sign-in screen.
+
+On a trusted intranet hostname the same handshake is completely silent, which is
+where automatic staff sign-in actually happens. If a box ever does appear, the
+fix is the *hostname*, not the app:
+
+- serve it from an intranet DNS name (`http://mapping.ad.one-nds.net`), **or**
+- add the host to the browser's allowlist policy — Chrome/Edge
+  `AuthServerAllowlist` — which is the only way to get silent SSO on `localhost`
+  during development
+
+`NTLM_AUTO_SIGNIN=false` turns the handshake off everywhere, leaving the form as
+the only way in.
 
 ## BT-compatible Windows identity
 

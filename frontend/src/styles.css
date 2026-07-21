@@ -556,6 +556,43 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .side-panel-title svg { color: var(--pine-700); }
 .search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .search-row .btn { padding-inline: 12px; white-space: nowrap; }
+/* Predictions come from Places (New) and are rendered by us, so the dropdown
+   uses the same tokens as every other panel and follows the theme switch. */
+.search-field { position: relative; min-width: 0; }
+
+.search-suggestions {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+  overflow: hidden auto;
+  max-height: 264px;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  list-style: none;
+  animation: reveal-up 0.16s var(--ease-out) both;
+}
+
+.search-suggestion {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 9px;
+  border-radius: calc(var(--radius-sm) - 3px);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.search-suggestion > svg { flex: 0 0 auto; margin-top: 3px; color: var(--ink-faint); }
+.search-suggestion.is-active { background: var(--surface-soft); }
+.search-suggestion.is-active > svg { color: var(--amber-500); }
+.search-suggestion-text { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
+.search-suggestion strong { font-size: var(--fs-sm); font-weight: 600; overflow-wrap: anywhere; }
+.search-suggestion small { color: var(--ink-faint); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .hint { margin-top: 8px; color: var(--ink-faint); font-size: var(--fs-xs); line-height: 1.55; overflow-wrap: anywhere; }
 .hint-warn { color: #b04d4d; }
 .panel-divider { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--ink-faint); font: var(--fs-micro) var(--mono); letter-spacing: 0.12em; text-transform: uppercase; }

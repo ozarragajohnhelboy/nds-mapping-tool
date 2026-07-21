@@ -78,10 +78,13 @@ const EXTERNAL_MODE: AuthMode = { network: "external", ntlm: false, externalAcco
 
 /**
  * The browser's own Windows password box appears whenever a 401 carries
- * "WWW-Authenticate: NTLM" and the site is not in the Intranet zone — a host
- * reached as localhost or a bare IP never qualifies, so the handshake there can
- * only ever produce that box, never silent single sign-on. Skip it and let the
- * app's own sign-in screen take the login instead.
+ * "WWW-Authenticate: NTLM" and the site is not in the Windows Intranet zone — a
+ * host reached as localhost or a bare IP never qualifies, so the handshake there
+ * can only ever produce that box, never the silent single sign-on it is meant
+ * for. Skip it and let the app's own sign-in screen take the login instead.
+ *
+ * On a real intranet hostname this returns true and staff are signed in
+ * automatically, which is the whole point of the handshake.
  */
 function pageCanDoSilentSso(): boolean {
   const host = window.location.hostname;
@@ -91,10 +94,12 @@ function pageCanDoSilentSso(): boolean {
 }
 
 /**
- * Ask whether this client is inside the NDS network. Anything unexpected —
- * unreachable auth-server, odd payload — is treated as "outside", because the
- * cost of guessing wrong that way is a sign-in form, while guessing the other
- * way is the Windows password box we are trying to avoid.
+ * Ask whether this client is inside the NDS network — inside means staff, so
+ * sign them in automatically with their Windows session instead of asking for
+ * anything. Anything unexpected — unreachable auth-server, odd payload — is
+ * treated as outside, because the cost of guessing wrong that way is a sign-in
+ * form, while guessing the other way is a Windows password box shown to someone
+ * who could never answer it.
  */
 export async function fetchAuthMode(): Promise<AuthMode> {
   if (!pageCanDoSilentSso()) return EXTERNAL_MODE;
@@ -143,9 +148,14 @@ async function readError(response: Response): Promise<string> {
 }
 
 /**
- * Browser NTLM handshake, validated against AD by express-ntlm.
- * Silent on domain-joined PCs; a native Windows prompt on a raw IP. Cancelling
- * that prompt lands here as `invalidCredentials`.
+ * Browser NTLM handshake, validated against AD by express-ntlm — this is the
+ * automatic sign-in for staff: the browser answers with the Windows session
+ * already on the PC and nobody types anything.
+ *
+ * It is silent only when the browser treats this site as intranet (a trusted
+ * hostname, or one in the AuthServerAllowlist policy). Anywhere else the browser
+ * draws its own Windows password box first; cancelling it lands here as
+ * `invalidCredentials`, and the app's sign-in screen takes over.
  */
 export async function bootstrapAuth(): Promise<AuthAttempt> {
   try {
