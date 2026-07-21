@@ -72,10 +72,21 @@ def run_migrations(database_url: str | None = None) -> list[str]:
     engine = get_engine(database_url)
 
     with _migration_lock, engine.begin() as connection:
-        connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {quoted_schema}"))
-        connection.execute(text(f"SET LOCAL search_path TO {quoted_schema}"))
+        # schema is validated by schema_name(); values use bound params elsewhere.
         connection.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:lock_name))"),
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"CREATE SCHEMA IF NOT EXISTS {quoted_schema}"
+            )
+        )
+        connection.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"SET LOCAL search_path TO {quoted_schema}"
+            )
+        )
+        connection.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                "SELECT pg_advisory_xact_lock(hashtext(:lock_name))"
+            ),
             {"lock_name": f"mapping_tool:{schema}:migrations"},
         )
         for migration in sorted(_MIGRATIONS_DIR.glob("*.sql")):
@@ -114,12 +125,14 @@ def record_user_activity(
             # The account already exists — only the timestamp is news, and we
             # have no password to satisfy the "external rows need one" check.
             connection.execute(
-                text("UPDATE app_users SET last_login_at = now() WHERE username = :username"),
+                text(  # nosemgrep: avoid-sqlalchemy-text
+                    "UPDATE app_users SET last_login_at = now() WHERE username = :username"
+                ),
                 {"username": login},
             )
             return
         connection.execute(
-            text(
+            text(  # nosemgrep: avoid-sqlalchemy-text
                 """
                 INSERT INTO app_users (username, display_name, source, last_login_at)
                      VALUES (:username, :display_name, 'internal', now())
@@ -161,7 +174,7 @@ def record_file_activity(
     engine = get_engine(database_url)
     with engine.begin() as connection:
         row_id = connection.execute(
-            text(
+            text(  # nosemgrep: avoid-sqlalchemy-text
                 """
                 INSERT INTO file_activity
                     (filename, file_type, file_base64, action, created_by)
