@@ -48,6 +48,7 @@ def _engine_for_url(database_url: str, schema: str) -> Engine:
         pool_pre_ping=True,
         connect_args={
             "connect_timeout": 10,
+            "client_encoding": "utf8",
             "options": f"-csearch_path={schema}",
         },
         pool_size=5,
