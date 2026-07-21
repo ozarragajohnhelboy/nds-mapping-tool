@@ -31,7 +31,7 @@ services:
       AD_LDAP_URL: ${AD_LDAP_URL:-}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRES: ${JWT_EXPIRES:-8h}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
       # Same database the backend uses (from .env). Do not point at a compose
       # service named "db" — this stack uses an external Postgres host.
       DATABASE_URL: ${DATABASE_URL}
@@ -58,7 +58,9 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "8080:8080"
+      # Host :80 so DEV is reachable by IP alone (http://x.x.x.x).
+      # Container still listens on 8080 (nginx-unprivileged).
+      - "80:8080"
     depends_on:
       backend:
         condition: service_healthy
