@@ -10,13 +10,17 @@ Preserves the v3 macro's external-file behavior while supporting app projects:
   can retag them from scratch, matching the original macro.
 - CSV rows are (Street, City, State); a header row is skipped when detected.
 """
+from __future__ import annotations
+
 import csv
 import io
 import json
 import re
 import zipfile
-from xml.etree import ElementTree
+from typing import Any
 
+from defusedxml.ElementTree import ParseError as XmlParseError
+from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
 from .models import CsvRow, Pin
@@ -40,7 +44,7 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def _first_child_text(elem: ElementTree.Element, name: str) -> str | None:
+def _first_child_text(elem: Any, name: str) -> str | None:
     for child in elem.iter():
         if _local(child.tag) == name:
             return child.text
@@ -48,7 +52,7 @@ def _first_child_text(elem: ElementTree.Element, name: str) -> str | None:
 
 
 def _metadata_pin(
-    placemark: ElementTree.Element,
+    placemark: Any,
     *,
     lat: float,
     lon: float,
@@ -73,7 +77,7 @@ def _metadata_pin(
 
 
 def _legacy_app_pin(
-    placemark: ElementTree.Element,
+    placemark: Any,
     *,
     lat: float,
     lon: float,
@@ -129,8 +133,8 @@ def _legacy_app_pin(
 def parse_kml_text(text: str) -> tuple[list[Pin], int]:
     """Parse Point placemarks, restoring app-generated state when present."""
     try:
-        root = ElementTree.fromstring(text)
-    except ElementTree.ParseError as exc:
+        root = fromstring(text)
+    except XmlParseError as exc:
         raise ParseError(f"Not a valid KML document: {exc}") from exc
 
     pins: list[Pin] = []

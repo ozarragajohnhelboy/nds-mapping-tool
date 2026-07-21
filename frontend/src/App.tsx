@@ -6,7 +6,6 @@ import type { AppConfig, CurrentUser, PendingPlace, Pin, PinType } from "./types
 import { newPin, withClientId } from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { MapCanvas } from "./components/MapCanvas";
-import { NAME_KEY, NameBanner } from "./components/NameBanner";
 import { PinPanel } from "./components/PinPanel";
 import { SearchPanel } from "./components/SearchPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -18,6 +17,7 @@ import {
   IconChevronRight,
   IconDownload,
   IconList,
+  IconLock,
   IconMoon,
   IconPin,
   IconSpinner,
@@ -127,8 +127,7 @@ export default function App() {
 
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [showNameBanner, setShowNameBanner] = useState(false);
-  // undefined = detection still running; null = nobody detectable.
+  // undefined = the profile lookup is still running.
   const [currentUser, setCurrentUser] = useState<CurrentUser | null | undefined>(undefined);
 
   const mapInstanceRef = useRef<google.maps.Map | null>(null);
@@ -206,7 +205,7 @@ export default function App() {
     };
   }, [config]);
 
-  // Auto-detect the signed-in Windows user (NTLM + LDAP, as in bt-upload-app).
+  // The signed-in user's AD profile (AuthGate already proved who they are).
   useEffect(() => {
     let cancelled = false;
     fetchCurrentUser().then((user) => {
@@ -217,25 +216,12 @@ export default function App() {
     };
   }, []);
 
-  // Usage ping once per browser session. When the Windows user was detected,
-  // their AD name is used and the manual first-visit banner never appears;
-  // otherwise fall back to the original ask-once banner flow.
+  // Usage ping once per browser session, under the signed-in AD name.
   useEffect(() => {
     if (!config || currentUser === undefined) return;
-    const detected = currentUser?.displayName || currentUser?.samAccountName || null;
-    const stored = localStorage.getItem(NAME_KEY);
-    if (detected) {
-      setShowNameBanner(false);
-      if (!sessionStorage.getItem("mappingTool_usagePinged")) {
-        sessionStorage.setItem("mappingTool_usagePinged", "1");
-        postUsage(detected);
-      }
-    } else if (stored === null) {
-      setShowNameBanner(true);
-    } else if (!sessionStorage.getItem("mappingTool_usagePinged")) {
-      sessionStorage.setItem("mappingTool_usagePinged", "1");
-      postUsage(stored);
-    }
+    if (sessionStorage.getItem("mappingTool_usagePinged")) return;
+    sessionStorage.setItem("mappingTool_usagePinged", "1");
+    postUsage(currentUser?.displayName || currentUser?.samAccountName || null);
   }, [config, currentUser]);
 
   // The pin panel has nothing to show without pins.
@@ -638,26 +624,36 @@ export default function App() {
               className={`workflow-section ${pins.length === 0 ? "is-locked" : ""}`}
               ref={exportSectionRef}
             >
-              <div className="sidebar-step">
-                <span className="step-num">2</span>
-                <div>
-                  <strong>Configure &amp; export</strong>
-                  <small>Set the region, tags and output name</small>
+              <div className="workflow-section-body" inert={pins.length === 0}>
+                <div className="sidebar-step">
+                  <span className="step-num">2</span>
+                  <div>
+                    <strong>Configure &amp; export</strong>
+                    <small>Set the region, tags and output name</small>
+                  </div>
                 </div>
+                <SettingsPanel
+                  config={config}
+                  region={region}
+                  fileName={fileName}
+                  pinCount={pins.length}
+                  generating={generating}
+                  successMessage={successMessage}
+                  onRegionChange={changeRegion}
+                  onFileNameChange={setFileName}
+                  onResetFileName={() => setFileName(regionInfo.filenameTemplate)}
+                  onBulkApply={bulkApply}
+                  onGenerate={() => void handleGenerate()}
+                />
               </div>
-              <SettingsPanel
-                config={config}
-                region={region}
-                fileName={fileName}
-                pinCount={pins.length}
-                generating={generating}
-                successMessage={successMessage}
-                onRegionChange={changeRegion}
-                onFileNameChange={setFileName}
-                onResetFileName={() => setFileName(regionInfo.filenameTemplate)}
-                onBulkApply={bulkApply}
-                onGenerate={() => void handleGenerate()}
-              />
+              {pins.length === 0 && (
+                <div className="section-lock">
+                  <span className="section-lock-badge">
+                    <IconLock size={13} />
+                    Add a pin to unlock
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
@@ -702,16 +698,6 @@ export default function App() {
         <main className="main">
 
         <section className="content">
-          {showNameBanner && (
-            <NameBanner
-              onDone={(name) => {
-                setShowNameBanner(false);
-                sessionStorage.setItem("mappingTool_usagePinged", "1");
-                postUsage(name);
-              }}
-            />
-          )}
-
           <div className="map-shell">
             <div className="map-toolbar">
               <div>

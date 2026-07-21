@@ -4,5 +4,7 @@ python-multipart>=0.0.9
 pydantic>=2.7,<3.0
 pydantic-settings>=2.2,<3.0
 ldap3>=2.9,<3.0
+PyJWT>=2.8,<3.0
 sqlalchemy>=2.0,<3
 psycopg2-binary>=2.9,<3
+defusedxml>=0.7,<1.0

@@ -5,7 +5,7 @@ services:
     build: ./backend
     env_file: .env
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-mapping_tool}:${POSTGRES_PASSWORD:-mapping_tool}@db:5432/${POSTGRES_DB:-mapping_tool}
+      # DATABASE_URL / DB_SCHEMA come from .env.
       USAGE_LOG_PATH: /data/usage_logs.jsonl
     volumes:
       - usage-data:/data
@@ -16,12 +16,47 @@ services:
       - "8001:8000"
     restart: unless-stopped
 
+  # NTLM/AD → JWT gateway (same service bt-upload-app runs). The only component
+  # that validates Windows credentials against the domain controller.
+  auth-server:
+    build: ./auth-server
+    env_file: .env
+    environment:
+      AUTH_PORT: "3001"
+      AD_DC: ${AD_DC:-samba-ad.ad.one-nds.net}
+      AD_DOMAIN: ${AD_DOMAIN:-}
+      AD_BASE_DN: ${AD_BASE_DN:-DC=ad,DC=one-nds,DC=net}
+      AD_BIND_USER: ${AD_BIND_USER}
+      AD_BIND_PASSWORD: ${AD_BIND_PASSWORD}
+      AD_LDAP_URL: ${AD_LDAP_URL:-}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES: ${JWT_EXPIRES:-8h}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      # Same database the backend uses. The auth-server reads app_users to sign
+      # in people who have no Active Directory account, and writes every
+      # successful sign-in back to it — staff included.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mapping_tool}:${POSTGRES_PASSWORD:-mapping_tool}@db:5432/${POSTGRES_DB:-mapping_tool}
+      DB_SCHEMA: ${DB_SCHEMA:-public}
+      # Client addresses treated as "inside the NDS network"; only these are put
+      # through the NTLM handshake (and so the browser's Windows password box).
+      INTERNAL_NETWORKS: ${INTERNAL_NETWORKS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      NTLM_AUTO_SIGNIN: ${NTLM_AUTO_SIGNIN:-true}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
   frontend:
     build: ./frontend
     ports:
-      - "8080:80"
+      - "8080:8080"
     depends_on:
       backend:
+        condition: service_healthy
+      auth-server:
         condition: service_healthy
     restart: unless-stopped
 

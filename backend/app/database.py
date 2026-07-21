@@ -48,6 +48,7 @@ def _engine_for_url(database_url: str, schema: str) -> Engine:
         pool_pre_ping=True,
         connect_args={
             "connect_timeout": 10,
+            "client_encoding": "utf8",
             "options": f"-csearch_path={schema}",
         },
         pool_size=5,
@@ -71,16 +72,78 @@ def run_migrations(database_url: str | None = None) -> list[str]:
     engine = get_engine(database_url)
 
     with _migration_lock, engine.begin() as connection:
-        connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {quoted_schema}"))
-        connection.execute(text(f"SET LOCAL search_path TO {quoted_schema}"))
+        # schema is validated by schema_name(); values use bound params elsewhere.
         connection.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:lock_name))"),
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"CREATE SCHEMA IF NOT EXISTS {quoted_schema}"
+            )
+        )
+        connection.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                f"SET LOCAL search_path TO {quoted_schema}"
+            )
+        )
+        connection.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                "SELECT pg_advisory_xact_lock(hashtext(:lock_name))"
+            ),
             {"lock_name": f"mapping_tool:{schema}:migrations"},
         )
         for migration in sorted(_MIGRATIONS_DIR.glob("*.sql")):
             connection.exec_driver_sql(migration.read_text(encoding="utf-8"))
             executed.append(migration.name)
     return executed
+
+
+def record_user_activity(
+    *,
+    username: str,
+    display_name: str,
+    source: str = "internal",
+    database_url: str | None = None,
+) -> None:
+    """Note that this person is using the app, in `app_users`.
+
+    The auth-server writes a row when someone signs in, but a browser that still
+    holds a valid JWT never signs in again — it just starts using the API. That
+    is exactly the case this covers, so the table tracks *use* rather than only
+    the sign-in event.
+
+    A row that came from a hand-made external account is left alone (`WHERE
+    source = 'internal'`): its display name and password belong to whoever
+    created it, not to an AD account that happens to share the name.
+    """
+    login = (username or "").strip().lower()
+    if not login:
+        return
+    name = (display_name or "").strip() or login
+    kind = "external" if source == "external" else "internal"
+
+    engine = get_engine(database_url)
+    with engine.begin() as connection:
+        if kind == "external":
+            # The account already exists — only the timestamp is news, and we
+            # have no password to satisfy the "external rows need one" check.
+            connection.execute(
+                text(  # nosemgrep: avoid-sqlalchemy-text
+                    "UPDATE app_users SET last_login_at = now() WHERE username = :username"
+                ),
+                {"username": login},
+            )
+            return
+        connection.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                """
+                INSERT INTO app_users (username, display_name, source, last_login_at)
+                     VALUES (:username, :display_name, 'internal', now())
+                ON CONFLICT (username) DO UPDATE
+                        SET display_name  = EXCLUDED.display_name,
+                            last_login_at = EXCLUDED.last_login_at
+                      WHERE app_users.source = 'internal'
+                """
+            ),
+            {"username": login, "display_name": name},
+        )
 
 
 def record_file_activity(
@@ -111,7 +174,7 @@ def record_file_activity(
     engine = get_engine(database_url)
     with engine.begin() as connection:
         row_id = connection.execute(
-            text(
+            text(  # nosemgrep: avoid-sqlalchemy-text
                 """
                 INSERT INTO file_activity
                     (filename, file_type, file_base64, action, created_by)

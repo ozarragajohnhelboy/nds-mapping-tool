@@ -1,7 +1,9 @@
-"""Auto sign-in port (NTLM handshake + LDAP display name, from bt-upload-app).
+"""Legacy AUTH_METHOD=ntlm/proxy identity modes (ported from bt-upload-app).
 
-The LDAP resolver is monkeypatched throughout — tests never touch the real
-Active Directory server.
+These modes only *label* activity — the default AUTH_METHOD=jwt gate is what
+actually keeps unauthenticated users out; see test_jwt_auth.py. Every test here
+sets AUTH_METHOD explicitly, and the LDAP resolver is monkeypatched throughout,
+so tests never touch the real Active Directory server.
 """
 import base64
 import json
@@ -183,6 +185,7 @@ def test_me_type3_signs_in_and_sets_session_cookie(client, fake_ldap):
 def test_me_probe_uses_windows_user_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("USAGE_LOG_PATH", str(tmp_path / "usage.jsonl"))
     monkeypatch.setenv("WINDOWS_USER", "nds-26013")
+    monkeypatch.setenv("AUTH_METHOD", "ntlm")
     get_settings.cache_clear()
     # LDAP down/miss → no display name; the account name still comes through.
     monkeypatch.setattr(ntlm_sso, "resolve_created_by_display_name", lambda user: None)
@@ -208,7 +211,7 @@ def test_me_probe_anonymous_is_a_clean_200(client):
     assert body["displayName"] is None
 
 
-def test_all_other_endpoints_stay_open_without_auth(client):
+def test_legacy_ntlm_mode_leaves_other_endpoints_open(client):
     assert client.get("/api/config").status_code == 200
     assert client.get("/api/health").status_code == 200
 
@@ -216,6 +219,7 @@ def test_all_other_endpoints_stay_open_without_auth(client):
 def test_usage_is_stamped_with_detected_user(tmp_path, monkeypatch, fake_ldap):
     log = tmp_path / "usage.jsonl"
     monkeypatch.setenv("USAGE_LOG_PATH", str(log))
+    monkeypatch.setenv("AUTH_METHOD", "ntlm")
     get_settings.cache_clear()
     try:
         client = TestClient(create_app())

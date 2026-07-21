@@ -1,0 +1,238 @@
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { createRequire } from "node:module";
+
+// users.js is CommonJS, so vi.mock() cannot reach its require() calls. Patch the
+// `pg` module object in Node's own require cache instead — users.js reads
+// `Pool` off that same cached object.
+const require = createRequire(import.meta.url);
+const pg = require("pg");
+const bcrypt = require("bcryptjs");
+
+const query = vi.fn();
+const on = vi.fn();
+let poolOptions = null;
+let poolsCreated = 0;
+
+pg.Pool = function FakePool(options) {
+  poolOptions = options;
+  poolsCreated += 1;
+  return { query, on };
+};
+
+const USERS_PATH = require.resolve("../users.js");
+
+/**
+ * users.js captures DATABASE_URL and DB_SCHEMA at module load, so each test
+ * loads a fresh copy with the environment it wants.
+ */
+function loadUsers({ databaseUrl = "postgres://u:p@db:5432/app", schema } = {}) {
+  delete require.cache[USERS_PATH];
+  query.mockReset();
+  on.mockReset();
+  poolOptions = null;
+  poolsCreated = 0;
+  if (databaseUrl) process.env.DATABASE_URL = databaseUrl;
+  else delete process.env.DATABASE_URL;
+  if (schema) process.env.DB_SCHEMA = schema;
+  else delete process.env.DB_SCHEMA;
+  return require("../users.js");
+}
+
+const originalEnv = { ...process.env };
+
+beforeEach(() => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  process.env = { ...originalEnv };
+});
+
+describe("isEnabled", () => {
+  it("is true when DATABASE_URL is set", () => {
+    expect(loadUsers().isEnabled()).toBe(true);
+  });
+
+  it("is false when DATABASE_URL is unset or blank", () => {
+    expect(loadUsers({ databaseUrl: null }).isEnabled()).toBe(false);
+    expect(loadUsers({ databaseUrl: "   " }).isEnabled()).toBe(false);
+  });
+});
+
+describe("getPool", () => {
+  it("returns null when the table is not configured", () => {
+    const users = loadUsers({ databaseUrl: null });
+    expect(users.getPool()).toBeNull();
+    expect(poolsCreated).toBe(0);
+  });
+
+  it("builds the pool once and reuses it", () => {
+    const users = loadUsers();
+    expect(users.getPool()).toBe(users.getPool());
+    expect(poolsCreated).toBe(1);
+  });
+
+  it("pins the search path to DB_SCHEMA", () => {
+    loadUsers({ schema: "mapping" }).getPool();
+    expect(poolOptions.options).toBe("-c search_path=mapping");
+  });
+
+  it("defaults the search path to public", () => {
+    loadUsers().getPool();
+    expect(poolOptions.options).toBe("-c search_path=public");
+  });
+
+  it("registers an error handler so a dropped client cannot kill the process", () => {
+    loadUsers().getPool();
+    expect(on).toHaveBeenCalledWith("error", expect.any(Function));
+    const handler = on.mock.calls.find((c) => c[0] === "error")[1];
+    expect(() => handler(new Error("boom"))).not.toThrow();
+  });
+});
+
+describe("verifyExternalUser", () => {
+  // Real bcrypt, at a low cost so the tests stay fast.
+  const HASH = bcrypt.hashSync("secret", 4);
+
+  it("reports unavailable when the table is not configured", async () => {
+    const users = loadUsers({ databaseUrl: null });
+    await expect(users.verifyExternalUser("a", "b")).resolves.toEqual({
+      status: "unavailable",
+      detail: "DATABASE_URL not set",
+    });
+  });
+
+  it("rejects a blank username or password without touching the database", async () => {
+    const users = loadUsers();
+    await expect(users.verifyExternalUser("", "pw")).resolves.toEqual({ status: "invalid" });
+    await expect(users.verifyExternalUser("someone", "")).resolves.toEqual({ status: "invalid" });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("looks the account up by lower-cased, trimmed username", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({ rows: [] });
+    await users.verifyExternalUser("  PartNER  ", "pw");
+    expect(query.mock.calls[0][1]).toEqual(["partner"]);
+  });
+
+  it("only considers external rows that actually have a password", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({ rows: [] });
+    await users.verifyExternalUser("partner", "pw");
+    const sql = query.mock.calls[0][0];
+    expect(sql).toContain("source = 'external'");
+    expect(sql).toContain("password_hash IS NOT NULL");
+  });
+
+  it("returns the user on a correct password", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({
+      rows: [{ username: "partner", password_hash: HASH, display_name: "Partner Co" }],
+    });
+    await expect(users.verifyExternalUser("partner", "secret")).resolves.toEqual({
+      status: "ok",
+      user: { username: "partner", name: "Partner Co", email: "", source: "external" },
+    });
+  });
+
+  it("falls back to the username when the row has no display name", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({
+      rows: [{ username: "partner", password_hash: HASH, display_name: null }],
+    });
+    const result = await users.verifyExternalUser("partner", "secret");
+    expect(result.user.name).toBe("partner");
+  });
+
+  it("returns invalid on a wrong password", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({
+      rows: [{ username: "partner", password_hash: HASH, display_name: "Partner Co" }],
+    });
+    await expect(users.verifyExternalUser("partner", "wrong")).resolves.toEqual({
+      status: "invalid",
+    });
+  });
+
+  it("returns invalid when there is no such account", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({ rows: [] });
+    await expect(users.verifyExternalUser("nobody", "secret")).resolves.toEqual({
+      status: "invalid",
+    });
+  });
+
+  it("treats a malformed stored hash as a failed sign-in", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({
+      rows: [{ username: "partner", password_hash: "not-a-bcrypt-hash", display_name: "P" }],
+    });
+    await expect(users.verifyExternalUser("partner", "secret")).resolves.toEqual({
+      status: "invalid",
+    });
+  });
+
+  it("reports unavailable — not invalid — when the query fails", async () => {
+    const users = loadUsers();
+    query.mockRejectedValue(new Error("connection refused"));
+    await expect(users.verifyExternalUser("partner", "secret")).resolves.toEqual({
+      status: "unavailable",
+      detail: "connection refused",
+    });
+  });
+});
+
+describe("recordSignIn", () => {
+  it("does nothing when the table is not configured", async () => {
+    const users = loadUsers({ databaseUrl: null });
+    await users.recordSignIn({ username: "u" });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("ignores a user with no usable username", async () => {
+    const users = loadUsers();
+    await users.recordSignIn({ username: "   " });
+    await users.recordSignIn({});
+    await users.recordSignIn(null);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it("only stamps the time for an external account", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({ rows: [] });
+    await users.recordSignIn({ username: "Partner", name: "Partner Co", source: "external" });
+    expect(query).toHaveBeenCalledTimes(1);
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain("UPDATE app_users SET last_login_at");
+    expect(sql).not.toContain("INSERT");
+    expect(params).toEqual(["partner"]);
+  });
+
+  it("upserts an internal row for a staff sign-in", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({ rows: [] });
+    await users.recordSignIn({ username: "NDS-26013", name: "Gabriel Ayra Reyes", source: "ad" });
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain("INSERT INTO app_users");
+    expect(sql).toContain("ON CONFLICT (username) DO UPDATE");
+    // The guard that stops a staff sign-in overwriting a hand-made external row.
+    expect(sql).toContain("WHERE app_users.source = 'internal'");
+    expect(params).toEqual(["nds-26013", "Gabriel Ayra Reyes"]);
+  });
+
+  it("falls back to the username as display name", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({ rows: [] });
+    await users.recordSignIn({ username: "nds-26013", name: "  " });
+    expect(query.mock.calls[0][1]).toEqual(["nds-26013", "nds-26013"]);
+  });
+
+  it("swallows a database error — signing in must not fail because the log did", async () => {
+    const users = loadUsers();
+    query.mockRejectedValue(new Error("table missing"));
+    await expect(users.recordSignIn({ username: "u" })).resolves.toBeUndefined();
+  });
+});

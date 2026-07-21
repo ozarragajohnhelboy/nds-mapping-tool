@@ -60,7 +60,14 @@ export interface PendingPlace {
   name: string;
 }
 
-/** Auto-detected Windows user from GET /api/me (NTLM handshake + LDAP). */
+/** Profile carried by the auth-server's JWT (NTLM/LDAP validated). */
+export interface AuthUser {
+  username: string;
+  name: string;
+  email: string;
+}
+
+/** The signed-in Windows user from GET /api/me (JWT verified + LDAP). */
 export interface CurrentUser {
   authenticated: boolean;
   /** Full name from Active Directory (e.g. "Gabriel Ayra Reyes"), if found. */

@@ -1,0 +1,6 @@
+# Documented exceptions for Trivy Guard (HIGH/CRITICAL blockers).
+# Prefer fixing findings; only ignore when a real upgrade path is unavailable
+# or when the risk is accepted with compensating controls.
+
+misconfigurations: []
+vulnerabilities: []

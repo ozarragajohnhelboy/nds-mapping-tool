@@ -13,6 +13,11 @@ backend/data/
 node_modules/
 dist/
 
+# Coverage reports (produced by CI and by `npm run test:coverage`)
+coverage/
+*-coverage.xml
+.coverage
+
 # OS/editor noise
 .DS_Store
 Thumbs.db
