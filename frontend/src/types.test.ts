@@ -5,6 +5,7 @@ import {
   pinAccentHex,
   pinIconUrl,
   pushpinUrl,
+  retypePin,
   withClientId,
 } from "./types";
 import type { OtherPreset, Pin, ServerPin } from "./types";
@@ -83,6 +84,58 @@ describe("withClientId", () => {
 
   it("gives two pins parsed from the same row different ids", () => {
     expect(withClientId(serverPin).id).not.toBe(withClientId(serverPin).id);
+  });
+});
+
+describe("retypePin", () => {
+  it("clears the label so the name falls back to the new study", () => {
+    const pin = base({ type: "ATR", label: "asd" });
+    expect(retypePin(pin, "TMC", "blue").label).toBe("");
+  });
+
+  it("drops the settings that belonged to the old study", () => {
+    const atr = base({
+      type: "ATR",
+      atrSubtypeSelect: "24-HR VOLUME",
+      atrDurationCustom: "72-HR",
+      speedRequest: true,
+    });
+    expect(retypePin(atr, "TMC", "blue")).toMatchObject({
+      type: "TMC",
+      atrSubtypeSelect: "",
+      atrDurationCustom: "",
+      speedRequest: false,
+    });
+
+    const tmc = base({ type: "TMC", tmcDuration: "6HR", persons: 4 });
+    expect(retypePin(tmc, "OTHER", "blue")).toMatchObject({
+      type: "OTHER",
+      tmcDuration: "",
+      persons: 1,
+    });
+
+    const other = base({ type: "OTHER", otherSuffix: "212-A" });
+    expect(retypePin(other, "ATR", "blue").otherSuffix).toBe("");
+  });
+
+  it("keeps the settings that still apply to the new study", () => {
+    const pin = base({ type: "TMC", tmcDuration: "6HR", persons: 3 });
+    expect(retypePin(pin, "TMC", "blue")).toMatchObject({ tmcDuration: "6HR", persons: 3 });
+  });
+
+  it("keeps the colour preference and fills in the default when unset", () => {
+    expect(retypePin(base({ otherColorKey: "pink" }), "ATR", "blue").otherColorKey).toBe("pink");
+    expect(retypePin(base({ otherColorKey: "" }), "OTHER", "blue").otherColorKey).toBe("blue");
+  });
+
+  it("leaves the identity and position untouched", () => {
+    const pin = base({ type: "ATR", label: "asd" });
+    expect(retypePin(pin, "OTHER", "blue")).toMatchObject({
+      id: pin.id,
+      lat: pin.lat,
+      lon: pin.lon,
+      origName: pin.origName,
+    });
   });
 });
 

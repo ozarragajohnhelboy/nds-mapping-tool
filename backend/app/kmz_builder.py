@@ -4,6 +4,8 @@ The visible output remains compatible with the existing HTML macro, with
 standard KML ExtendedData added to every point for complete editor recovery:
 - Fixed style block (TMC yellow pin, ATR red/green pins, TMC polygon style,
   and one style per stock OTHER pushpin color) — always emitted in full.
+- Every style hides its balloon, so Google Earth never surfaces the metadata
+  as a clickable attribute table on the placemark.
 - One <Folder> per used type, in TMC → ATR → OTHER order, each <open>1</open>.
 - TMC pins get a companion 50 m square polygon named "Untitled Polygon".
 - Placemark ids: tmc-pin-001 / tmc-poly-001 / atr-pin-001 / other-pin-001, …
@@ -31,11 +33,17 @@ def esc_xml(s: str) -> str:
     )
 
 
+# Google Earth's default balloon renders ExtendedData as a table and turns the
+# placemark name into a link. Hiding the balloon keeps the metadata readable by
+# the app on re-import while leaving nothing clickable in the viewer.
+HIDE_BALLOON = "<BalloonStyle><displayMode>hide</displayMode></BalloonStyle>"
+
+
 def _icon_style(style_id: str, pushpin_key: str) -> str:
     href = PUSHPIN_URL.format(key=pushpin_key)
     return (
         f'<Style id="{style_id}"><IconStyle><scale>1.0</scale>'
-        f"<Icon><href>{href}</href></Icon></IconStyle></Style>"
+        f"<Icon><href>{href}</href></Icon></IconStyle>{HIDE_BALLOON}</Style>"
     )
 
 
@@ -63,7 +71,8 @@ def build_kml(pins: list[Pin], radius_m: float = DEFAULT_POLYGON_RADIUS) -> str:
         _icon_style("atrPinRed", "red"),
         _icon_style("atrPinGreen", "grn"),
         f'<Style id="tmcPoly"><LineStyle><color>{KML_TMC_BORDER}</color><width>3</width>'
-        f"</LineStyle><PolyStyle><color>{KML_TMC_FILL}</color></PolyStyle></Style>",
+        f"</LineStyle><PolyStyle><color>{KML_TMC_FILL}</color></PolyStyle>"
+        f"{HIDE_BALLOON}</Style>",
         *(_icon_style(f"otherPin-{p['key']}", p["key"]) for p in OTHER_PIN_PRESETS),
     ]
 

@@ -30,7 +30,7 @@ def client(tmp_path, monkeypatch, request):
         lambda **record: activity_records.append(record),
     )
     get_settings.cache_clear()
-    # Every /api call needs a Bearer token now â€” sign one for the whole suite.
+    # Every /api call needs a Bearer token now — sign one for the whole suite.
     test_client = TestClient(create_app(), headers=auth_header())
     test_client.activity_records = activity_records
     yield test_client
