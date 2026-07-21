@@ -48,6 +48,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fetchMock);
   // The tests run on localhost, where silent SSO is deliberately skipped; each
   // test that needs the network path sets its own hostname.
+  localStorage.clear();
   sessionStorage.clear();
 });
 
@@ -65,13 +66,30 @@ function setHostname(hostname: string) {
 }
 
 describe("token storage", () => {
-  it("round-trips the token through sessionStorage", () => {
+  it("round-trips the token through localStorage", () => {
     expect(getToken()).toBeNull();
     setToken("abc");
     expect(getToken()).toBe("abc");
-    expect(sessionStorage.getItem(TOKEN_KEY)).toBe("abc");
+    expect(localStorage.getItem(TOKEN_KEY)).toBe("abc");
     clearToken();
     expect(getToken()).toBeNull();
+    expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
+  });
+
+  // The whole point of the change: sessionStorage died with the tab, so every
+  // tab close became a fresh sign-in.
+  it("survives a tab close", () => {
+    setToken("abc");
+    sessionStorage.clear(); // what closing the tab does
+    expect(getToken()).toBe("abc");
+  });
+
+  it("ignores a token left behind by the pre-localStorage build", () => {
+    sessionStorage.setItem(TOKEN_KEY, "stale");
+    expect(getToken()).toBeNull();
+    setToken("fresh");
+    expect(sessionStorage.getItem(TOKEN_KEY)).toBeNull();
+    expect(getToken()).toBe("fresh");
   });
 });
 

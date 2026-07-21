@@ -192,47 +192,40 @@ describe("recordSignIn", () => {
     expect(query).not.toHaveBeenCalled();
   });
 
-  it("ignores a user with no usable username", async () => {
+  it("ignores an external user with no usable username", async () => {
     const users = loadUsers();
-    await users.recordSignIn({ username: "   " });
-    await users.recordSignIn({});
+    await users.recordSignIn({ username: "   ", source: "external" });
+    await users.recordSignIn({ source: "external" });
     await users.recordSignIn(null);
     expect(query).not.toHaveBeenCalled();
   });
 
-  it("only stamps the time for an external account", async () => {
+  it("stamps the time on the external account's row", async () => {
     const users = loadUsers();
     query.mockResolvedValue({ rows: [] });
     await users.recordSignIn({ username: "Partner", name: "Partner Co", source: "external" });
     expect(query).toHaveBeenCalledTimes(1);
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain("UPDATE app_users SET last_login_at");
+    expect(sql).toContain("source = 'external'");
     expect(sql).not.toContain("INSERT");
     expect(params).toEqual(["partner"]);
   });
 
-  it("upserts an internal row for a staff sign-in", async () => {
+  it("writes nothing for a staff sign-in — app_users is external-only", async () => {
     const users = loadUsers();
     query.mockResolvedValue({ rows: [] });
     await users.recordSignIn({ username: "NDS-26013", name: "Gabriel Ayra Reyes", source: "ad" });
-    const [sql, params] = query.mock.calls[0];
-    expect(sql).toContain("INSERT INTO app_users");
-    expect(sql).toContain("ON CONFLICT (username) DO UPDATE");
-    // The guard that stops a staff sign-in overwriting a hand-made external row.
-    expect(sql).toContain("WHERE app_users.source = 'internal'");
-    expect(params).toEqual(["nds-26013", "Gabriel Ayra Reyes"]);
+    // No source at all is the shape the NTLM/AD routes pass — also staff.
+    await users.recordSignIn({ username: "NDS-26013", name: "Gabriel Ayra Reyes" });
+    expect(query).not.toHaveBeenCalled();
   });
 
-  it("falls back to the username as display name", async () => {
-    const users = loadUsers();
-    query.mockResolvedValue({ rows: [] });
-    await users.recordSignIn({ username: "nds-26013", name: "  " });
-    expect(query.mock.calls[0][1]).toEqual(["nds-26013", "nds-26013"]);
-  });
-
-  it("swallows a database error — signing in must not fail because the log did", async () => {
+  it("swallows a database error — signing in must not fail because the stamp did", async () => {
     const users = loadUsers();
     query.mockRejectedValue(new Error("table missing"));
-    await expect(users.recordSignIn({ username: "u" })).resolves.toBeUndefined();
+    await expect(
+      users.recordSignIn({ username: "u", source: "external" })
+    ).resolves.toBeUndefined();
   });
 });

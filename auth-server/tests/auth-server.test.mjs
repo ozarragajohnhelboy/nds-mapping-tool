@@ -170,7 +170,8 @@ describe("POST /api/auth/login", () => {
       email: "g@one-nds.net",
     });
     expect(jwt.verify(res.body.token, "test-secret").source).toBe("ad");
-    expect(recordSignIn).toHaveBeenCalled();
+    // app_users is external-only — a staff sign-in must not reach the database.
+    expect(recordSignIn).not.toHaveBeenCalled();
   });
 
   it("strips a UPN suffix before the display-name lookup", async () => {

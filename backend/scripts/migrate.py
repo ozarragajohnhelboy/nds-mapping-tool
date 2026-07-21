@@ -24,11 +24,15 @@ from app.database import (  # noqa: E402
 
 
 def _app_user_summary() -> str:
-    """Who the app knows: staff rows appear on sign-in, external ones by hand.
+    """How many external accounts exist, plus any legacy staff rows.
 
     Printed because the external rows are added by hand: seeing the count right
     after a migration is the quickest confirmation that the table is there and
     that the accounts you added landed in the schema the app actually reads.
+
+    The legacy count is only shown when it is non-zero — those are staff rows
+    left over from when sign-ins were tracked here. Nothing writes them now, and
+    they can be deleted (see migration 003).
     """
     try:
         with get_engine().connect() as connection:
@@ -41,7 +45,10 @@ def _app_user_summary() -> str:
             ).one()
     except Exception as exc:  # noqa: BLE001 — diagnostics only, never fatal
         return f"app_users: unavailable ({exc.__class__.__name__})"
-    return f"app_users: {internal} staff seen, {external} external account(s)"
+    summary = f"app_users: {external} external account(s)"
+    if internal:
+        summary += f", {internal} legacy staff row(s) — safe to delete"
+    return summary
 
 
 def main() -> None:

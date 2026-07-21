@@ -17,10 +17,11 @@ Routes (nginx proxies them under `/auth/`):
 | `GET  /api/auth/me` | Decodes the Bearer JWT and returns the profile. |
 | `GET  /health` | Container healthcheck. |
 
-Every successful sign-in — NTLM, AD password, or external account — is upserted
-into `app_users` (`username`, `display_name`, `source`, `last_login_at`), so that
-table doubles as the record of who uses the app. It is best-effort: a database
-that is down logs a warning and never blocks a sign-in.
+Only an **external** sign-in touches the database, and only to stamp
+`last_login_at` on the row the credentials just came from. Staff sign-ins (NTLM
+or AD password) write nothing: `app_users` holds external accounts only, and
+`file_activity.created_by` is what records who uses the app. The stamp is
+best-effort — a database that is down logs a warning and never blocks a sign-in.
 
 The JWT is HS256-signed with `JWT_SECRET`, which the FastAPI backend shares so
 `JwtAuthMiddleware` can verify it. Required env: `JWT_SECRET`, `AD_BIND_USER`,

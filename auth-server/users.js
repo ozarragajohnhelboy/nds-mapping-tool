@@ -1,19 +1,18 @@
 "use strict";
 
 /**
- * The `app_users` table (backend migration 003) — who may sign in, and who has.
+ * The `app_users` table (backend migration 003) — the external accounts.
  *
- * Two jobs, one table:
+ * This table is *only* about people Active Directory does not know: a partner
+ * or contractor has no Windows login to validate, so we hand them a username
+ * and password that live here instead.
  *
- *   verifyExternalUser() — the credential check for people outside the NDS
- *     network. Active Directory only knows NDS staff, so a partner or
- *     contractor has no Windows login to validate; we hand them a username and
- *     password that live here instead.
+ *   verifyExternalUser() — the credential check for those accounts.
+ *   recordSignIn()       — stamps last_login_at on the row they just used.
  *
- *   recordSignIn() — every successful sign-in, staff included, upserts a row.
- *     That is what makes this table answer "who actually uses the app": staff
- *     rows appear on their own, carrying the AD display name and the time.
- *     Staff rows never get a password_hash; their password stays in AD.
+ * NDS staff are deliberately absent. They authenticate against AD and are never
+ * written here, so nothing in this table is derived from a directory identity.
+ * "Who is using the app" is answered by file_activity.created_by instead.
  *
  * The pool is created lazily so the auth-server still starts, and still serves
  * AD logins, when DATABASE_URL is unset or the database is down.
@@ -104,39 +103,30 @@ async function verifyExternalUser(username, password) {
 }
 
 /**
- * Stamp a successful sign-in. Staff rows are created here on first use and
- * learn the newest AD display name on every later one.
+ * Stamp a successful sign-in on an external account's row.
  *
- * A hand-made external account is left completely alone by a staff sign-in of
- * the same name: it keeps its password, its source and its display name. Two
- * people cannot collide into one identity by accident.
+ * A staff sign-in is ignored outright — AD holds their identity, and this table
+ * is not a record of who uses the app. Nothing is ever inserted here: the row
+ * already exists (it is where the credentials were just checked), so only the
+ * time is news. An INSERT could not work anyway, since we never handle the
+ * plaintext password needed to satisfy the "external rows need a hash" check.
  *
- * Best-effort by design: signing in must not fail because the log did.
+ * Best-effort by design: signing in must not fail because the stamp did.
  */
 async function recordSignIn(user) {
   const db = getPool();
   if (!db) return;
+  // Staff are not tracked here. Guarding on source (rather than on the caller)
+  // keeps every sign-in route from having to remember this rule.
+  if (user?.source !== "external") return;
 
   const login = String(user?.username || "").trim().toLowerCase();
   if (!login) return;
-  const displayName = String(user?.name || "").trim() || login;
 
   try {
-    if (user?.source === "external") {
-      // The row is where the credentials just came from — only the time is new.
-      // (Inserting one here would fail the "external rows need a password" check
-      // anyway, since we never handle the plaintext to hash.)
-      await db.query("UPDATE app_users SET last_login_at = now() WHERE username = $1", [login]);
-      return;
-    }
     await db.query(
-      `INSERT INTO app_users (username, display_name, source, last_login_at)
-            VALUES ($1, $2, 'internal', now())
-       ON CONFLICT (username) DO UPDATE
-               SET display_name  = EXCLUDED.display_name,
-                   last_login_at = EXCLUDED.last_login_at
-             WHERE app_users.source = 'internal'`,
-      [login, displayName]
+      "UPDATE app_users SET last_login_at = now() WHERE username = $1 AND source = 'external'",
+      [login]
     );
   } catch (err) {
     console.warn("[users] sign-in not recorded for", login, "—", err.message);

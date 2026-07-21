@@ -102,29 +102,35 @@ Frontend type-safety: `npm run typecheck` (strict TypeScript; `npm run build` ru
 
 ## Users: `app_users`
 
-One table (backend migration `003`) answers both "who may sign in" and "who
-actually uses the app":
+Backend migration `003`. **External accounts only** — the people Active
+Directory does not know. Staff are never written here: AD is the authority on
+their identity, and `file_activity.created_by` is what records who uses the app.
 
 | Column | |
 |---|---|
 | `username` | primary key, stored lower-cased — sign-in is case-insensitive |
-| `password_hash` | bcrypt, and **only for external accounts**. `NULL` for staff: their password stays in Active Directory. |
-| `display_name` | shown in the UI and written to `file_activity.created_by`; for staff it is the AD displayName, refreshed at each sign-in |
-| `source` | `internal` (AD) or `external` (issued by us) |
-| `last_login_at` | last time we saw this person using the app |
+| `password_hash` | bcrypt. This *is* the credential the auth-server checks. |
+| `display_name` | shown in the UI and written to `file_activity.created_by` |
+| `source` | always `external` on new rows (see legacy note below) |
+| `last_login_at` | last time we saw this account using the app |
 
-Rows are written from two places, so the table tracks *use* and not merely
-sign-ins:
+Rows are created by hand (below). `last_login_at` is then kept current from two
+places, so it reflects *use* and not merely sign-ins:
 
-- the **auth-server**, on every successful sign-in (NTLM, AD password, external
-  account) — the row exists from the very first login
-- the **backend**, on every authenticated `/api` request, at most once per user
-  per five minutes. This is the case that matters in practice: a browser holding
-  a valid JWT never signs in again, so without it a daily user could go
-  unrecorded for as long as their token lives.
+- the **auth-server**, when the account signs in
+- the **backend**, on every authenticated `/api` request from that account, at
+  most once per five minutes. This is the case that matters in practice: a
+  browser holding a valid JWT never signs in again, so without it a daily user
+  could look idle for as long as their token lives.
 
-Staff rows appear on their own; nobody has to add them. Without `DATABASE_URL`
-the tracking is silently skipped and the app still runs.
+Without `DATABASE_URL` both are silently skipped and the app still runs (staff
+can still sign in — that path never touches the database).
+
+> **Legacy `internal` rows.** Staff sign-ins used to be stamped here. Nothing
+> writes them any more, and they are ignored by the credential lookup, but rows
+> created before that change are still present and will show a stale
+> `last_login_at`. Clear them whenever convenient:
+> `DELETE FROM app_users WHERE source = 'internal';`
 
 ### Accounts for people outside the NDS network
 
@@ -159,15 +165,19 @@ If `pgcrypto` is not installed on the server, generate the bcrypt hash elsewhere
 `docker compose exec auth-server node -e "console.log(require('bcryptjs').hashSync(process.argv[1],10))" 'the-password'`)
 and paste the resulting `$2a$…` string into `password_hash`.
 
-`python scripts/migrate.py` prints how many staff and external rows exist, which
-is the quickest way to confirm the rows landed in the schema the app reads.
+`python scripts/migrate.py` prints how many external accounts exist, which is the
+quickest way to confirm the rows landed in the schema the app reads.
 
-### Who has used the app
+### Which external accounts are in use
 
 ```sql
-SELECT username, display_name, source, last_login_at
-  FROM app_users ORDER BY last_login_at DESC NULLS LAST;
+SELECT username, display_name, last_login_at
+  FROM app_users WHERE source = 'external'
+ ORDER BY last_login_at DESC NULLS LAST;
 ```
+
+For staff — or for everyone at once — query `file_activity` instead, which
+records `created_by` on every upload and download.
 
 ## Automatic sign-in for staff, a form for everyone else
 
@@ -176,8 +186,8 @@ the client address (`X-Real-IP`, forwarded by nginx) against `INTERNAL_NETWORKS`
 
 - **inside the network** → run the NTLM handshake. The browser answers with the
   Windows session already on the PC, the auth-server validates it against AD, and
-  the person is signed in without typing anything. The sign-in is written to
-  `app_users`, so staff appear in the table on their own.
+  the person is signed in without typing anything. Nothing is written to
+  `app_users` — the whole path is AD-only.
 - **outside**, unreachable, or served from `localhost`/a bare IP → skip NTLM
   entirely and show the app's own "Sign in to continue" screen, where an external
   account signs in with the username and password we issued.
