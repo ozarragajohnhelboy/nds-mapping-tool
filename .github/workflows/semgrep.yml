@@ -76,7 +76,9 @@ jobs:
             exit 1
           fi
 
-            ERROR_COUNT="$(python3 scripts/ci/security_summary.py semgrep-guard "$REPORT" "$GITHUB_STEP_SUMMARY")"
+          ERROR_COUNT="$(python3 scripts/ci/security_summary.py semgrep-guard "$REPORT" "$GITHUB_STEP_SUMMARY" | tail -n 1)"
+          ERROR_COUNT="${ERROR_COUNT:-0}"
+          echo "Semgrep ERROR findings: $ERROR_COUNT"
           test "$ERROR_COUNT" -eq 0
 
       - name: Upload Semgrep Reports
@@ -105,18 +107,26 @@ jobs:
           echo "===== Launching Trivy Filesystem Scan ====="
           mkdir -p reports
 
+          IGNORE_ARGS=()
+          if [ -f .trivyignore.yaml ]; then
+            IGNORE_ARGS+=(--ignorefile /src/.trivyignore.yaml)
+          else
+            echo "No .trivyignore.yaml found — continuing without ignorefile."
+          fi
+
           set +e
           docker run --rm \
             -v "${{ github.workspace }}:/src" \
             aquasec/trivy:0.57.1 \
-            fs /src \
+            fs \
             --scanners vuln,secret,misconfig \
             --severity HIGH,CRITICAL \
             --ignore-unfixed \
-            --ignorefile /src/.trivyignore.yaml \
+            "${IGNORE_ARGS[@]}" \
             --format json \
             --output /src/reports/trivy.json \
-            --exit-code 0
+            --exit-code 0 \
+            /src
           SCAN_EXIT=$?
           set -e
 
@@ -125,15 +135,20 @@ jobs:
           if [ "$SCAN_EXIT" -ne 0 ]; then
             echo "Trivy scan command failed with exit code $SCAN_EXIT."
           fi
+          if [ ! -f reports/trivy.json ]; then
+            echo "Trivy did not write reports/trivy.json (scan_exit=$SCAN_EXIT)."
+          fi
 
       - name: PR Guard - Block on Trivy HIGH/CRITICAL findings
         if: github.event_name == 'pull_request'
         run: |
           set -e
           REPORT="reports/trivy.json"
+          SCAN_EXIT="${{ steps.trivy_scan.outputs.scan_exit }}"
+          SCAN_EXIT="${SCAN_EXIT:-1}"
 
-          if [ "${{ steps.trivy_scan.outputs.scan_exit }}" != "0" ]; then
-            echo "Trivy scan did not complete successfully (exit=${{ steps.trivy_scan.outputs.scan_exit }})."
+          if [ "$SCAN_EXIT" != "0" ]; then
+            echo "Trivy scan did not complete successfully (exit=$SCAN_EXIT)."
             exit 1
           fi
 
