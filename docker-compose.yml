@@ -31,28 +31,36 @@ services:
       AD_LDAP_URL: ${AD_LDAP_URL:-}
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRES: ${JWT_EXPIRES:-8h}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
-      # Same database the backend uses. The auth-server reads app_users to sign
-      # in people who have no Active Directory account, and writes every
-      # successful sign-in back to it — staff included.
-      DATABASE_URL: postgresql://${POSTGRES_USER:-mapping_tool}:${POSTGRES_PASSWORD:-mapping_tool}@db:5432/${POSTGRES_DB:-mapping_tool}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost}
+      # Same database the backend uses (from .env). Do not point at a compose
+      # service named "db" — this stack uses an external Postgres host.
+      DATABASE_URL: ${DATABASE_URL}
       DB_SCHEMA: ${DB_SCHEMA:-public}
       # Client addresses treated as "inside the NDS network"; only these are put
       # through the NTLM handshake (and so the browser's Windows password box).
       INTERNAL_NETWORKS: ${INTERNAL_NETWORKS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
       NTLM_AUTO_SIGNIN: ${NTLM_AUTO_SIGNIN:-true}
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/health"]
+      # node is always present; wget is not guaranteed on every alpine tag.
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 20s
     restart: unless-stopped
 
   frontend:
     build: ./frontend
     ports:
-      - "8080:8080"
+      # Host :80 so DEV is reachable by IP alone (http://x.x.x.x).
+      # Container still listens on 8080 (nginx-unprivileged).
+      - "80:8080"
     depends_on:
       backend:
         condition: service_healthy
