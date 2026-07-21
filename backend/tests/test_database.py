@@ -96,18 +96,15 @@ def test_migration_runner_uses_only_idempotent_sql(monkeypatch):
     assert "schema_migrations" not in executed_sql
 
 
-def test_record_user_activity_upserts_a_staff_row(monkeypatch):
+def test_record_user_activity_writes_nothing_for_staff(monkeypatch):
+    """app_users holds external accounts only — AD is the authority on staff."""
     engine = FakeEngine()
     monkeypatch.setattr(database, "get_engine", lambda _url=None: engine)
 
-    database.record_user_activity(username="NDS-26013", display_name="Gabriel Ayra Reyes")
+    database.record_user_activity(username="NDS-26013")
+    database.record_user_activity(username="NDS-26013", source="internal")
 
-    sql, params = engine.connection.executed[-1]
-    assert "INSERT INTO app_users" in sql
-    assert "ON CONFLICT (username) DO UPDATE" in sql
-    # A hand-made external account must not be rewritten by a staff sign-in.
-    assert "WHERE app_users.source = 'internal'" in sql
-    assert params == {"username": "nds-26013", "display_name": "Gabriel Ayra Reyes"}
+    assert engine.connection.executed == []
 
 
 def test_record_user_activity_only_stamps_external_accounts(monkeypatch):
@@ -115,12 +112,12 @@ def test_record_user_activity_only_stamps_external_accounts(monkeypatch):
     engine = FakeEngine()
     monkeypatch.setattr(database, "get_engine", lambda _url=None: engine)
 
-    database.record_user_activity(
-        username="acme.jsmith", display_name="John Smith", source="external"
-    )
+    database.record_user_activity(username="ACME.JSmith", source="external")
 
     sql, params = engine.connection.executed[-1]
     assert sql.strip().startswith("UPDATE app_users SET last_login_at")
+    assert "source = 'external'" in sql
+    assert "INSERT" not in sql
     assert params == {"username": "acme.jsmith"}
 
 
@@ -128,7 +125,7 @@ def test_record_user_activity_ignores_an_empty_username(monkeypatch):
     engine = FakeEngine()
     monkeypatch.setattr(database, "get_engine", lambda _url=None: engine)
 
-    database.record_user_activity(username="  ", display_name="Nobody")
+    database.record_user_activity(username="  ", source="external")
 
     assert engine.connection.executed == []
 

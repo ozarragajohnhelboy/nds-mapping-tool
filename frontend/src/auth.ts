@@ -2,10 +2,17 @@
  * Sign-in against the auth-server (NTLM → AD → JWT), mirroring
  * bt-upload-app's `api/ad.js`.
  *
- * The JWT lives in sessionStorage and is attached to every /api request; the
+ * The JWT lives in localStorage and is attached to every /api request; the
  * backend's JwtAuthMiddleware rejects anything without it, so a user who
  * cancels the Windows prompt gets the app's own sign-in screen rather than a
  * usable app.
+ *
+ * localStorage rather than sessionStorage because sessionStorage dies with the
+ * tab, which made every tab close a fresh sign-in. Staff on a proper intranet
+ * hostname would be signed straight back in by the NTLM handshake and never
+ * notice, but external accounts can never do that handshake, so for them the
+ * re-prompt was unavoidable. The token is capped at JWT_EXPIRES (8h) by the
+ * auth-server, so this persists a session for a workday, not indefinitely.
  */
 import type { AuthUser } from "./types";
 
@@ -24,14 +31,18 @@ export const INVALID_CREDENTIALS_MESSAGE =
   "password; everyone else uses the username and password NDS issued them.";
 
 export function getToken(): string | null {
-  return sessionStorage.getItem(TOKEN_KEY);
+  return localStorage.getItem(TOKEN_KEY);
 }
 
 export function setToken(token: string): void {
-  sessionStorage.setItem(TOKEN_KEY, token);
+  localStorage.setItem(TOKEN_KEY, token);
+  // A token left over from the pre-localStorage build would otherwise shadow
+  // nothing but still sit in the tab; drop it so there is one source of truth.
+  sessionStorage.removeItem(TOKEN_KEY);
 }
 
 export function clearToken(): void {
+  localStorage.removeItem(TOKEN_KEY);
   sessionStorage.removeItem(TOKEN_KEY);
 }
 

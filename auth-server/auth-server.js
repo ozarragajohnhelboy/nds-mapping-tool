@@ -268,7 +268,6 @@ app.get(
       }
 
       console.log("[NTLM] success — issuing JWT for:", user.username, "name:", user.name);
-      await recordSignIn(user);
       res.json({ token: signToken(user), user });
     } catch (err) {
       // NTLM succeeded — issue JWT from Windows identity when LDAP unreachable from Docker.
@@ -279,7 +278,6 @@ app.get(
         name: sAMAccountName,
         email: "",
       };
-      await recordSignIn(ntlmUser);
       res.json({ token: signToken(ntlmUser), user: ntlmUser });
     }
   }
@@ -330,8 +328,8 @@ function verifyAdUser(username, password) {
 //   2. Active Directory — NDS staff, validated by an LDAP bind
 // External accounts are checked first because the lookup is local and cheap, and
 // because it keeps those users working when AD or the LDAP link is down.
-// Either way the sign-in is stamped into app_users, so the table also records
-// who uses the app.
+// Only the external branch touches app_users (to stamp last_login_at); a staff
+// sign-in writes nothing — file_activity is what records who uses the app.
 app.post("/api/auth/login", async (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) {
@@ -365,14 +363,12 @@ app.post("/api/auth/login", async (req, res) => {
     const user = await lookupAdUser(sAMAccountName);
     const profile = user || { username: sAMAccountName, name: sAMAccountName, email: "" };
     console.log("[LOGIN] AD account:", profile.username);
-    await recordSignIn(profile);
     res.json({ token: signToken(profile), user: profile });
   } catch (err) {
     // The password was already validated, so a failed name lookup should not
     // block sign-in — the backend can still enrich the name from its own LDAP.
     console.error("[LOGIN] AD lookup error:", err.message, "— issuing JWT from the login name");
     const profile = { username: sAMAccountName, name: sAMAccountName, email: "" };
-    await recordSignIn(profile);
     res.json({ token: signToken(profile), user: profile });
   }
 });
@@ -431,7 +427,7 @@ if (require.main === module) {
       `  internal networks: ${process.env.INTERNAL_NETWORKS || "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"}`
     );
     console.log(
-      `[auth-server] User table: ${userTableEnabled() ? "enabled (app_users — external accounts + sign-in log)" : "disabled (DATABASE_URL not set)"}`
+      `[auth-server] User table: ${userTableEnabled() ? "enabled (app_users — external accounts)" : "disabled (DATABASE_URL not set)"}`
     );
     probeLdap().then(({ ok, detail }) => {
       if (ok) console.log("[auth-server] LDAP startup probe: OK");

@@ -11,10 +11,10 @@ Flow:
   React stores the JWT and attaches ``Authorization: Bearer <token>`` to /api/*
   FastAPI (this middleware) verifies it → request.state.created_by / remote_user
 
-Every verified request also refreshes the caller's row in ``app_users`` (at most
-once per user per few minutes), so that table records who *uses* the app — not
-just who signed in. Without this, a browser that still holds a valid JWT would
-work all day without ever being seen.
+A request from an *external* account also refreshes that account's row in
+``app_users`` (at most once per user per few minutes), so its ``last_login_at``
+reflects real use — a browser holding a valid JWT never signs in again. Staff
+requests write nothing: ``app_users`` holds external accounts only.
 
 It sets exactly the request.state fields the routes already read, so
 ``_created_by()`` and ``GET /api/me`` work unchanged:
@@ -41,10 +41,10 @@ from .database import record_user_activity
 
 logger = logging.getLogger(__name__)
 
-# The auth-server records a sign-in, but a browser holding a valid JWT never
-# signs in again — it just uses the API. So each verified request refreshes the
-# person's row in app_users, throttled to one write per user per window (this is
-# a usage record, not an access log; a write per API call would be pure noise).
+# The auth-server stamps an external sign-in, but a browser holding a valid JWT
+# never signs in again — it just uses the API. So a verified request from an
+# external account refreshes its row, throttled to one write per user per window
+# (a write per API call would be pure noise).
 _ACTIVITY_INTERVAL_SECONDS = 300.0
 _last_activity_write: dict[str, float] = {}
 
@@ -117,7 +117,8 @@ class JwtAuthMiddleware(BaseHTTPMiddleware):
             "email": payload.get("email", ""),
         }
 
-        await self._note_activity(username, name, "external" if is_external else "internal")
+        if is_external:
+            await self._note_activity(username)
 
         response = await call_next(request)
         response.headers["X-Request-ID"] = correlation_id
@@ -126,10 +127,13 @@ class JwtAuthMiddleware(BaseHTTPMiddleware):
         return response
 
     @staticmethod
-    async def _note_activity(username: str, display_name: str, source: str) -> None:
-        """Refresh this person's app_users row; never let it break a request."""
+    async def _note_activity(username: str) -> None:
+        """Refresh an external account's app_users row; never break a request.
+
+        Only ever called for external accounts — staff have no row to refresh.
+        """
         if not (get_settings().database_url or "").strip():
-            return  # no database configured — nothing to track usage in
+            return  # no database configured — nothing to refresh
         key = username.strip().lower()
         now = time.monotonic()
         last = _last_activity_write.get(key)
@@ -142,8 +146,7 @@ class JwtAuthMiddleware(BaseHTTPMiddleware):
             await run_in_threadpool(
                 record_user_activity,
                 username=username,
-                display_name=display_name,
-                source=source,
+                source="external",
             )
         except Exception as exc:  # noqa: BLE001 — usage tracking is never fatal
             logger.warning("Could not record activity for %r: %s", username, exc)

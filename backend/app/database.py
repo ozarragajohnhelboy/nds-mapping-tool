@@ -98,51 +98,35 @@ def run_migrations(database_url: str | None = None) -> list[str]:
 def record_user_activity(
     *,
     username: str,
-    display_name: str,
     source: str = "internal",
     database_url: str | None = None,
 ) -> None:
-    """Note that this person is using the app, in `app_users`.
+    """Keep an external account's `last_login_at` current while it is in use.
 
-    The auth-server writes a row when someone signs in, but a browser that still
-    holds a valid JWT never signs in again — it just starts using the API. That
-    is exactly the case this covers, so the table tracks *use* rather than only
-    the sign-in event.
+    The auth-server stamps the row at sign-in, but a browser that still holds a
+    valid JWT never signs in again — it just starts using the API. This covers
+    that case, so the timestamp reflects *use* rather than only the sign-in.
 
-    A row that came from a hand-made external account is left alone (`WHERE
-    source = 'internal'`): its display name and password belong to whoever
-    created it, not to an AD account that happens to share the name.
+    Staff are not recorded: `app_users` holds external accounts only, and AD is
+    the authority on staff identity. Callers may pass an internal user freely —
+    it is a no-op — so no route has to remember the rule.
     """
+    if source != "external":
+        return
     login = (username or "").strip().lower()
     if not login:
         return
-    name = (display_name or "").strip() or login
-    kind = "external" if source == "external" else "internal"
 
     engine = get_engine(database_url)
     with engine.begin() as connection:
-        if kind == "external":
-            # The account already exists — only the timestamp is news, and we
-            # have no password to satisfy the "external rows need one" check.
-            connection.execute(
-                text(  # nosemgrep: avoid-sqlalchemy-text
-                    "UPDATE app_users SET last_login_at = now() WHERE username = :username"
-                ),
-                {"username": login},
-            )
-            return
+        # The account already exists — only the timestamp is news, and we have
+        # no password to satisfy the "external rows need one" check on insert.
         connection.execute(
             text(  # nosemgrep: avoid-sqlalchemy-text
-                """
-                INSERT INTO app_users (username, display_name, source, last_login_at)
-                     VALUES (:username, :display_name, 'internal', now())
-                ON CONFLICT (username) DO UPDATE
-                        SET display_name  = EXCLUDED.display_name,
-                            last_login_at = EXCLUDED.last_login_at
-                      WHERE app_users.source = 'internal'
-                """
+                "UPDATE app_users SET last_login_at = now() "
+                "WHERE username = :username AND source = 'external'"
             ),
-            {"username": login, "display_name": name},
+            {"username": login},
         )
 
 
