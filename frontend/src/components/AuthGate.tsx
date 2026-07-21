@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AUTH_EXPIRED_EVENT,
+  type AuthMode,
   bootstrapAuth,
   clearToken,
+  fetchAuthMode,
   fetchAuthUser,
   getToken,
   loginWithPassword,
@@ -19,17 +21,23 @@ const MIN_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const BACKGROUND_CHECK_MS = 3 * 60 * 1000;
 const ACTIVITY_EVENTS = ["mousedown", "keydown", "click", "touchstart", "scroll"] as const;
 
+/** Assume "outside" until told otherwise — that path never prompts. */
+const UNKNOWN_MODE: AuthMode = { network: "external", ntlm: false, externalAccounts: true };
+
 /**
  * Nothing renders until the auth-server has issued a JWT.
  *
- * On load it reuses a token from this browser session, else runs the NTLM
- * handshake (silent on domain-joined PCs, a Windows prompt elsewhere). Cancel
- * or bad credentials → the sign-in screen, not the app.
+ * On load it reuses a token from this browser session. Failing that it asks the
+ * auth-server whether this client is inside the NDS network: inside, the NTLM
+ * handshake signs domain PCs in silently; outside, it is skipped entirely and
+ * the app's own sign-in screen takes over — no browser password box for people
+ * who could never answer it anyway.
  */
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [phase, setPhase] = useState<Phase>("checking");
   const [invalidCredentials, setInvalidCredentials] = useState(false);
   const [error, setError] = useState("");
+  const [mode, setMode] = useState<AuthMode>(UNKNOWN_MODE);
 
   const runBootstrap = useCallback(async () => {
     setPhase("checking");
@@ -40,7 +48,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     setPhase(attempt.user ? "signed-in" : "signed-out");
   }, []);
 
-  // Boot: existing session token first (no prompt), then NTLM.
+  // Boot: existing session token first (no prompt), then NTLM if we're inside.
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -48,7 +56,14 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         if (!cancelled) setPhase("signed-in");
         return;
       }
-      if (!cancelled) await runBootstrap();
+      const current = await fetchAuthMode();
+      if (cancelled) return;
+      setMode(current);
+      if (current.ntlm) {
+        await runBootstrap();
+      } else {
+        setPhase("signed-out");
+      }
     })();
     return () => {
       cancelled = true;
@@ -124,7 +139,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   if (phase === "checking") {
     return (
       <div className="signin-screen">
-        <div className="signin-checking">Checking your Windows sign-in…</div>
+        <div className="signin-checking">Checking your sign-in…</div>
       </div>
     );
   }
@@ -136,6 +151,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         onPasswordLogin={handlePasswordLogin}
         invalidCredentials={invalidCredentials}
         error={error}
+        showWindowsSignIn={mode.ntlm}
       />
     );
   }

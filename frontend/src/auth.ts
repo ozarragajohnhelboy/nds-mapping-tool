@@ -20,7 +20,8 @@ const REFRESH_LEAD_MS = 60 * 60 * 1000;
 export const AUTH_EXPIRED_EVENT = "mapping-tool-auth-expired";
 
 export const INVALID_CREDENTIALS_MESSAGE =
-  "Invalid credentials. Please sign in with your employee ID and device password.";
+  "Invalid credentials. NDS staff sign in with their employee ID and device " +
+  "password; everyone else uses the username and password NDS issued them.";
 
 export function getToken(): string | null {
   return sessionStorage.getItem(TOKEN_KEY);
@@ -62,6 +63,53 @@ function authSignal(): AbortSignal | undefined {
   return typeof AbortSignal.timeout === "function"
     ? AbortSignal.timeout(AUTH_TIMEOUT_MS)
     : undefined;
+}
+
+/** What the auth-server says this browser should attempt. */
+export interface AuthMode {
+  network: "internal" | "external";
+  /** True only when the NTLM handshake is worth running for this client. */
+  ntlm: boolean;
+  /** True when external (database-backed) accounts are configured. */
+  externalAccounts: boolean;
+}
+
+const EXTERNAL_MODE: AuthMode = { network: "external", ntlm: false, externalAccounts: true };
+
+/**
+ * The browser's own Windows password box appears whenever a 401 carries
+ * "WWW-Authenticate: NTLM" and the site is not in the Intranet zone — a host
+ * reached as localhost or a bare IP never qualifies, so the handshake there can
+ * only ever produce that box, never silent single sign-on. Skip it and let the
+ * app's own sign-in screen take the login instead.
+ */
+function pageCanDoSilentSso(): boolean {
+  const host = window.location.hostname;
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return false;
+  // A bare IPv4 address is not in the Intranet zone either.
+  return !/^\d+\.\d+\.\d+\.\d+$/.test(host);
+}
+
+/**
+ * Ask whether this client is inside the NDS network. Anything unexpected —
+ * unreachable auth-server, odd payload — is treated as "outside", because the
+ * cost of guessing wrong that way is a sign-in form, while guessing the other
+ * way is the Windows password box we are trying to avoid.
+ */
+export async function fetchAuthMode(): Promise<AuthMode> {
+  if (!pageCanDoSilentSso()) return EXTERNAL_MODE;
+  try {
+    const response = await fetch(`${AUTH_BASE}/api/auth/mode`, { signal: authSignal() });
+    if (!response.ok) return EXTERNAL_MODE;
+    const data = await response.json();
+    return {
+      network: data?.network === "internal" ? "internal" : "external",
+      ntlm: data?.ntlm === true,
+      externalAccounts: data?.externalAccounts !== false,
+    };
+  } catch {
+    return EXTERNAL_MODE;
+  }
 }
 
 export interface AuthAttempt {
@@ -123,7 +171,10 @@ export async function bootstrapAuth(): Promise<AuthAttempt> {
   }
 }
 
-/** Manual fallback — employee ID + device password, verified by an LDAP bind. */
+/**
+ * The sign-in form. One endpoint, two kinds of account: an external account from
+ * the `app_users` table, or an NDS employee ID validated by an LDAP bind.
+ */
 export async function loginWithPassword(
   username: string,
   password: string,

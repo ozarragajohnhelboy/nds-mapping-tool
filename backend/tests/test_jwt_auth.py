@@ -2,7 +2,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app import routes
+from app import jwt_auth, routes
 from app.config import get_settings
 from app.main import create_app
 
@@ -62,6 +62,71 @@ def test_valid_token_identifies_the_user(app_client):
     assert body["displayName"] == "Gabriel Ayra Reyes"
     assert body["source"] == "jwt"
     assert response.headers["X-Created-By"] == "Gabriel Ayra Reyes"
+
+
+def test_external_account_is_signed_in_but_never_looked_up_in_ad(app_client, monkeypatch):
+    """External users have no AD entry — the directory must not be consulted."""
+    def fail_if_called(_sam):  # pragma: no cover - only runs on regression
+        raise AssertionError("AD lookup attempted for an external account")
+
+    monkeypatch.setattr(routes, "lookup_ad_user", fail_if_called)
+
+    response = app_client.get(
+        "/api/me",
+        headers=auth_header(username="acme.jsmith", name="John Smith", source="external"),
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["authenticated"] is True
+    assert body["source"] == "external"
+    assert body["samAccountName"] is None
+    # The activity table still gets a real author for these uploads.
+    assert body["createdBy"] == "John Smith"
+
+
+def test_using_the_api_records_the_user(app_client, monkeypatch):
+    """A browser reusing its JWT never signs in again — it must still be seen."""
+    seen = []
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db:5432/mapping_tool")
+    get_settings.cache_clear()
+    monkeypatch.setattr(jwt_auth, "_last_activity_write", {})
+    monkeypatch.setattr(jwt_auth, "record_user_activity", lambda **kwargs: seen.append(kwargs))
+
+    for _ in range(3):
+        app_client.get("/api/config", headers=auth_header(username="NDS-26013", name="Gabriel"))
+
+    # Throttled: three requests in a row are one write, not three.
+    assert seen == [
+        {"username": "NDS-26013", "display_name": "Gabriel", "source": "internal"}
+    ]
+    get_settings.cache_clear()
+
+
+def test_a_failed_activity_write_does_not_break_the_request(app_client, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@db:5432/mapping_tool")
+    get_settings.cache_clear()
+    monkeypatch.setattr(jwt_auth, "_last_activity_write", {})
+
+    def explode(**_kwargs):
+        raise RuntimeError("database is down")
+
+    monkeypatch.setattr(jwt_auth, "record_user_activity", explode)
+
+    assert app_client.get("/api/config", headers=auth_header()).status_code == 200
+    get_settings.cache_clear()
+
+
+def test_no_database_means_no_activity_tracking(app_client, monkeypatch):
+    """The app still runs — and stays quiet — without DATABASE_URL."""
+    called = []
+    monkeypatch.setenv("DATABASE_URL", "")
+    get_settings.cache_clear()
+    monkeypatch.setattr(jwt_auth, "_last_activity_write", {})
+    monkeypatch.setattr(jwt_auth, "record_user_activity", lambda **kw: called.append(kw))
+
+    assert app_client.get("/api/config", headers=auth_header()).status_code == 200
+    assert called == []
+    get_settings.cache_clear()
 
 
 def test_jwt_mode_refuses_to_start_without_a_secret(monkeypatch):

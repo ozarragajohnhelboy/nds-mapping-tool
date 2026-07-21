@@ -97,6 +97,96 @@ Frontend type-safety: `npm run typecheck` (strict TypeScript; `npm run build` ru
 | `WINDOWS_USER` | Fallback identity (sAMAccountName) when the browser can't complete the NTLM handshake — mirrors bt-upload-app's local-dev fallback. |
 | `NTLM_ENABLED` | `true` (default) lets `GET /api/me` drive the silent browser NTLM handshake. Set `false` to only use `WINDOWS_USER`. |
 | `NTLM_SESSION_SECRET` | Optional explicit secret for signing the 24 h NTLM-mode session cookie; derived from `AD_BIND_PASSWORD` when empty. |
+| `INTERNAL_NETWORKS` | Comma-separated CIDRs treated as inside the NDS network. Only those clients run the NTLM handshake; everyone else gets the app's sign-in screen. Defaults to `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`. |
+| `NTLM_AUTO_SIGNIN` | `false` disables the NTLM handshake for everyone, leaving username/password sign-in only. Defaults to `true`. |
+
+## Users: `app_users`
+
+One table (backend migration `003`) answers both "who may sign in" and "who
+actually uses the app":
+
+| Column | |
+|---|---|
+| `username` | primary key, stored lower-cased — sign-in is case-insensitive |
+| `password_hash` | bcrypt, and **only for external accounts**. `NULL` for staff: their password stays in Active Directory. |
+| `display_name` | shown in the UI and written to `file_activity.created_by`; for staff it is the AD displayName, refreshed at each sign-in |
+| `source` | `internal` (AD) or `external` (issued by us) |
+| `last_login_at` | last time we saw this person using the app |
+
+Rows are written from two places, so the table tracks *use* and not merely
+sign-ins:
+
+- the **auth-server**, on every successful sign-in (NTLM, AD password, external
+  account) — the row exists from the very first login
+- the **backend**, on every authenticated `/api` request, at most once per user
+  per five minutes. This is the case that matters in practice: a browser holding
+  a valid JWT never signs in again, so without it a daily user could go
+  unrecorded for as long as their token lives.
+
+Staff rows appear on their own; nobody has to add them. Without `DATABASE_URL`
+the tracking is silently skipped and the app still runs.
+
+### Accounts for people outside the NDS network
+
+Active Directory only knows NDS staff, so partners and contractors sign in with
+an account we issue them by hand. The auth-server checks these **before** it
+tries AD, which also keeps them working when the LDAP link is down.
+
+Everything downstream is identical to a Windows sign-in: the same JWT, the same
+`created_by` on `file_activity`. The only difference is a `source: "external"`
+claim in the token, which tells the backend not to look the person up in AD.
+
+Add rows yourself, in SQL. With `pgcrypto` available (migration 003 enables it
+when it can), the password is hashed inside the `INSERT` — never store plaintext:
+
+```sql
+INSERT INTO app_users (username, password_hash, display_name, source)
+VALUES ('acme.jsmith', crypt('the-password-you-give-them', gen_salt('bf')), 'John Smith', 'external');
+```
+
+Change a password, or take the account away:
+
+```sql
+UPDATE app_users SET password_hash = crypt('new-password', gen_salt('bf')) WHERE username = 'acme.jsmith';
+DELETE FROM app_users WHERE username = 'acme.jsmith';
+```
+
+Deleting the account does not touch their history: `file_activity` stores the
+display name it was given at the time.
+
+If `pgcrypto` is not installed on the server, generate the bcrypt hash elsewhere
+(for example
+`docker compose exec auth-server node -e "console.log(require('bcryptjs').hashSync(process.argv[1],10))" 'the-password'`)
+and paste the resulting `$2a$…` string into `password_hash`.
+
+`python scripts/migrate.py` prints how many staff and external rows exist, which
+is the quickest way to confirm the rows landed in the schema the app reads.
+
+### Who has used the app
+
+```sql
+SELECT username, display_name, source, last_login_at
+  FROM app_users ORDER BY last_login_at DESC NULLS LAST;
+```
+
+## Who gets the Windows password box
+
+The password box the *browser* draws is not part of this app: it is what the
+browser shows for a `401` carrying `WWW-Authenticate: NTLM`, and it appears
+whenever the site is not in the Windows Intranet zone — a bare IP or `localhost`
+never is. Someone outside the network can never answer it, so they should never
+see it.
+
+At startup the frontend asks `GET /auth/api/auth/mode`. The auth-server compares
+the client address (`X-Real-IP`, forwarded by nginx) against `INTERNAL_NETWORKS`:
+
+- **inside** → run the NTLM handshake, signing domain-joined PCs in silently
+- **outside**, unreachable, or served from `localhost`/an IP → skip NTLM entirely
+  and show the app's own "Sign in to continue" screen
+
+That screen's form accepts both kinds of account: an NDS employee ID (validated
+by an LDAP bind) or an external account from the table above. `NTLM_AUTO_SIGNIN=false`
+turns the handshake off everywhere.
 
 ## BT-compatible Windows identity
 

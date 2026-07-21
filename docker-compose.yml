@@ -32,6 +32,15 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRES: ${JWT_EXPIRES:-8h}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080}
+      # Same database the backend uses. The auth-server reads app_users to sign
+      # in people who have no Active Directory account, and writes every
+      # successful sign-in back to it — staff included.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mapping_tool}:${POSTGRES_PASSWORD:-mapping_tool}@db:5432/${POSTGRES_DB:-mapping_tool}
+      DB_SCHEMA: ${DB_SCHEMA:-public}
+      # Client addresses treated as "inside the NDS network"; only these are put
+      # through the NTLM handshake (and so the browser's Windows password box).
+      INTERNAL_NETWORKS: ${INTERNAL_NETWORKS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      NTLM_AUTO_SIGNIN: ${NTLM_AUTO_SIGNIN:-true}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/health"]
       interval: 15s
