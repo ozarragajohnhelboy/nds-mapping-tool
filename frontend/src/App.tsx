@@ -3,7 +3,7 @@ import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, po
 import { loadGoogleMaps } from "./maps";
 import { buildNames, countByType } from "./naming";
 import type { AppConfig, CurrentUser, PendingPlace, Pin, PinType } from "./types";
-import { newPin, withClientId } from "./types";
+import { newPin, retypePin, withClientId } from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { MapCanvas } from "./components/MapCanvas";
 import { PinPanel } from "./components/PinPanel";
@@ -30,6 +30,7 @@ type Theme = "light" | "dark";
 type MapView = "roadmap" | "satellite";
 
 const THEME_KEY = "mappingTool_theme";
+const MAP_THEME_KEY = "mappingTool_mapTheme";
 const MAP_VIEW_KEY = "mappingTool_mapView";
 const SIDEBAR_KEY = "mappingTool_sidebarCollapsed";
 
@@ -37,6 +38,15 @@ const initialTheme = (): Theme => {
   const saved = localStorage.getItem(THEME_KEY);
   if (saved === "light" || saved === "dark") return saved;
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+};
+
+// The map has its own light/dark switch — a dark workspace with a light map is
+// a normal thing to want. Until it is set for the first time it mirrors the
+// workspace theme, after which the two are independent.
+const initialMapTheme = (): Theme => {
+  const saved = localStorage.getItem(MAP_THEME_KEY);
+  if (saved === "light" || saved === "dark") return saved;
+  return initialTheme();
 };
 
 const initialMapView = (): MapView =>
@@ -98,6 +108,7 @@ function downloadBlob(blob: Blob, filename: string): void {
 
 export default function App() {
   const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [mapTheme, setMapTheme] = useState<Theme>(initialMapTheme);
   const [mapView, setMapView] = useState<MapView>(initialMapView);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(initialSidebarCollapsed);
   const [desktopSidebarLayout, setDesktopSidebarLayout] = useState(
@@ -151,6 +162,10 @@ export default function App() {
     document.documentElement.style.colorScheme = theme;
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem(MAP_THEME_KEY, mapTheme);
+  }, [mapTheme]);
 
   useEffect(() => {
     localStorage.setItem(MAP_VIEW_KEY, mapView);
@@ -284,19 +299,11 @@ export default function App() {
     setPins((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   };
 
-  // Parity with v3 updatePinType(): switching type resets the speed flag.
+  // Parity with v3 updatePinType(): switching type resets the speed flag, and
+  // the label / duration fields follow the new study instead of lingering.
   const changePinType = (id: string, type: PinType) => {
     setPins((prev) =>
-      prev.map((p) =>
-        p.id === id
-          ? {
-              ...p,
-              type,
-              speedRequest: false,
-              otherColorKey: p.otherColorKey || config.defaultOtherKey,
-            }
-          : p,
-      ),
+      prev.map((p) => (p.id === id ? retypePin(p, type, config.defaultOtherKey) : p)),
     );
   };
 
@@ -321,14 +328,12 @@ export default function App() {
     if (pins.length === 0) return;
     setConfirm({
       title: `Set all pins to ${type}?`,
-      message: `Set all ${pins.length} pin${pins.length !== 1 ? "s" : ""} to ${type}? Any individual pin types already set will be overwritten.`,
+      message: `Set all ${pins.length} pin${pins.length !== 1 ? "s" : ""} to ${type}? Any individual pin types, labels and study settings already set will be overwritten.`,
       confirmLabel: `Set all to ${type}`,
       onConfirm: () => {
         setPins((prev) =>
           prev.map((p) => ({
-            ...p,
-            type,
-            speedRequest: false,
+            ...retypePin(p, type, config.defaultOtherKey),
             // v3 parity: OTHER applies the same color and label (even blank,
             // which clears existing labels) to every pin.
             ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
@@ -681,8 +686,8 @@ export default function App() {
             <button
               className="theme-toggle"
               type="button"
-              aria-label={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
-              title={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+              aria-label={`Switch the workspace to ${theme === "light" ? "dark" : "light"} mode`}
+              title={`Switch the workspace to ${theme === "light" ? "dark" : "light"} mode (the map has its own switch)`}
               onClick={() => setTheme((current) => current === "light" ? "dark" : "light")}
             >
               <span className="theme-toggle-track" aria-hidden="true">
@@ -723,6 +728,28 @@ export default function App() {
                     Satellite
                   </button>
                 </div>
+                <div className="map-view-toggle" role="group" aria-label="Map theme">
+                  <button
+                    type="button"
+                    className={mapTheme === "light" ? "is-active" : ""}
+                    aria-pressed={mapTheme === "light"}
+                    title="Light map"
+                    onClick={() => setMapTheme("light")}
+                  >
+                    <IconSun size={13} />
+                    Light
+                  </button>
+                  <button
+                    type="button"
+                    className={mapTheme === "dark" ? "is-active" : ""}
+                    aria-pressed={mapTheme === "dark"}
+                    title="Dark map"
+                    onClick={() => setMapTheme("dark")}
+                  >
+                    <IconMoon size={13} />
+                    Dark
+                  </button>
+                </div>
                 <div className="legend-chips" aria-label="Pin counts by study type">
                   <span className={`chip ${counts.TMC ? "" : "chip-muted"}`}>
                     <i className="dot dot-tmc" /> TMC <b>{counts.TMC}</b>
@@ -744,7 +771,7 @@ export default function App() {
               pins={pins}
               pendingPlace={pendingPlace}
               defaultOtherKey={config.defaultOtherKey}
-              theme={theme}
+              mapTheme={mapTheme}
               mapView={mapView}
               sidebarCollapsed={sidebarIsCollapsed}
               panelOpen={panelOpen}

@@ -18,6 +18,7 @@ from app.models import Pin
 
 FLOAT_RE = re.compile(r"-?\d+\.\d+")
 EDITOR_METADATA_RE = re.compile(r"<ExtendedData>.*?</ExtendedData>")
+HIDE_BALLOON_RE = re.compile(r"<BalloonStyle>.*?</BalloonStyle>")
 
 
 def canon(text: str) -> str:
@@ -29,8 +30,11 @@ def test_golden_roundtrip_matches_macro_output(sample_input_kmz, expected_doc_km
     assert skipped == 0
     generated = build_kml(pins)
     # The visible Google Earth structure remains compatible with the macro;
-    # v4 adds standard KML ExtendedData so edited pins can be re-imported.
-    generated_without_metadata = EDITOR_METADATA_RE.sub("", generated)
+    # v4 adds standard KML ExtendedData so edited pins can be re-imported, plus
+    # a BalloonStyle that keeps that metadata out of the Google Earth popup.
+    generated_without_metadata = HIDE_BALLOON_RE.sub(
+        "", EDITOR_METADATA_RE.sub("", generated)
+    )
     assert canon(generated_without_metadata) == canon(expected_doc_kml)
 
 
@@ -59,6 +63,14 @@ def test_atr_and_other_folders_and_styles():
     # full style block always present, even for unused types
     for style_id in ("tmcPin", "atrPinRed", "atrPinGreen", "tmcPoly", "otherPin-wht"):
         assert f'<Style id="{style_id}">' in kml
+
+
+def test_every_style_hides_its_balloon():
+    """Google Earth must not surface the ExtendedData as a clickable popup."""
+    kml = build_kml([Pin(lat=40.0, lon=-73.0, type="OTHER", other_color_key="pink")])
+    assert kml.count("<Style id=") == kml.count(
+        "<BalloonStyle><displayMode>hide</displayMode></BalloonStyle>"
+    )
 
 
 def test_names_are_xml_escaped():

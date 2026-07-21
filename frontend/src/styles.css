@@ -1,4 +1,4 @@
-/* NDS Mapping Tool â€” rebuilt workspace UI */
+/* NDS Mapping Tool — rebuilt workspace UI */
 
 * {
   box-sizing: border-box;
@@ -48,6 +48,13 @@
   --shadow-lg: 0 28px 80px rgba(9, 32, 29, 0.2);
   --focus-ring: 0 0 0 3px rgba(231, 173, 74, 0.35);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  /* The top bar is the midnight-navy brand strip in BOTH themes, so its
+     colours live outside the light/dark palette and are never overridden. */
+  --header-bg: #0e1730;
+  --header-sub: #93a3d8;
+  --header-eyebrow-ink: #8090c6;
+  --header-stats-ink: #b3c0ea;
+  --header-dot: #6a7bb4;
 }
 
 html[data-theme="dark"] {
@@ -179,7 +186,7 @@ button,
   align-items: center;
   min-width: 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  background: var(--pine-950);
+  background: var(--header-bg);
   color: #fff;
   animation: reveal-down 0.45s var(--ease-out) both;
   transition: grid-template-columns 360ms var(--ease-out);
@@ -204,14 +211,14 @@ button,
   place-items: center;
   border-radius: 12px;
   background: var(--amber-500);
-  color: var(--pine-950);
+  color: var(--header-bg);
   box-shadow: 0 8px 20px rgba(231, 173, 74, 0.22);
 }
 
 .brand-mark-lg { width: 48px; height: 48px; border-radius: 15px; }
 .brand-text { line-height: 1.1; }
 .brand-name { color: #fff; font-size: var(--fs-lg); font-weight: 800; letter-spacing: 0.09em; }
-.brand-sub { margin-top: 3px; color: #90a9a3; font: var(--fs-xs) var(--mono); letter-spacing: 0.04em; }
+.brand-sub { margin-top: 3px; color: var(--header-sub); font: var(--fs-xs) var(--mono); letter-spacing: 0.04em; }
 
 .badge {
   display: inline-flex;
@@ -253,7 +260,7 @@ button,
   text-transform: uppercase;
 }
 
-.header-eyebrow { color: #74918a; }
+.header-eyebrow { color: var(--header-eyebrow-ink); }
 .page-title { margin-top: 3px; color: #f7fbfa; font-size: var(--fs-xl); font-weight: 700; letter-spacing: -0.02em; }
 
 .header-stats {
@@ -261,7 +268,7 @@ button,
   align-items: center;
   gap: 16px;
   padding-right: 22px;
-  color: #abc0ba;
+  color: var(--header-stats-ink);
   font-size: var(--fs-sm);
 }
 
@@ -291,7 +298,7 @@ html[data-theme="dark"] .theme-icon-sun { color: #78918a; transform: rotate(-45d
 html[data-theme="dark"] .theme-icon-moon { color: var(--pine-950); transform: rotate(10deg); }
 
 .status-copy { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
-.status-dot { width: 7px; height: 7px; border-radius: 50%; background: #637c76; box-shadow: 0 0 0 4px rgba(99, 124, 118, 0.12); }
+.status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--header-dot); box-shadow: 0 0 0 4px rgba(106, 123, 180, 0.14); }
 .status-dot.is-ready { background: #5bc995; box-shadow: 0 0 0 4px rgba(91, 201, 149, 0.14); }
 .header-divider { width: 1px; height: 20px; background: rgba(255, 255, 255, 0.12); }
 .header-region { font: var(--fs-xs) var(--mono); white-space: nowrap; }
@@ -648,7 +655,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .map-toolbar-title { margin-top: 3px; font-size: var(--fs-lg); font-weight: 700; letter-spacing: -0.02em; }
 .map-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
 .map-view-toggle { display: inline-flex; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-soft); box-shadow: inset 0 1px 2px rgba(10, 37, 34, 0.04); }
-.map-view-toggle button { min-height: 28px; padding: 5px 11px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-faint); font: 600 var(--fs-xs) var(--mono); cursor: pointer; transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease; }
+.map-view-toggle button { display: inline-flex; min-height: 28px; align-items: center; gap: 5px; padding: 5px 11px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-faint); font: 600 var(--fs-xs) var(--mono); cursor: pointer; transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease; }
 .map-view-toggle button:hover { color: var(--ink); }
 .map-view-toggle button.is-active { background: var(--surface); color: var(--pine-800); box-shadow: 0 1px 4px rgba(10, 37, 34, 0.14); }
 .map-view-toggle button:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
@@ -753,7 +760,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .speed-toggle input { width: 15px; min-height: 15px; height: 15px; accent-color: var(--green); }
 .speed-toggle.checked { color: #247b5c; font-weight: 500; }
 .name-preview { margin-top: 11px; padding: 8px 9px; border-radius: var(--radius-xs); background: var(--amber-100); color: #765820; font: var(--fs-xs)/1.5 var(--mono); overflow-wrap: anywhere; animation: name-update 0.36s var(--ease-out) both; }
-.name-preview::before { margin-right: 4px; color: var(--amber-500); content: "â†’"; }
+.name-preview::before { margin-right: 4px; color: var(--amber-500); content: "→"; }
 @keyframes name-update { from { opacity: 0.35; transform: translate3d(-6px, 0, 0); } 55% { background-color: rgba(242, 197, 111, 0.3); } }
 .suffix-input-row { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 240ms; }
 .suffix-input-row:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
@@ -784,13 +791,10 @@ html[data-theme="dark"] .hint-warn { color: #f08f8f; }
 html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: #38477a; background-clip: padding-box; }
 html[data-theme="dark"] ::-webkit-scrollbar-thumb:hover { background: #4b5d99; background-clip: padding-box; }
 
-/* Header sits on --pine-950, so its fixed greys follow the theme too */
-html[data-theme="dark"] .brand-sub { color: #93a3d8; }
-html[data-theme="dark"] .header-eyebrow { color: #8090c6; }
-html[data-theme="dark"] .header-stats { color: #b3c0ea; }
+/* The header keeps its navy greys in both themes — see --header-* in :root.
+   The theme toggle lives in the sidebar footer, so it does follow the theme. */
 html[data-theme="dark"] .theme-icon-moon,
 html[data-theme="dark"] .theme-toggle-track { color: #8b9ad2; }
-html[data-theme="dark"] .status-dot { background: #6a7bb4; box-shadow: 0 0 0 4px rgba(106, 123, 180, 0.14); }
 html[data-theme="dark"] .toast-close { color: #94a3d6; }
 
 .sidebar,

@@ -116,6 +116,29 @@ export function newPin(
   };
 }
 
+/**
+ * Switch a pin to another study type, dropping the settings that belonged to
+ * the old one. The label is cleared so the name falls back to the new type
+ * (an ATR pin left labelled "asd" would still export as "asd-001"); the
+ * duration / count-type / suffix fields are cleared for the same reason.
+ * `otherColorKey` survives — it is only a color preference, and OTHER needs
+ * a valid key whenever the pin comes back to that type.
+ */
+export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin {
+  return {
+    ...pin,
+    type,
+    label: "",
+    speedRequest: false,
+    persons: type === "TMC" ? pin.persons : 1,
+    tmcDuration: type === "TMC" ? pin.tmcDuration : "",
+    atrSubtypeSelect: type === "ATR" ? pin.atrSubtypeSelect : "",
+    atrDurationCustom: type === "ATR" ? pin.atrDurationCustom : "",
+    otherSuffix: type === "OTHER" ? pin.otherSuffix : "",
+    otherColorKey: pin.otherColorKey || defaultOtherKey,
+  };
+}
+
 export function withClientId(pin: ServerPin): Pin {
   return { ...pin, otherSuffix: pin.otherSuffix ?? "", id: newId() };
 }

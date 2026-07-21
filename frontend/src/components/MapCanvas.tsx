@@ -12,7 +12,8 @@ interface Props {
   pins: Pin[];
   pendingPlace: PendingPlace | null;
   defaultOtherKey: string;
-  theme: "light" | "dark";
+  /** The map's own light/dark setting — independent of the workspace theme. */
+  mapTheme: "light" | "dark";
   mapView: "roadmap" | "satellite";
   sidebarCollapsed: boolean;
   panelOpen: boolean;
@@ -60,7 +61,7 @@ export function MapCanvas({
   pins,
   pendingPlace,
   defaultOtherKey,
-  theme,
+  mapTheme,
   mapView,
   sidebarCollapsed,
   panelOpen,
@@ -101,7 +102,7 @@ export function MapCanvas({
       disableDefaultUI: true,
       zoomControl: true,
       gestureHandling: "greedy",
-      styles: theme === "dark" ? DARK_MAP_STYLES : [],
+      styles: mapTheme === "dark" ? DARK_MAP_STYLES : [],
       mapTypeId: googleMapType(mapView),
     });
     mapRef.current = map;
@@ -111,8 +112,8 @@ export function MapCanvas({
   }, [mapsStatus]);
 
   useEffect(() => {
-    mapRef.current?.setOptions({ styles: theme === "dark" ? DARK_MAP_STYLES : [] });
-  }, [theme, mapsStatus]);
+    mapRef.current?.setOptions({ styles: mapTheme === "dark" ? DARK_MAP_STYLES : [] });
+  }, [mapTheme, mapsStatus]);
 
   useEffect(() => {
     mapRef.current?.setMapTypeId(googleMapType(mapView));
