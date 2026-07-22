@@ -1,6 +1,7 @@
 """Pin display-name builder — port of buildName() from mapping_tool_v3.0.html.
 
-Rules (unchanged from v3):
+Rules (unchanged from v3, plus the v4 name override):
+- A non-blank name_override is used verbatim and short-circuits every rule below.
 - Prefix is the pin's custom label if set, otherwise its type (TMC/ATR/OTHER).
 - A zero-padded counter (-001, -002, …) is always appended, numbered within
   the pin's type group in list order.
@@ -51,6 +52,11 @@ def build_name(pins: list[Pin], index: int) -> str:
 
 
 def _name_for(p: Pin, n: int) -> str:
+    # A full-name override, when set, is the exact exported name.
+    override = p.name_override.strip()
+    if override:
+        return override
+
     prefix = p.label.strip() or p.type
     name = f"{prefix}-{pad(n)}"
 

@@ -18,6 +18,10 @@ export function normalizeAtrDuration(raw: string): string {
 }
 
 function nameFor(p: Pin, n: number): string {
+  // A full-name override, when set, is the exact exported name.
+  const override = p.nameOverride.trim();
+  if (override) return override;
+
   const prefix = p.label.trim() || p.type;
   const automaticSuffix = pad(n);
   let name = `${prefix}-${automaticSuffix}`;

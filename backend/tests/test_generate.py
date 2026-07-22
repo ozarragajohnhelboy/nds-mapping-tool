@@ -85,6 +85,21 @@ def test_other_custom_suffix_is_exported_and_xml_escaped():
     assert "<name>Site-A &amp; &lt;B&gt;</name>" in kml
 
 
+def test_name_override_drives_placemark_name_and_is_escaped():
+    pins = [Pin(lat=40.0, lon=-73.0, type="TMC", name_override='A & B <"5th">',
+                tmc_duration="48HR", persons=3)]
+    kml = build_kml(pins)
+    # The override wins over the auto "TMC-001 48HR (3 PERSON)" composition.
+    assert "<name>A &amp; B &lt;&quot;5th&quot;&gt;</name>" in kml
+
+
+def test_name_override_roundtrips_through_metadata():
+    pins = [Pin(lat=40.0, lon=-73.0, type="TMC", name_override="TMC-005")]
+    restored, skipped = parse_kml_text(build_kml(pins))
+    assert skipped == 0
+    assert restored[0].name_override == "TMC-005"
+
+
 def test_generated_kml_roundtrips_complete_editor_state():
     pins = [
         Pin(

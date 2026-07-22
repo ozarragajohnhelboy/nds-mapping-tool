@@ -89,17 +89,6 @@ export function PinCard({
       </div>
 
       <div className="pin-card-body">
-        <div className="extra-field">
-          <label>Label (optional — defaults to “{pin.type}”)</label>
-          <input
-            className="mini-input"
-            type="text"
-            placeholder={pin.type}
-            value={pin.label}
-            onChange={(event) => onPatch({ label: event.target.value })}
-          />
-        </div>
-
         {pin.type === "TMC" && (
           <div className="extra-grid">
             <div className="extra-field">
@@ -179,46 +168,44 @@ export function PinCard({
         )}
 
         {pin.type === "OTHER" && (
-          <>
-            <div className="extra-field other-suffix-field">
-              <label>Suffix (optional — defaults to automatic number)</label>
-              <div className="suffix-input-row">
-                <span aria-hidden="true">−</span>
-                <input
-                  className="mini-input"
-                  type="text"
-                  maxLength={40}
-                  placeholder={name.split("-").slice(1).join("-") || "001"}
-                  value={pin.otherSuffix}
-                  aria-label={`Name suffix for ${pin.origName}`}
-                  onChange={(event) => onPatch({ otherSuffix: event.target.value })}
+          <div className="extra-field">
+            <label>Pin color</label>
+            <div className="swatch-row" role="radiogroup" aria-label="Pin color">
+              {presets.map((preset) => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={(pin.otherColorKey || defaultOtherKey) === preset.key}
+                  className={`swatch ${
+                    (pin.otherColorKey || defaultOtherKey) === preset.key ? "selected" : ""
+                  }`}
+                  style={{ background: preset.hex }}
+                  title={preset.label}
+                  onClick={() => onPatch({ otherColorKey: preset.key })}
                 />
-              </div>
+              ))}
             </div>
-            <div className="extra-field">
-              <label>Pin color</label>
-              <div className="swatch-row" role="radiogroup" aria-label="Pin color">
-                {presets.map((preset) => (
-                  <button
-                    key={preset.key}
-                    type="button"
-                    role="radio"
-                    aria-checked={(pin.otherColorKey || defaultOtherKey) === preset.key}
-                    className={`swatch ${
-                      (pin.otherColorKey || defaultOtherKey) === preset.key ? "selected" : ""
-                    }`}
-                    style={{ background: preset.hex }}
-                    title={preset.label}
-                    onClick={() => onPatch({ otherColorKey: preset.key })}
-                  />
-                ))}
-              </div>
-            </div>
-          </>
+          </div>
         )}
 
-        <div key={name} className="name-preview" title="Final name in the exported KMZ">
-          {name}
+        <div className="extra-field name-field-group">
+          <label htmlFor={`export-name-${pin.id}`}>Export name</label>
+          <div className="name-field">
+            <IconPin size={14} />
+            <input
+              id={`export-name-${pin.id}`}
+              className="name-field-input"
+              type="text"
+              // Pre-filled with the live auto-name until the user edits it. While
+              // no override is set the value tracks the fields above; the first
+              // edit captures the shown text as the override and freezes it.
+              // Clearing the field returns to the automatic name.
+              value={pin.nameOverride || name}
+              aria-label={`Export name for ${pin.origName}`}
+              onChange={(event) => onPatch({ nameOverride: event.target.value })}
+            />
+          </div>
         </div>
       </div>
     </div>

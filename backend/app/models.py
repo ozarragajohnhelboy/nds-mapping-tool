@@ -23,6 +23,9 @@ class Pin(CamelModel):
     # Optional free-text label — replaces the TMC/ATR/OTHER prefix in the
     # generated name; the -001, -002… suffix is always appended.
     label: str = ""
+    # Full export-name override. When non-blank it is used verbatim as the
+    # pin's name, bypassing the auto-composed "<label|type>-NNN …" entirely.
+    name_override: str = ""
     # TMC fields
     persons: int = Field(default=1, ge=1)
     tmc_duration: str = ""

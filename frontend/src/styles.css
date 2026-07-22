@@ -759,15 +759,16 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .speed-toggle { display: flex; align-items: center; gap: 8px; margin-top: 11px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); cursor: pointer; }
 .speed-toggle input { width: 15px; min-height: 15px; height: 15px; accent-color: var(--green); }
 .speed-toggle.checked { color: #247b5c; font-weight: 500; }
-.name-preview { margin-top: 11px; padding: 8px 9px; border-radius: var(--radius-xs); background: var(--amber-100); color: #765820; font: var(--fs-xs)/1.5 var(--mono); overflow-wrap: anywhere; animation: name-update 0.36s var(--ease-out) both; }
-.name-preview::before { margin-right: 4px; color: var(--amber-500); content: "→"; }
-@keyframes name-update { from { opacity: 0.35; transform: translate3d(-6px, 0, 0); } 55% { background-color: rgba(242, 197, 111, 0.3); } }
-.suffix-input-row { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 240ms; }
-.suffix-input-row:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
-.suffix-input-row > span { display: grid; height: 100%; place-items: center; border-right: 1px solid var(--border); background: var(--surface-soft); color: var(--amber-500); font: 500 var(--fs-sm) var(--mono); }
-.suffix-input-row .mini-input { border: 0; border-radius: 0; background: transparent; }
-.suffix-input-row .mini-input:hover,
-.suffix-input-row .mini-input:focus { border-color: transparent; box-shadow: none; }
+/* Export-name field — the pin's final KMZ name, styled as a first-class text
+   input with a leading pin glyph so it reads as the card's primary control. */
+.name-field-group { margin-top: 12px; }
+.name-field { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 160ms; }
+.name-field:hover { border-color: #a7b5b0; }
+.name-field:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
+.name-field > svg { flex: 0 0 auto; color: var(--amber-500); }
+.name-field-input { flex: 1 1 auto; width: auto; min-width: 0; min-height: 0; padding: 9px 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); font-size: var(--fs-sm); }
+.name-field-input:hover, .name-field-input:focus { border: 0; background: transparent; }
+.name-field-input:focus, .name-field-input:focus-visible { box-shadow: none !important; }
 
 html[data-theme="dark"] input:disabled,
 html[data-theme="dark"] select:disabled { background: #101830; color: #7686b8; }
@@ -784,7 +785,8 @@ html[data-theme="dark"] .map-overlay-passive { background: transparent; }
 html[data-theme="dark"] .map-overlay-card { border-color: rgba(255, 255, 255, 0.1); background: rgba(20, 29, 56, 0.94); }
 html[data-theme="dark"] .pin-panel { background: rgba(20, 29, 56, 0.98); }
 html[data-theme="dark"] .pin-card:hover { border-color: #4a5b95; }
-html[data-theme="dark"] .name-preview { color: var(--amber-400); }
+html[data-theme="dark"] .name-field > svg { color: var(--amber-400); }
+html[data-theme="dark"] .name-field:hover { border-color: #4a5b95; }
 html[data-theme="dark"] .success-message { border-color: rgba(85, 199, 146, 0.3); color: #72d9aa; }
 html[data-theme="dark"] .btn-outline-danger { border-color: rgba(216, 84, 84, 0.45); }
 html[data-theme="dark"] .hint-warn { color: #f08f8f; }

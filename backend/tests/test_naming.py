@@ -84,6 +84,29 @@ def test_atr_no_duration_no_subtype():
     assert build_name([make("ATR")], 0) == "ATR-001"
 
 
+def test_name_override_is_used_verbatim():
+    assert build_name([make("TMC", name_override="TMC-005")], 0) == "TMC-005"
+
+
+def test_name_override_short_circuits_type_extras():
+    pin = make("TMC", name_override="Main & 5th", tmc_duration="48HR", persons=3)
+    assert build_name([pin], 0) == "Main & 5th"
+    atr = make("ATR", name_override="Count 7", atr_duration_custom="72",
+               atr_subtype_select="24-HR VOLUME")
+    assert build_name([atr], 0) == "Count 7"
+    other = make("OTHER", name_override="Gate B", label="X", other_suffix="Z")
+    assert build_name([other], 0) == "Gate B"
+
+
+def test_blank_name_override_falls_back_to_auto_name():
+    assert build_name([make("TMC", name_override="   ")], 0) == "TMC-001"
+
+
+def test_name_override_does_not_disturb_numbering():
+    pins = [make("TMC", name_override="Custom"), make("TMC")]
+    assert build_names(pins) == ["Custom", "TMC-002"]
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [("48", "48-HR"), ("48-", "48-HR"), ("48-HR", "48-HR"), ("48hr", "48-HR"),
