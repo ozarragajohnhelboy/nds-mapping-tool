@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { buildNames } from "../naming";
-import type { PendingPlace, Pin } from "../types";
+import type { MapPolygon, PendingPlace, Pin } from "../types";
 import { pinIconUrl } from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
 
@@ -10,6 +10,8 @@ interface Props {
   mapsStatus: MapsStatus;
   mapsError: string;
   pins: Pin[];
+  /** Read-only study-area outlines parsed from an uploaded KMZ/KML. */
+  polygons: MapPolygon[];
   pendingPlace: PendingPlace | null;
   defaultOtherKey: string;
   /** The map's own light/dark setting — independent of the workspace theme. */
@@ -28,6 +30,11 @@ interface Props {
 
 const US_CENTER = { lat: 39.8283, lng: -98.5795 };
 const PIN_FOCUS_ZOOM = 17;
+
+// Uploaded study areas are drawn in the app's TMC-polygon accent so they read
+// as native to Google Earth's yellow squares, but translucent and unclickable.
+const POLYGON_STROKE = "#e7ad4a";
+const POLYGON_FILL = "#f2c56f";
 
 const googleMapType = (view: "roadmap" | "satellite"): google.maps.MapTypeId =>
   view === "satellite"
@@ -59,6 +66,7 @@ export function MapCanvas({
   mapsStatus,
   mapsError,
   pins,
+  polygons,
   pendingPlace,
   defaultOtherKey,
   mapTheme,
@@ -76,6 +84,7 @@ export function MapCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
   const markersRef = useRef(new Map<string, google.maps.Marker>());
+  const polygonOverlaysRef = useRef<google.maps.Polygon[]>([]);
   const tempMarkerRef = useRef<google.maps.Marker | null>(null);
   const focusAnimationRef = useRef<number | null>(null);
   const pulseAnimationRef = useRef<number | null>(null);
@@ -83,6 +92,10 @@ export function MapCanvas({
   const pulseDelayRef = useRef<number | null>(null);
   const markerRevealAnimationRef = useRef<number | null>(null);
   const previousPanelOpenRef = useRef(false);
+
+  // Latest polygons for camera-fit math, without re-running marker sync.
+  const polygonsRef = useRef(polygons);
+  polygonsRef.current = polygons;
 
   // Keep latest callbacks available to marker listeners without re-binding.
   const dragRef = useRef(onMarkerDragged);
@@ -143,6 +156,9 @@ export function MapCanvas({
     if (!map || currentPins.length === 0) return;
     const bounds = new google.maps.LatLngBounds();
     currentPins.forEach((p) => bounds.extend({ lat: p.lat, lng: p.lon }));
+    polygonsRef.current.forEach((poly) =>
+      poly.ring.forEach((pt) => bounds.extend({ lat: pt.lat, lng: pt.lon })),
+    );
     map.fitBounds(bounds);
     if (currentPins.length === 1) {
       google.maps.event.addListenerOnce(map, "bounds_changed", () => {
@@ -252,6 +268,38 @@ export function MapCanvas({
     syncMarkers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pins, mapsStatus]);
+
+  // Draw the uploaded study-area outlines. They are display-only: not
+  // draggable, not clickable, and never re-exported (generate redraws its own
+  // polygons around TMC pins). Rebuilt wholesale whenever the set changes.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    polygonOverlaysRef.current.forEach((overlay) => overlay.setMap(null));
+    polygonOverlaysRef.current = polygons.map(
+      (polygon) =>
+        new google.maps.Polygon({
+          map,
+          paths: polygon.ring.map((pt) => ({ lat: pt.lat, lng: pt.lon })),
+          clickable: false,
+          strokeColor: POLYGON_STROKE,
+          strokeOpacity: 0.9,
+          strokeWeight: 2,
+          fillColor: POLYGON_FILL,
+          fillOpacity: 0.18,
+          zIndex: 1,
+        }),
+    );
+    // With no pins to drive the camera, frame the polygons themselves.
+    if (pins.length === 0 && polygons.length > 0) {
+      const bounds = new google.maps.LatLngBounds();
+      polygons.forEach((polygon) =>
+        polygon.ring.forEach((pt) => bounds.extend({ lat: pt.lat, lng: pt.lon })),
+      );
+      map.fitBounds(bounds);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polygons, mapsStatus]);
 
   // The drawer overlays the right side of the map. Shift the camera just
   // enough that the geographic center remains centered in the visible area.
@@ -393,6 +441,7 @@ export function MapCanvas({
     if (pulseAnimationRef.current !== null) window.cancelAnimationFrame(pulseAnimationRef.current);
     if (pulseDelayRef.current !== null) window.clearTimeout(pulseDelayRef.current);
     pulseCircleRef.current?.setMap(null);
+    polygonOverlaysRef.current.forEach((overlay) => overlay.setMap(null));
     if (markerRevealAnimationRef.current !== null) {
       window.cancelAnimationFrame(markerRevealAnimationRef.current);
     }

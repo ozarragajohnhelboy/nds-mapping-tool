@@ -1,5 +1,5 @@
 import { authFetch } from "./auth";
-import type { AppConfig, CsvRow, CurrentUser, Pin, ServerPin } from "./types";
+import type { AppConfig, CsvRow, CurrentUser, MapPolygon, Pin, ServerPin } from "./types";
 
 async function fail(response: Response): Promise<never> {
   let detail = `${response.status} ${response.statusText}`;
@@ -20,7 +20,7 @@ export async function fetchConfig(): Promise<AppConfig> {
 
 export async function parseFile(
   file: File,
-): Promise<{ pins: ServerPin[]; fileName: string; skipped: number }> {
+): Promise<{ pins: ServerPin[]; polygons: MapPolygon[]; fileName: string; skipped: number }> {
   const form = new FormData();
   form.append("file", file);
   const response = await authFetch("/api/parse", { method: "POST", body: form });

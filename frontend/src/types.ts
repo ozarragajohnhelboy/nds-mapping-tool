@@ -24,6 +24,17 @@ export interface Pin {
 /** Pin as returned by POST /api/parse (no client id yet). */
 export type ServerPin = Omit<Pin, "id">;
 
+export interface LatLon {
+  lat: number;
+  lon: number;
+}
+
+/** A polygon's outer boundary, shown as a read-only overlay on the map. */
+export interface MapPolygon {
+  name: string;
+  ring: LatLon[];
+}
+
 export interface RegionInfo {
   key: string;
   label: string;

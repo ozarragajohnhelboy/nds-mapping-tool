@@ -40,8 +40,25 @@ class Pin(CamelModel):
     other_suffix: str = Field(default="", max_length=40)
 
 
+class LatLon(CamelModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class MapPolygon(CamelModel):
+    """A polygon's outer boundary, carried through for display on the map.
+
+    Uploaded polygons (e.g. the study-area squares in a prior export) are shown
+    as read-only overlays; they are not re-emitted on generate — TMC pins draw
+    their own fresh polygons there.
+    """
+    name: str = ""
+    ring: list[LatLon]
+
+
 class ParseResponse(CamelModel):
     pins: list[Pin]
+    polygons: list[MapPolygon] = Field(default_factory=list)
     file_name: str
     skipped: int = 0  # placemarks without a usable Point/coordinates
 

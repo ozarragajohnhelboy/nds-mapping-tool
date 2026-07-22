@@ -26,7 +26,7 @@ def canon(text: str) -> str:
 
 
 def test_golden_roundtrip_matches_macro_output(sample_input_kmz, expected_doc_kml):
-    pins, skipped = parse_kmz_bytes(sample_input_kmz)
+    pins, _polygons, skipped = parse_kmz_bytes(sample_input_kmz)
     assert skipped == 0
     generated = build_kml(pins)
     # The visible Google Earth structure remains compatible with the macro;
@@ -95,7 +95,7 @@ def test_name_override_drives_placemark_name_and_is_escaped():
 
 def test_name_override_roundtrips_through_metadata():
     pins = [Pin(lat=40.0, lon=-73.0, type="TMC", name_override="TMC-005")]
-    restored, skipped = parse_kml_text(build_kml(pins))
+    restored, _polygons, skipped = parse_kml_text(build_kml(pins))
     assert skipped == 0
     assert restored[0].name_override == "TMC-005"
 
@@ -132,7 +132,7 @@ def test_generated_kml_roundtrips_complete_editor_state():
         ),
     ]
 
-    restored, skipped = parse_kml_text(build_kml(pins))
+    restored, _polygons, skipped = parse_kml_text(build_kml(pins))
 
     assert skipped == 0
     assert [pin.model_dump() for pin in restored] == [pin.model_dump() for pin in pins]

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
 import { loadGoogleMaps } from "./maps";
 import { buildNames, countByType } from "./naming";
-import type { AppConfig, CurrentUser, PendingPlace, Pin, PinType } from "./types";
+import type { AppConfig, CurrentUser, MapPolygon, PendingPlace, Pin, PinType } from "./types";
 import { newPin, retypePin, withClientId } from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { MapCanvas } from "./components/MapCanvas";
@@ -118,6 +118,8 @@ export default function App() {
   const [configError, setConfigError] = useState("");
 
   const [pins, setPins] = useState<Pin[]>([]);
+  // Read-only study-area overlays parsed from an uploaded KMZ/KML.
+  const [polygons, setPolygons] = useState<MapPolygon[]>([]);
   const [region, setRegion] = useState("");
   const [fileName, setFileName] = useState("");
 
@@ -352,6 +354,7 @@ export default function App() {
       danger: true,
       onConfirm: () => {
         setPins([]);
+        setPolygons([]);
         setUploadState(IDLE_UPLOAD);
         setSuccessMessage("");
         setPanelOpen(false);
@@ -405,6 +408,7 @@ export default function App() {
       const result = await parseFile(file);
       const loadedPins = result.pins.map(withClientId);
       setPins(loadedPins);
+      setPolygons(result.polygons ?? []);
       setSuccessMessage("");
       setPanelOpen(loadedPins.length > 0);
       if (loadedPins.length === 0) {
@@ -772,6 +776,7 @@ export default function App() {
               mapsStatus={mapsStatus}
               mapsError={mapsError}
               pins={pins}
+              polygons={polygons}
               pendingPlace={pendingPlace}
               defaultOtherKey={config.defaultOtherKey}
               mapTheme={mapTheme}

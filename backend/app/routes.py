@@ -143,7 +143,7 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
     data = await _read_limited(file)
     filename = _plain_filename(file.filename, "unnamed-upload")
     try:
-        pins, skipped = parse_upload(filename, data)
+        pins, polygons, skipped = parse_upload(filename, data)
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _record_file_activity(
@@ -153,7 +153,9 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
         action="upload",
         content=data,
     )
-    return ParseResponse(pins=pins, file_name=filename, skipped=skipped)
+    return ParseResponse(
+        pins=pins, polygons=polygons, file_name=filename, skipped=skipped
+    )
 
 
 @router.post("/parse-csv", response_model=ParseCsvResponse)
