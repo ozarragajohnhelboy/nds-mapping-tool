@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { buildNames } from "../naming";
-import type { MapPolygon, PendingPlace, Pin } from "../types";
+import type { MapPolygon, Pin } from "../types";
 import { pinIconUrl } from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
 
@@ -12,24 +12,28 @@ interface Props {
   pins: Pin[];
   /** Read-only study-area outlines parsed from an uploaded KMZ/KML. */
   polygons: MapPolygon[];
-  pendingPlace: PendingPlace | null;
   defaultOtherKey: string;
   /** The map's own light/dark setting — independent of the workspace theme. */
   mapTheme: "light" | "dark";
   mapView: "roadmap" | "satellite";
+  /** Click-to-place mode: a map click drops a pin at that point. */
+  dropMode: boolean;
   sidebarCollapsed: boolean;
   panelOpen: boolean;
   hoveredPinId: string | null;
   focusPinId: string | null;
   focusPinSignal: number;
   onMapReady: (map: google.maps.Map) => void;
+  onMapClick: (lat: number, lon: number) => void;
   onMarkerDragState: (id: string | null) => void;
   onMarkerDragged: (id: string, lat: number, lon: number) => void;
   onMarkerClick: (id: string) => void;
 }
 
 const US_CENTER = { lat: 39.8283, lng: -98.5795 };
-const PIN_FOCUS_ZOOM = 17;
+// One Google Maps zoom level = 2x magnification, so 18 is roughly twice as
+// close as 17 — street level, close enough to read the kerb the pin sits on.
+const PIN_FOCUS_ZOOM = 18;
 
 // Uploaded study areas are drawn in the app's TMC-polygon accent so they read
 // as native to Google Earth's yellow squares, but translucent and unclickable.
@@ -67,16 +71,17 @@ export function MapCanvas({
   mapsError,
   pins,
   polygons,
-  pendingPlace,
   defaultOtherKey,
   mapTheme,
   mapView,
+  dropMode,
   sidebarCollapsed,
   panelOpen,
   hoveredPinId,
   focusPinId,
   focusPinSignal,
   onMapReady,
+  onMapClick,
   onMarkerDragState,
   onMarkerDragged,
   onMarkerClick,
@@ -85,7 +90,6 @@ export function MapCanvas({
   const mapRef = useRef<google.maps.Map | null>(null);
   const markersRef = useRef(new Map<string, google.maps.Marker>());
   const polygonOverlaysRef = useRef<google.maps.Polygon[]>([]);
-  const tempMarkerRef = useRef<google.maps.Marker | null>(null);
   const focusAnimationRef = useRef<number | null>(null);
   const pulseAnimationRef = useRef<number | null>(null);
   const pulseCircleRef = useRef<google.maps.Circle | null>(null);
@@ -104,6 +108,8 @@ export function MapCanvas({
   clickRef.current = onMarkerClick;
   const dragStateRef = useRef(onMarkerDragState);
   dragStateRef.current = onMarkerDragState;
+  const mapClickRef = useRef(onMapClick);
+  mapClickRef.current = onMapClick;
 
   // Create the map once Google Maps is ready.
   useEffect(() => {
@@ -131,6 +137,20 @@ export function MapCanvas({
   useEffect(() => {
     mapRef.current?.setMapTypeId(googleMapType(mapView));
   }, [mapView, mapsStatus]);
+
+  // Click-to-place mode: a crosshair cursor plus a map-click listener that
+  // hands the clicked coordinates back to the parent (which reverse-geocodes
+  // them into a pending pin). The listener is bound only while the mode is on.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.setOptions({ draggableCursor: dropMode ? "crosshair" : null });
+    if (!dropMode) return;
+    const listener = map.addListener("click", (event: google.maps.MapMouseEvent) => {
+      if (event.latLng) mapClickRef.current(event.latLng.lat(), event.latLng.lng());
+    });
+    return () => listener.remove();
+  }, [dropMode, mapsStatus]);
 
   // The map container grows when the setup sidebar is hidden. Refresh Google
   // Maps after the layout transition and preserve the current geographic view.
@@ -178,7 +198,6 @@ export function MapCanvas({
     if (!map) return;
     const markers = markersRef.current;
     const seen = new Set<string>();
-    let structuralChange = false;
     const newMarkers: google.maps.Marker[] = [];
     const currentNames = buildNames(pins);
 
@@ -214,7 +233,6 @@ export function MapCanvas({
         });
         marker.addListener("click", () => clickRef.current(pin.id));
         markers.set(pin.id, marker);
-        structuralChange = true;
       } else {
         existing.setIcon(pinIconUrl(pin, defaultOtherKey));
         existing.setTitle(currentName);
@@ -233,7 +251,6 @@ export function MapCanvas({
       if (!seen.has(id)) {
         marker.setMap(null);
         markers.delete(id);
-        structuralChange = true;
       }
     }
 
@@ -261,7 +278,14 @@ export function MapCanvas({
       }
     }
 
-    if (structuralChange) fitAllPins(pins);
+    // Frame the whole set only for bulk changes (an import) or the very first
+    // pin. A single interactive add — a search pick or a map click — is instead
+    // framed by the parent's focus animation (pan + zoom to that one pin), so
+    // the map goes to the new pin rather than zooming out to fit everything.
+    // Deletions leave the camera where it is.
+    if (newMarkers.length > 1 || (newMarkers.length === 1 && pins.length === 1)) {
+      fitAllPins(pins);
+    }
   }
 
   useEffect(() => {
@@ -447,23 +471,6 @@ export function MapCanvas({
     }
   }, []);
 
-  // Temporary marker + zoom for a place picked in the search box.
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    tempMarkerRef.current?.setMap(null);
-    tempMarkerRef.current = null;
-    if (pendingPlace) {
-      map.setCenter({ lat: pendingPlace.lat, lng: pendingPlace.lon });
-      map.setZoom(17);
-      tempMarkerRef.current = new google.maps.Marker({
-        position: { lat: pendingPlace.lat, lng: pendingPlace.lon },
-        map,
-        title: pendingPlace.name,
-      });
-    }
-  }, [pendingPlace, mapsStatus]);
-
   return (
     <div className="map-canvas">
       <div ref={containerRef} className="map-container" />
@@ -491,13 +498,13 @@ export function MapCanvas({
         </div>
       )}
 
-      {mapsStatus === "ready" && pins.length === 0 && !pendingPlace && (
+      {mapsStatus === "ready" && pins.length === 0 && (
         <div className="map-overlay map-overlay-passive">
           <div className="map-overlay-card map-empty-state">
             <IconPin size={22} />
             <strong>No pins yet</strong>
             <ol>
-              <li>Search an intersection and add a pin, or</li>
+              <li>Search an address up top and add a pin, or</li>
               <li>drop a KMZ / KML / CSV in the sidebar, then</li>
               <li>tag pins &amp; export your KMZ.</li>
             </ol>

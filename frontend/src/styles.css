@@ -682,6 +682,83 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .pin-reopen { position: absolute; z-index: 50; top: 14px; right: 14px; display: inline-flex; min-height: 38px; align-items: center; gap: 8px; padding: 9px 14px; border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 12px; background: var(--pine-900); color: #fff; font-size: var(--fs-sm); font-weight: 700; box-shadow: 0 10px 30px rgba(10, 37, 34, 0.22); cursor: pointer; transition: transform 180ms var(--ease-out), background-color 180ms; animation: reveal-down 0.3s var(--ease-out) both; }
 .pin-reopen:hover { transform: translate3d(0, -2px, 0); background: var(--pine-700); }
 
+/* Floating search + confirm-on-map card, pinned to the top-left of the live
+   map. Sits above the tiles but below the passive/loading overlays (z 40 is the
+   empty-state, which is pointer-events:none) and the pin-reopen chip (z 50). */
+.map-search {
+  position: absolute;
+  z-index: 45;
+  top: 14px;
+  left: 14px;
+  display: flex;
+  width: min(360px, calc(100% - 28px));
+  flex-direction: column;
+  gap: 10px;
+}
+
+.map-search-field { width: 100%; }
+
+.map-search-box {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  transition: border-color 160ms, box-shadow 160ms;
+}
+.map-search-box:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
+.map-search-box > svg { flex: 0 0 auto; color: var(--ink-faint); }
+
+.map-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-sm);
+}
+.map-search-input:hover, .map-search-input:focus { border: 0; background: transparent; }
+.map-search-input:focus, .map-search-input:focus-visible { box-shadow: none !important; }
+.map-search-input:disabled { background: transparent; }
+
+.map-search-hint { margin: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm); }
+
+/* Click-to-place: the toolbar toggle and the on-map hint pill. */
+.map-drop-toggle { min-height: 34px; border-color: var(--border-strong); background: var(--surface); color: var(--ink-soft); font-size: var(--fs-sm); white-space: nowrap; }
+.map-drop-toggle:hover:not(:disabled) { border-color: var(--amber-500); color: var(--ink); }
+.map-drop-toggle.is-active { border-color: transparent; background: var(--pine-800); color: #fff; }
+.map-drop-toggle.is-active:hover:not(:disabled) { background: var(--pine-700); }
+.map-drop-toggle > svg { flex: 0 0 auto; }
+
+.map-drop-hint {
+  position: absolute;
+  z-index: 45;
+  bottom: 18px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: calc(100% - 32px);
+  padding: 9px 14px;
+  transform: translateX(-50%);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  box-shadow: var(--shadow-md);
+  animation: reveal-up 0.2s var(--ease-out) both;
+  /* Never block a drop-click aimed at the bottom-centre of the map. */
+  pointer-events: none;
+}
+.map-drop-hint > svg { flex: 0 0 auto; color: var(--pine-700); }
+.map-drop-hint kbd { padding: 2px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-soft); color: var(--ink-soft); font: 600 var(--fs-xs) var(--mono); }
+
 /* Sign-in gate — the only screen an unauthenticated visitor sees */
 
 .signin-screen { display: grid; min-height: 100vh; place-items: center; padding: 24px; background: var(--canvas); }

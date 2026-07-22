@@ -95,6 +95,21 @@ function geocodeAddress(
   });
 }
 
+// Turn a clicked map point into a human name. Falls back to an empty string on
+// any miss, so the caller can substitute its own "Dropped pin (lat, lon)".
+function reverseGeocode(
+  geocoder: google.maps.Geocoder,
+  lat: number,
+  lon: number,
+): Promise<string> {
+  return new Promise((resolve) => {
+    geocoder.geocode({ location: { lat, lng: lon } }, (results, status) => {
+      const first = results?.[0];
+      resolve(status === "OK" && first ? (first.formatted_address ?? "") : "");
+    });
+  });
+}
+
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -125,8 +140,9 @@ export default function App() {
 
   const [mapsStatus, setMapsStatus] = useState<MapsStatus>("loading");
   const [mapsError, setMapsError] = useState("");
-  const [pendingPlace, setPendingPlace] = useState<PendingPlace | null>(null);
   const [searchClearSignal, setSearchClearSignal] = useState(0);
+  // Click-to-place mode: while on, a map click drops a pin at that spot.
+  const [dropMode, setDropMode] = useState(false);
 
   const [panelOpen, setPanelOpen] = useState(false);
   const [highlightId, setHighlightId] = useState<string | null>(null);
@@ -144,6 +160,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<CurrentUser | null | undefined>(undefined);
 
   const mapInstanceRef = useRef<google.maps.Map | null>(null);
+  const geocoderRef = useRef<google.maps.Geocoder | null>(null);
   const locationsSectionRef = useRef<HTMLDivElement>(null);
   const exportSectionRef = useRef<HTMLDivElement>(null);
   const [mapTick, setMapTick] = useState(0);
@@ -246,6 +263,16 @@ export default function App() {
     if (pins.length === 0) setPanelOpen(false);
   }, [pins.length]);
 
+  // Esc leaves click-to-place mode (parity with cancelling the search pick).
+  useEffect(() => {
+    if (!dropMode) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDropMode(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dropMode]);
+
   const knownTemplates = useMemo(() => {
     if (!config) return new Set<string>();
     return new Set([
@@ -314,15 +341,42 @@ export default function App() {
     if (pin) toast("info", `Removed “${pin.origName}”. Remaining pins renumber automatically.`);
   };
 
-  const addSearchPin = () => {
-    if (!pendingPlace) return;
-    setPins((prev) => [
-      ...prev,
-      newPin(pendingPlace.lat, pendingPlace.lon, pendingPlace.name, config.defaultOtherKey),
-    ]);
-    setPendingPlace(null);
+  // Pan + zoom the map to a single pin (with an arrival pulse), so a freshly
+  // added or selected pin is unmistakable instead of lost among the others.
+  const focusPin = (id: string) => {
+    setFocusPinId(id);
+    setFocusPinSignal((signal) => signal + 1);
+  };
+
+  // A picked search result drops a pin straight away — no confirm step. The
+  // new marker is a normal draggable pin, so its position can be nudged after.
+  // The map then flies to it so the user can see exactly where it landed.
+  const addPlace = (place: PendingPlace) => {
+    const pin = newPin(place.lat, place.lon, place.name, config.defaultOtherKey);
+    setPins((prev) => [...prev, pin]);
     setSearchClearSignal((n) => n + 1);
     setPanelOpen(true);
+    focusPin(pin.id);
+  };
+
+  // A click in drop mode adds a pin immediately at that point. The name starts
+  // as a coordinate fallback and is upgraded to the reverse-geocoded address
+  // once it resolves — but only if the user hasn't renamed the pin meanwhile.
+  // Drop mode stays on so several pins can be placed in a row.
+  const dropPinAt = (lat: number, lon: number) => {
+    if (mapsStatus !== "ready") return;
+    const fallback = `Dropped pin (${lat.toFixed(5)}, ${lon.toFixed(5)})`;
+    const pin = newPin(lat, lon, fallback, config.defaultOtherKey);
+    setPins((prev) => [...prev, pin]);
+    setPanelOpen(true);
+    focusPin(pin.id);
+    geocoderRef.current ??= new google.maps.Geocoder();
+    void reverseGeocode(geocoderRef.current, lat, lon).then((name) => {
+      if (!name) return;
+      setPins((prev) =>
+        prev.map((p) => (p.id === pin.id && p.origName === fallback ? { ...p, origName: name } : p)),
+      );
+    });
   };
 
   const bulkApply = (type: PinType, otherColorKey: string, otherLabel: string) => {
@@ -605,20 +659,9 @@ export default function App() {
                 <span className="step-num">1</span>
                 <div>
                   <strong>Add locations</strong>
-                  <small>Search one at a time or import a file</small>
+                  <small>Search on the map, or import a file</small>
                 </div>
               </div>
-              <SearchPanel
-                mapsStatus={mapsStatus}
-                mapsError={mapsError}
-                pendingPlace={pendingPlace}
-                clearSignal={searchClearSignal}
-                mapTick={mapTick}
-                getMap={getMap}
-                onPlaceSelected={setPendingPlace}
-                onAdd={addSearchPin}
-              />
-              <div className="panel-divider"><span>or import</span></div>
               <UploadPanel
                 loaded={uploadState.loaded}
                 busy={uploadState.busy}
@@ -717,6 +760,21 @@ export default function App() {
                 </div>
               </div>
               <div className="map-toolbar-actions">
+                <button
+                  type="button"
+                  className={`btn btn-sm map-drop-toggle ${dropMode ? "is-active" : ""}`}
+                  aria-pressed={dropMode}
+                  disabled={mapsStatus !== "ready"}
+                  title={
+                    dropMode
+                      ? "Click the map to place a pin — press Esc to stop"
+                      : "Click points on the map to place pins"
+                  }
+                  onClick={() => setDropMode((on) => !on)}
+                >
+                  <IconPin size={14} />
+                  {dropMode ? "Click map to place" : "Drop pin"}
+                </button>
                 <div className="map-view-toggle" role="group" aria-label="Map view">
                   <button
                     type="button"
@@ -777,16 +835,17 @@ export default function App() {
               mapsError={mapsError}
               pins={pins}
               polygons={polygons}
-              pendingPlace={pendingPlace}
               defaultOtherKey={config.defaultOtherKey}
               mapTheme={mapTheme}
               mapView={mapView}
+              dropMode={dropMode}
               sidebarCollapsed={sidebarIsCollapsed}
               panelOpen={panelOpen}
               hoveredPinId={hoveredPinId}
               focusPinId={focusPinId}
               focusPinSignal={focusPinSignal}
               onMapReady={handleMapReady}
+              onMapClick={dropPinAt}
               onMarkerDragState={setDraggingPinId}
               onMarkerDragged={(id, lat, lon) => patchPin(id, { lat, lon })}
               onMarkerClick={(id) => {
@@ -794,6 +853,23 @@ export default function App() {
                 setHighlightId(id);
               }}
             />
+
+            <SearchPanel
+              mapsStatus={mapsStatus}
+              mapsError={mapsError}
+              clearSignal={searchClearSignal}
+              mapTick={mapTick}
+              getMap={getMap}
+              onAddPlace={addPlace}
+            />
+
+            {dropMode && (
+              <div className="map-drop-hint" role="status">
+                <IconPin size={14} />
+                <span>Click anywhere on the map to drop a pin</span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
 
             {!panelOpen && pins.length > 0 && (
               <button className="pin-reopen" onClick={() => setPanelOpen(true)}>
@@ -817,10 +893,7 @@ export default function App() {
               onTypeChange={changePinType}
               onDeletePin={deletePin}
               onPinHover={setHoveredPinId}
-              onPinFocus={(id) => {
-                setFocusPinId(id);
-                setFocusPinSignal((signal) => signal + 1);
-              }}
+              onPinFocus={focusPin}
               onHighlightDone={() => setHighlightId(null)}
             />
             </div>

@@ -49,12 +49,10 @@ afterEach(() => {
 const defaults: ComponentProps<typeof SearchPanel> = {
   mapsStatus: "ready",
   mapsError: "",
-  pendingPlace: null,
   clearSignal: 0,
   mapTick: 0,
   getMap: () => null,
-  onPlaceSelected: vi.fn(),
-  onAdd: vi.fn(),
+  onAddPlace: vi.fn(),
 };
 
 const renderPanel = (overrides: Partial<typeof defaults> = {}) => {
@@ -101,22 +99,22 @@ describe("SearchPanel", () => {
     await waitFor(() => expect(fetchSuggestions).toHaveBeenCalledTimes(1));
   });
 
-  it("hands the parent the coordinates of a picked result", async () => {
+  it("adds a pin at the coordinates of a picked result", async () => {
     fetchSuggestions.mockResolvedValue({
       suggestions: [prediction("620 Main Street", "Los Angeles, CA, USA", "p1", {
         lat: 34.05,
         lng: -118.24,
       })],
     });
-    const onPlaceSelected = vi.fn();
+    const onAddPlace = vi.fn();
     const user = userEvent.setup();
-    renderPanel({ onPlaceSelected });
+    renderPanel({ onAddPlace });
 
     await user.type(searchBox(), "620 main");
     await user.click(await screen.findByRole("option"));
 
     await waitFor(() =>
-      expect(onPlaceSelected).toHaveBeenCalledWith({
+      expect(onAddPlace).toHaveBeenCalledWith({
         lat: 34.05,
         lon: -118.24,
         name: "620 Main Street",
@@ -135,16 +133,16 @@ describe("SearchPanel", () => {
         prediction("620 Broadway", "New York, NY, USA", "p2", { lat: 40.7, lng: -74 }),
       ],
     });
-    const onPlaceSelected = vi.fn();
+    const onAddPlace = vi.fn();
     const user = userEvent.setup();
-    renderPanel({ onPlaceSelected });
+    renderPanel({ onAddPlace });
 
     await user.type(searchBox(), "620");
     await screen.findAllByRole("option");
     await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
 
     await waitFor(() =>
-      expect(onPlaceSelected).toHaveBeenCalledWith(
+      expect(onAddPlace).toHaveBeenCalledWith(
         expect.objectContaining({ name: "620 Broadway" }),
       ),
     );
@@ -162,19 +160,6 @@ describe("SearchPanel", () => {
     await user.keyboard("{Escape}");
 
     expect(screen.queryByRole("option")).not.toBeInTheDocument();
-  });
-
-  it("drops the pending pick as soon as the query is edited", async () => {
-    const onPlaceSelected = vi.fn();
-    const user = userEvent.setup();
-    renderPanel({
-      onPlaceSelected,
-      pendingPlace: { lat: 1, lon: 2, name: "620 Main Street" },
-    });
-
-    await user.type(searchBox(), "6");
-
-    expect(onPlaceSelected).toHaveBeenCalledWith(null);
   });
 
   it("keeps quiet while the box is empty", async () => {
@@ -201,17 +186,6 @@ describe("SearchPanel", () => {
 
     expect(searchBox()).toHaveValue("");
     expect(screen.queryByRole("option")).not.toBeInTheDocument();
-  });
-
-  it("only enables Add Pin once a place is pending", async () => {
-    const { rerender } = renderPanel();
-    expect(screen.getByRole("button", { name: /Add Pin/i })).toBeDisabled();
-
-    rerender(
-      <SearchPanel {...defaults} pendingPlace={{ lat: 1, lon: 2, name: "620 Main Street" }} />,
-    );
-    expect(screen.getByRole("button", { name: /Add Pin/i })).toBeEnabled();
-    expect(screen.getByText("Ready to add: 620 Main Street")).toBeInTheDocument();
   });
 
   it("survives a rejected Places request", async () => {
