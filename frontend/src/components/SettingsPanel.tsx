@@ -63,6 +63,7 @@ export function SettingsPanel({
           disabled={locked}
           onChange={(event) => onRegionChange(event.target.value)}
         >
+          <option value="">— choose —</option>
           {config.regions.map((r) => (
             <option key={r.key} value={r.key}>
               {r.label}
@@ -137,7 +138,7 @@ export function SettingsPanel({
             className="icon-btn"
             title="Reset to the region's template"
             aria-label="Reset filename to the region's template"
-            disabled={locked}
+            disabled={locked || !region}
             onClick={onResetFileName}
           >
             <IconRotateCcw size={14} />
@@ -147,12 +148,16 @@ export function SettingsPanel({
 
       <button
         className="btn btn-gold btn-generate"
-        disabled={locked || generating}
+        disabled={locked || generating || !region}
         onClick={onGenerate}
       >
         {generating ? <IconSpinner size={15} /> : <IconDownload size={15} />}
         {generating ? "Generating…" : "Generate & Download KMZ"}
       </button>
+
+      {!locked && !region && (
+        <p className="hint">Choose a region above to enable export.</p>
+      )}
 
       {successMessage && (
         <div className="success-message export-success" role="status">

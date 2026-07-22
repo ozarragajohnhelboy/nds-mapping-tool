@@ -7,7 +7,7 @@ import { IconTrash, IconX } from "./icons";
 interface Props {
   open: boolean;
   pins: Pin[];
-  region: RegionInfo;
+  region: RegionInfo | null;
   config: AppConfig;
   highlightId: string | null;
   draggingId: string | null;

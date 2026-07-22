@@ -5,7 +5,7 @@ import { IconPin, IconX } from "./icons";
 interface Props {
   pin: Pin;
   name: string;
-  region: RegionInfo;
+  region: RegionInfo | null;
   presets: OtherPreset[];
   defaultOtherKey: string;
   highlighted: boolean;
@@ -131,7 +131,7 @@ export function PinCard({
         {pin.type === "ATR" && (
           <>
             <div className="extra-grid">
-              {!region.hideAtrDuration && (
+              {region && !region.hideAtrDuration && (
                 <div className="extra-field">
                   <label>Duration</label>
                   <input
@@ -143,7 +143,7 @@ export function PinCard({
                   />
                 </div>
               )}
-              {region.atrSubtypes.length > 0 && (
+              {region && region.atrSubtypes.length > 0 && (
                 <div className="extra-field">
                   <label>Count type</label>
                   <select
@@ -161,7 +161,7 @@ export function PinCard({
                 </div>
               )}
             </div>
-            {region.allowSpeedToggle && (
+            {region && region.allowSpeedToggle && (
               <label className={`speed-toggle ${pin.speedRequest ? "checked" : ""}`}>
                 <input
                   type="checkbox"

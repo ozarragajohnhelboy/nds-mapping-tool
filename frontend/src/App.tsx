@@ -195,7 +195,7 @@ export default function App() {
     fetchConfig()
       .then((cfg) => {
         setConfig(cfg);
-        setRegion(cfg.defaultRegion);
+        // Region starts unselected ("— choose —"); the user must pick one.
         setFileName(cfg.defaultFilenameTemplate);
       })
       .catch((err) => setConfigError(errText(err)));
@@ -288,8 +288,7 @@ export default function App() {
     );
   }
 
-  const regionInfo =
-    config.regions.find((r) => r.key === region) ?? config.regions[0];
+  const regionInfo = config.regions.find((r) => r.key === region) ?? null;
   const counts = countByType(pins);
   const names = buildNames(pins);
   const userLabel = currentUser?.displayName || currentUser?.samAccountName || "";
@@ -485,7 +484,7 @@ export default function App() {
 
   // ── Generate ────────────────────────────────────────────────────────
   async function handleGenerate() {
-    if (pins.length === 0) return;
+    if (pins.length === 0 || !region) return;
     setSuccessMessage("");
     setGenerating(true);
     try {
@@ -541,7 +540,7 @@ export default function App() {
             {pins.length > 0 ? "Ready to configure" : "Waiting for locations"}
           </div>
           <span className="header-divider" />
-          <span className="header-region">{regionInfo.label}</span>
+          <span className="header-region">{regionInfo?.label ?? ""}</span>
           <button
             className="btn btn-header"
             disabled={pins.length === 0}
@@ -646,7 +645,9 @@ export default function App() {
                   successMessage={successMessage}
                   onRegionChange={changeRegion}
                   onFileNameChange={setFileName}
-                  onResetFileName={() => setFileName(regionInfo.filenameTemplate)}
+                  onResetFileName={() =>
+                    regionInfo && setFileName(regionInfo.filenameTemplate)
+                  }
                   onBulkApply={bulkApply}
                   onGenerate={() => void handleGenerate()}
                 />
@@ -707,7 +708,9 @@ export default function App() {
             <div className="map-toolbar">
               <div>
                 <span className="eyebrow">Live map</span>
-                <div className="map-toolbar-title">{regionInfo.label} project</div>
+                <div className="map-toolbar-title">
+                  {regionInfo ? `${regionInfo.label} project` : ""}
+                </div>
               </div>
               <div className="map-toolbar-actions">
                 <div className="map-view-toggle" role="group" aria-label="Map view">
