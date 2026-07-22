@@ -41,7 +41,7 @@ docker compose up -d --build
 
 > Host port **8001** is used for direct API access because another project on
 > this machine already occupies 8000. The frontend talks to the backend over
-> the internal Docker network, so this port is optional convenience only.
+> the internal Docker network, so this port is optional convenience only
 
 ## Local development (without Docker)
 
