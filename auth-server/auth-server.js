@@ -49,14 +49,11 @@ if (missing.length) {
   process.exit(1);
 }
 
-// Which client addresses count as "inside the NDS network". Only those browsers
-// are sent through the NTLM handshake; everyone else goes straight to the app's
-// own sign-in screen, so outside users never meet the Windows password box.
-const INTERNAL_NETWORKS = parseCidrList(
-  process.env.INTERNAL_NETWORKS || "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-);
-// Master switch: NTLM_AUTO_SIGNIN=false disables the handshake everywhere.
-const NTLM_AUTO_SIGNIN = String(process.env.NTLM_AUTO_SIGNIN || "true").toLowerCase() !== "false";
+/** CIDRs treated as inside the NDS network. Edit here — not an env var. */
+const INTERNAL_NETWORKS_CIDRS = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
+const INTERNAL_NETWORKS = parseCidrList(INTERNAL_NETWORKS_CIDRS);
+/** Feature flag: seamless NTLM for intranet clients. Flip to false for forms only. */
+const NTLM_AUTO_SIGNIN = true;
 
 const CORS_ORIGINS = parseCorsOrigins(
   process.env.CORS_ORIGINS || "http://localhost,http://localhost:5173"
@@ -440,7 +437,7 @@ if (require.main === module) {
     console.log(`[auth-server] CORS origins: ${CORS_ORIGINS.join(", ")}`);
     console.log(
       `[auth-server] NTLM auto sign-in: ${NTLM_AUTO_SIGNIN ? "on" : "off"}` +
-      `  internal networks: ${process.env.INTERNAL_NETWORKS || "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"}`
+      `  internal networks: ${INTERNAL_NETWORKS_CIDRS}`
     );
     console.log(
       `[auth-server] User table: ${userTableEnabled() ? "enabled (app_users — external accounts)" : "disabled (DATABASE_URL not set)"}`

@@ -8,7 +8,6 @@ process.env.AD_BIND_USER = "sa_app_ldap@ad.one-nds.net";
 process.env.AD_BIND_PASSWORD = "bind-pw";
 process.env.AD_BASE_DN = "DC=ad,DC=one-nds,DC=net";
 process.env.AD_LDAP_URL = "ldap://ad.test:389";
-process.env.INTERNAL_NETWORKS = "10.0.0.0/8,192.168.0.0/16";
 process.env.JWT_REFRESH_GRACE_SEC = "900";
 
 // The server is CommonJS, so vi.mock() cannot reach its require() calls. Patch

@@ -98,7 +98,7 @@ const EXTERNAL_MODE: AuthMode = { network: "external", ntlm: false, externalAcco
  * Windows Intranet zone, so a handshake there only produces the browser's
  * password box. App-server IPs (e.g. 192.168.0.21–24) are allowed once IT puts
  * them in the Intranet zone; outside-network clients are still blocked from
- * the handshake by auth-server `/api/auth/mode` (`INTERNAL_NETWORKS`).
+ * the handshake by auth-server `/api/auth/mode` (private CIDRs).
  *
  * Loopback still calls `/api/auth/mode` so staff on the NDS network see the
  * internal sign-in screen — only the NTLM handshake itself is suppressed.
