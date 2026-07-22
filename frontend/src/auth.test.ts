@@ -7,6 +7,7 @@ import {
   fetchAuthMode,
   fetchAuthUser,
   getToken,
+  loginWithAdPassword,
   loginWithPassword,
   refreshAuthToken,
   setToken,
@@ -46,8 +47,8 @@ let fetchMock: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
-  // The tests run on localhost, where silent SSO is deliberately skipped; each
-  // test that needs the network path sets its own hostname.
+  // Loopback still calls /api/auth/mode (for internal vs external UI); only NTLM
+  // is forced off. Tests that need a non-loopback host setHostname(...).
   localStorage.clear();
   sessionStorage.clear();
 });
@@ -118,20 +119,43 @@ describe("tokenNeedsRefresh", () => {
 });
 
 describe("fetchAuthMode", () => {
-  it("never runs the NTLM handshake on localhost", async () => {
+  it("asks the auth-server on localhost but never enables NTLM there", async () => {
     setHostname("localhost");
+    fetchMock.mockResolvedValue(
+      jsonResponse({ network: "internal", ntlm: true, externalAccounts: true }),
+    );
+    await expect(fetchAuthMode()).resolves.toEqual({
+      network: "internal",
+      ntlm: false,
+      externalAccounts: true,
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe("/auth/api/auth/mode");
+  });
+
+  it("asks the auth-server on an intranet-zoned bare IP", async () => {
+    setHostname("192.168.0.21");
+    fetchMock.mockResolvedValue(
+      jsonResponse({ network: "internal", ntlm: true, externalAccounts: true }),
+    );
+    await expect(fetchAuthMode()).resolves.toEqual({
+      network: "internal",
+      ntlm: true,
+      externalAccounts: true,
+    });
+    expect(fetchMock.mock.calls[0][0]).toBe("/auth/api/auth/mode");
+  });
+
+  it("still skips the handshake when the auth-server says the client is outside", async () => {
+    setHostname("192.168.0.21");
+    fetchMock.mockResolvedValue(
+      jsonResponse({ network: "external", ntlm: false, externalAccounts: true }),
+    );
     await expect(fetchAuthMode()).resolves.toEqual({
       network: "external",
       ntlm: false,
       externalAccounts: true,
     });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("never runs it on a bare IP address either", async () => {
-    setHostname("10.168.0.5");
-    await expect(fetchAuthMode()).resolves.toMatchObject({ ntlm: false });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalled();
   });
 
   it("asks the auth-server on a real hostname", async () => {
@@ -265,6 +289,39 @@ describe("loginWithPassword", () => {
     await expect(loginWithPassword("u", "pw")).resolves.toMatchObject({
       invalidCredentials: false,
       error: expect.stringContaining("Could not reach"),
+    });
+  });
+});
+
+describe("loginWithAdPassword", () => {
+  it("posts to the AD login route and stores the token", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ token: "jwt-ad", user: { username: "nds-26013" } }));
+    const result = await loginWithAdPassword("nds-26013", "pw");
+
+    expect(result).toEqual({ user: { username: "nds-26013" }, invalidCredentials: false });
+    expect(getToken()).toBe("jwt-ad");
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe("/auth/api/auth/login/ad");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({ username: "nds-26013", password: "pw" });
+  });
+
+  it("reports invalid credentials on 401", async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ error: "Invalid credentials." }, { status: 401 }));
+    await expect(loginWithAdPassword("nds-26013", "bad")).resolves.toEqual({
+      user: null,
+      invalidCredentials: true,
+    });
+  });
+
+  it("surfaces a 403 from outside the NDS network", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ error: "AD sign-in is only available on the NDS network." }, { status: 403 }),
+    );
+    await expect(loginWithAdPassword("nds-26013", "pw")).resolves.toEqual({
+      user: null,
+      invalidCredentials: false,
+      error: "AD sign-in is only available on the NDS network.",
     });
   });
 });

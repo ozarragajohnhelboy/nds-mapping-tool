@@ -7,10 +7,12 @@ import {
   fetchAuthMode,
   fetchAuthUser,
   getToken,
+  loginWithAdPassword,
   loginWithPassword,
   refreshAuthToken,
   tokenNeedsRefresh,
 } from "../auth";
+import { InternalSignInScreen } from "./InternalSignInScreen";
 import { SignInScreen } from "./SignInScreen";
 
 type Phase = "checking" | "signed-in" | "signed-out";
@@ -27,11 +29,9 @@ const UNKNOWN_MODE: AuthMode = { network: "external", ntlm: false, externalAccou
 /**
  * Nothing renders until the auth-server has issued a JWT.
  *
- * On load it reuses a token from this browser session. Failing that it asks the
- * auth-server whether this client is inside the NDS network: inside, the NTLM
- * handshake signs staff in automatically from their Windows session; outside, it
- * is skipped entirely and the app's own sign-in screen takes over — no browser
- * password box for people who could never answer it anyway.
+ * Inside the NDS network: try silent NTLM first; on failure show the staff
+ * (AD password) screen. Outside: show the external `app_users` screen only —
+ * never the Windows box or the AD form.
  */
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [phase, setPhase] = useState<Phase>("checking");
@@ -124,8 +124,15 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     };
   }, [phase]);
 
-  const handlePasswordLogin = useCallback(async (username: string, password: string) => {
+  const handleExternalLogin = useCallback(async (username: string, password: string) => {
     const attempt = await loginWithPassword(username, password);
+    setInvalidCredentials(attempt.invalidCredentials);
+    setError(attempt.error ?? "");
+    if (attempt.user) setPhase("signed-in");
+  }, []);
+
+  const handleAdLogin = useCallback(async (username: string, password: string) => {
+    const attempt = await loginWithAdPassword(username, password);
     setInvalidCredentials(attempt.invalidCredentials);
     setError(attempt.error ?? "");
     if (attempt.user) setPhase("signed-in");
@@ -145,13 +152,22 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   }
 
   if (phase === "signed-out") {
+    if (mode.network === "internal") {
+      return (
+        <InternalSignInScreen
+          onRetryWindows={handleRetryWindows}
+          onAdLogin={handleAdLogin}
+          invalidCredentials={invalidCredentials}
+          error={error}
+          showWindowsSignIn={mode.ntlm}
+        />
+      );
+    }
     return (
       <SignInScreen
-        onRetryWindows={handleRetryWindows}
-        onPasswordLogin={handlePasswordLogin}
+        onPasswordLogin={handleExternalLogin}
         invalidCredentials={invalidCredentials}
         error={error}
-        showWindowsSignIn={mode.ntlm}
       />
     );
   }

@@ -26,9 +26,13 @@ const REFRESH_LEAD_MS = 60 * 60 * 1000;
 /** Fired when a request comes back 401 so the gate can re-show sign-in. */
 export const AUTH_EXPIRED_EVENT = "mapping-tool-auth-expired";
 
+/** External (`app_users`) form. */
 export const INVALID_CREDENTIALS_MESSAGE =
-  "Invalid credentials. NDS staff sign in with their employee ID and device " +
-  "password; everyone else uses the username and password NDS issued them.";
+  "Invalid credentials. Use the username and password NDS issued you.";
+
+/** Staff AD form on the NDS network. */
+export const INVALID_AD_CREDENTIALS_MESSAGE =
+  "Invalid credentials. Use your NDS employee ID and device password, or try Windows sign-in again.";
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -88,39 +92,42 @@ export interface AuthMode {
 const EXTERNAL_MODE: AuthMode = { network: "external", ntlm: false, externalAccounts: true };
 
 /**
- * The browser's own Windows password box appears whenever a 401 carries
- * "WWW-Authenticate: NTLM" and the site is not in the Windows Intranet zone — a
- * host reached as localhost or a bare IP never qualifies, so the handshake there
- * can only ever produce that box, never the silent single sign-on it is meant
- * for. Skip it and let the app's own sign-in screen take the login instead.
+ * Whether this page origin is worth attempting silent NTLM for.
  *
- * On a real intranet hostname this returns true and staff are signed in
- * automatically, which is the whole point of the handshake.
+ * Loopback is always skipped: local Vite/docker on localhost is never in the
+ * Windows Intranet zone, so a handshake there only produces the browser's
+ * password box. App-server IPs (e.g. 192.168.0.21–24) are allowed once IT puts
+ * them in the Intranet zone; outside-network clients are still blocked from
+ * the handshake by auth-server `/api/auth/mode` (`INTERNAL_NETWORKS`).
+ *
+ * Loopback still calls `/api/auth/mode` so staff on the NDS network see the
+ * internal sign-in screen — only the NTLM handshake itself is suppressed.
  */
 function pageCanDoSilentSso(): boolean {
   const host = window.location.hostname;
-  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return false;
-  // A bare IPv4 address is not in the Intranet zone either.
-  return !/^\d+\.\d+\.\d+\.\d+$/.test(host);
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") {
+    return false;
+  }
+  return true;
 }
 
 /**
- * Ask whether this client is inside the NDS network — inside means staff, so
- * sign them in automatically with their Windows session instead of asking for
- * anything. Anything unexpected — unreachable auth-server, odd payload — is
- * treated as outside, because the cost of guessing wrong that way is a sign-in
- * form, while guessing the other way is a Windows password box shown to someone
- * who could never answer it.
+ * Ask whether this client is inside the NDS network — inside means staff UI
+ * (and NTLM when the page origin allows it). Anything unexpected — unreachable
+ * auth-server, odd payload — is treated as outside, because the cost of
+ * guessing wrong that way is a sign-in form, while guessing the other way is a
+ * Windows password box shown to someone who could never answer it.
  */
 export async function fetchAuthMode(): Promise<AuthMode> {
-  if (!pageCanDoSilentSso()) return EXTERNAL_MODE;
+  const allowNtlm = pageCanDoSilentSso();
   try {
     const response = await fetch(`${AUTH_BASE}/api/auth/mode`, { signal: authSignal() });
     if (!response.ok) return EXTERNAL_MODE;
     const data = await response.json();
     return {
       network: data?.network === "internal" ? "internal" : "external",
-      ntlm: data?.ntlm === true,
+      // Never attempt NTLM on loopback even when the server would allow it.
+      ntlm: allowNtlm && data?.ntlm === true,
       externalAccounts: data?.externalAccounts !== false,
     };
   } catch {
@@ -193,8 +200,9 @@ export async function bootstrapAuth(): Promise<AuthAttempt> {
 }
 
 /**
- * The sign-in form. One endpoint, two kinds of account: an external account from
- * the `app_users` table, or an NDS employee ID validated by an LDAP bind.
+ * The sign-in form: external accounts in `app_users` only. A miss stays on the
+ * sign-in screen (401) — no Active Directory password fallback. Staff use NTLM
+ * or the internal AD form (`loginWithAdPassword`).
  */
 export async function loginWithPassword(
   username: string,
@@ -202,6 +210,36 @@ export async function loginWithPassword(
 ): Promise<AuthAttempt> {
   try {
     const response = await fetch(`${AUTH_BASE}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password }),
+      signal: authSignal(),
+    });
+    if (response.ok) {
+      const data = await response.json();
+      if (data?.token) {
+        setToken(data.token);
+        return { user: data.user, invalidCredentials: false };
+      }
+    }
+    clearToken();
+    if (response.status === 401) return { user: null, invalidCredentials: true };
+    return { user: null, invalidCredentials: false, error: await readError(response) };
+  } catch (err) {
+    return { user: null, invalidCredentials: false, error: describeNetworkError(err) };
+  }
+}
+
+/**
+ * Staff fallback on the NDS network: employee ID + device password via AD bind.
+ * The auth-server rejects this route for outside IPs (403).
+ */
+export async function loginWithAdPassword(
+  username: string,
+  password: string,
+): Promise<AuthAttempt> {
+  try {
+    const response = await fetch(`${AUTH_BASE}/api/auth/login/ad`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username, password }),
