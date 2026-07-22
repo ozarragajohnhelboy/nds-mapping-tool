@@ -36,10 +36,6 @@ services:
       # service named "db" — this stack uses an external Postgres host.
       DATABASE_URL: ${DATABASE_URL}
       DB_SCHEMA: ${DB_SCHEMA:-public}
-      # Client addresses treated as "inside the NDS network"; only these are put
-      # through the NTLM handshake (and so the browser's Windows password box).
-      INTERNAL_NETWORKS: ${INTERNAL_NETWORKS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
-      NTLM_AUTO_SIGNIN: ${NTLM_AUTO_SIGNIN:-true}
     healthcheck:
       # node is always present; wget is not guaranteed on every alpine tag.
       test:

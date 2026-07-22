@@ -10,7 +10,7 @@ Routes (nginx proxies them under `/auth/`):
 
 | Route | Purpose |
 | --- | --- |
-| `GET  /api/auth/mode` | Is this client inside the NDS network (`INTERNAL_NETWORKS` vs `X-Real-IP`)? The frontend runs the NTLM handshake only when this says so, so outside users never meet the browser's Windows password box. |
+| `GET  /api/auth/mode` | Is this client inside the NDS network (private CIDRs vs `X-Real-IP`)? The frontend runs the NTLM handshake only when this says so, so outside users never meet the browser's Windows password box. |
 | `GET  /api/auth/ntlm` | Browser NTLM handshake → AD validation → LDAP lookup → JWT. Silent on domain-joined PCs; a native Windows prompt on raw IP. |
 | `POST /api/auth/login` | External sign-in form: `{ username, password }` → JWT. Checked **only** against `app_users`. Invalid → 401 on that screen. |
 | `POST /api/auth/login/ad` | Staff fallback (intranet IPs only): AD bind with employee ID + device password → JWT. Outside IPs get 403. |

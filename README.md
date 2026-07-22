@@ -85,7 +85,7 @@ Frontend type-safety: `npm run typecheck` (strict TypeScript; `npm run build` ru
 | Variable | Purpose |
 |---|---|
 | `GOOGLE_MAPS_API_KEY` | Maps JavaScript API + Places API key, served to the browser via `/api/config`. |
-| `CORS_ORIGINS` | Comma-separated origins allowed to call the API directly (only needed for the Vite dev server or other origins — nginx proxying is same-origin). |
+| `CORS_ORIGINS` | Comma-separated origins allowed to call the API/auth-server cross-origin. Per environment, use only that host (e.g. DEV `http://192.168.0.21`). Docker via nginx is same-origin; localhost entries are for local Vite/docker. |
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | Local PostgreSQL database name and credentials used by Docker Compose. Defaults to `mapping_tool` / `mapping_tool` / `mapping_tool`. |
 | `POSTGRES_PORT` | Windows/DBeaver port for local PostgreSQL. Defaults to `5433` to avoid clashing with BT Upload's `5432`. |
 | `DATABASE_URL` | PostgreSQL URL used by local scripts and future deployments. For Docker, the backend connects internally through `db:5432`; from Windows/DBeaver use `localhost:5433`. |
@@ -97,8 +97,6 @@ Frontend type-safety: `npm run typecheck` (strict TypeScript; `npm run build` ru
 | `WINDOWS_USER` | Fallback identity (sAMAccountName) when the browser can't complete the NTLM handshake — mirrors bt-upload-app's local-dev fallback. |
 | `NTLM_ENABLED` | `true` (default) lets `GET /api/me` drive the silent browser NTLM handshake. Set `false` to only use `WINDOWS_USER`. |
 | `NTLM_SESSION_SECRET` | Optional explicit secret for signing the 24 h NTLM-mode session cookie; derived from `AD_BIND_PASSWORD` when empty. |
-| `INTERNAL_NETWORKS` | Comma-separated CIDRs treated as inside the NDS network. Only those clients run the NTLM handshake; everyone else gets the app's sign-in screen. Defaults to `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`. |
-| `NTLM_AUTO_SIGNIN` | `false` disables the NTLM handshake for everyone, leaving username/password sign-in only. Defaults to `true`. |
 
 ## Users: `app_users`
 
@@ -182,7 +180,8 @@ records `created_by` on every upload and download.
 ## Automatic sign-in for staff, a form for everyone else
 
 At startup the frontend asks `GET /auth/api/auth/mode`. The auth-server compares
-the client address (`X-Real-IP`, forwarded by nginx) against `INTERNAL_NETWORKS`:
+the client address (`X-Real-IP`, forwarded by nginx) against private CIDRs
+hardcoded in `auth-server` (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`):
 
 - **inside the network** → run the NTLM handshake. The browser answers with the
   Windows session already on the PC, the auth-server validates it against AD, and
@@ -212,9 +211,6 @@ fix is the *hostname*, not the app:
 - add the host to the browser's allowlist policy — Chrome/Edge
   `AuthServerAllowlist` — which is the only way to get silent SSO on `localhost`
   during development
-
-`NTLM_AUTO_SIGNIN=false` turns the handshake off everywhere, leaving the form as
-the only way in.
 
 ## BT-compatible Windows identity
 
