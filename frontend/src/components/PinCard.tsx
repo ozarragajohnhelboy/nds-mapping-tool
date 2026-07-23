@@ -13,6 +13,9 @@ interface Props {
   dragging: boolean;
   /** This card is the one being dragged in the list. */
   reordering: boolean;
+  /** Pin is ticked for the bulk "set study" action. */
+  selected: boolean;
+  onToggleSelect: () => void;
   /** Transform/z-index applied while a drag is in progress (follow the pointer,
    *  or slide aside to open a gap). Empty when no drag is happening. */
   dragStyle: CSSProperties;
@@ -34,6 +37,8 @@ export function PinCard({
   highlighted,
   dragging,
   reordering,
+  selected,
+  onToggleSelect,
   dragStyle,
   onPatch,
   onTypeChange,
@@ -49,7 +54,7 @@ export function PinCard({
     <div
       className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""} ${
         reordering ? "is-reordering" : ""
-      }`}
+      } ${selected ? "is-selected" : ""}`}
       style={{ borderLeftColor: accent, ...dragStyle }}
       data-pin-id={pin.id}
       title="Drag to reorder · click to focus this pin on the map"
@@ -62,6 +67,14 @@ export function PinCard({
       }}
     >
       <div className="pin-card-head">
+        <label className="pin-select" title="Select this pin for bulk study changes">
+          <input
+            type="checkbox"
+            checked={selected}
+            aria-label={`Select ${name}`}
+            onChange={onToggleSelect}
+          />
+        </label>
         <div className="pin-card-title">
           <div className="pin-name" title={`Current export name: ${name}`}>
             {name}

@@ -809,6 +809,11 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .pin-panel-sub { margin-top: 2px; color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
 .pin-panel-actions { display: flex; align-items: center; gap: 7px; }
 .pin-panel .icon-btn { width: 32px; height: 32px; }
+.pin-panel-selectbar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px 8px 18px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+.select-all-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); font-weight: 600; cursor: pointer; }
+.select-all-toggle input { width: 15px; height: 15px; min-height: 15px; accent-color: var(--amber-500); cursor: pointer; }
+.select-all-toggle input:disabled { cursor: default; }
+.selected-count { color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
 .pin-panel-list { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
 
 .pin-card { position: relative; margin-bottom: 10px; overflow: hidden; border: 1px solid var(--border); border-left: 4px solid var(--amber-500); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); content-visibility: auto; contain-intrinsic-size: auto 230px; cursor: grab; transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms; }
@@ -823,7 +828,10 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 /* During the drop, snap every card straight to its final slot — no transition. */
 .pin-panel-list.no-anim .pin-card { transition: none; }
 
+.pin-card.is-selected { border-color: var(--amber-500); box-shadow: 0 0 0 1px rgba(231, 173, 74, 0.5), var(--shadow-sm); }
 .pin-card-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 12px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+.pin-select { display: inline-flex; flex: 0 0 auto; align-items: center; cursor: pointer; }
+.pin-select input { width: 16px; height: 16px; min-height: 16px; margin: 0; accent-color: var(--amber-500); cursor: pointer; }
 .pin-card-title { min-width: 0; flex: 1; }
 .pin-name { overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .pin-origin { overflow: hidden; margin-top: 2px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }

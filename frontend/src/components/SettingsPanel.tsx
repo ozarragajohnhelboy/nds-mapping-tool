@@ -13,6 +13,7 @@ interface Props {
   region: string;
   fileName: string;
   pinCount: number;
+  selectedCount: number;
   generating: boolean;
   successMessage: string;
   onRegionChange: (key: string) => void;
@@ -27,6 +28,7 @@ export function SettingsPanel({
   region,
   fileName,
   pinCount,
+  selectedCount,
   generating,
   successMessage,
   onRegionChange,
@@ -73,7 +75,7 @@ export function SettingsPanel({
       </div>
 
       <div className="field-group">
-        <label htmlFor="bulkTypeSelect">Set all pins to one study</label>
+        <label htmlFor="bulkTypeSelect">Set selected pins to one study</label>
         <div className="bulk-row">
           <select
             id="bulkTypeSelect"
@@ -88,7 +90,7 @@ export function SettingsPanel({
           </select>
           <button
             className="btn btn-primary"
-            disabled={locked || !bulkType}
+            disabled={locked || !bulkType || selectedCount === 0}
             onClick={applyBulk}
           >
             Apply
@@ -120,7 +122,11 @@ export function SettingsPanel({
           </>
         )}
         <p className="hint">
-          Applies to every pin at once. You can still change individual pins afterward.
+          {selectedCount > 0
+            ? `Applies to the ${selectedCount} selected pin${
+                selectedCount !== 1 ? "s" : ""
+              }. Tick pins in the list (or use “Select all”) to change the selection. You can still change individual pins afterward.`
+            : "Tick pins in the Location details list (or use “Select all”) to choose which pins this applies to."}
         </p>
       </div>
 

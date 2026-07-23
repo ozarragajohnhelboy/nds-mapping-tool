@@ -6,7 +6,6 @@ import {
   commitNumbers,
   movePin,
   nextSeq,
-  renumberByOrder,
   seedSeqs,
 } from "./pinOrder";
 import type { AppConfig, CurrentUser, MapPolygon, PendingPlace, Pin, PinType } from "./types";
@@ -157,6 +156,8 @@ export default function App() {
   const [focusPinId, setFocusPinId] = useState<string | null>(null);
   const [focusPinSignal, setFocusPinSignal] = useState(0);
   const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
+  // Ids of pins ticked in the list; the bulk "set study" action applies to these.
+  const [selectedPinIds, setSelectedPinIds] = useState<Set<string>>(new Set());
   const [uploadState, setUploadState] = useState<UploadState>(IDLE_UPLOAD);
   const [generating, setGenerating] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
@@ -294,6 +295,20 @@ export default function App() {
     setMapTick((n) => n + 1);
   }, []);
 
+  // Drop ids for pins that were deleted, cleared or replaced so the selection
+  // (and its count / "select all" state) never references a pin that is gone.
+  // Must sit above the early return below so the hook order stays stable.
+  useEffect(() => {
+    setSelectedPinIds((prev) => {
+      if (prev.size === 0) return prev;
+      const live = new Set(pins.map((p) => p.id));
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => (live.has(id) ? next.add(id) : (changed = true)));
+      return changed ? next : prev;
+    });
+  }, [pins]);
+
   if (!config) {
     return (
       <div className="boot-screen">
@@ -328,6 +343,9 @@ export default function App() {
   const counts = countByType(pins);
   const names = buildNames(pins);
   const userLabel = currentUser?.displayName || currentUser?.samAccountName || "";
+
+  // Live count of ticked pins (ignores any ids left over from a just-removed pin).
+  const selectedCount = pins.reduce((n, p) => (selectedPinIds.has(p.id) ? n + 1 : n), 0);
 
   // ── Pin operations ──────────────────────────────────────────────────
   const patchPin = (id: string, patch: Partial<Pin>) => {
@@ -406,25 +424,56 @@ export default function App() {
     });
   };
 
+  // Toggle one pin's checkbox in the list.
+  const togglePinSelected = (id: string) => {
+    setSelectedPinIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // "Select all" in the list header: tick every pin, or clear the selection.
+  const toggleSelectAllPins = (checked: boolean) => {
+    setSelectedPinIds(checked ? new Set(pins.map((p) => p.id)) : new Set());
+  };
+
   const bulkApply = (type: PinType, otherColorKey: string, otherLabel: string) => {
-    if (pins.length === 0) return;
+    const targetIds = new Set(
+      pins.filter((p) => selectedPinIds.has(p.id)).map((p) => p.id),
+    );
+    const count = targetIds.size;
+    if (count === 0) return;
+    const plural = count !== 1 ? "s" : "";
     setConfirm({
-      title: `Set all pins to ${type}?`,
-      message: `Set all ${pins.length} pin${pins.length !== 1 ? "s" : ""} to ${type}? Any individual pin types, labels and study settings already set will be overwritten.`,
-      confirmLabel: `Set all to ${type}`,
+      title: `Set ${count} selected pin${plural} to ${type}?`,
+      message: `Set the ${count} selected pin${plural} to ${type}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
+      confirmLabel: `Set to ${type}`,
       onConfirm: () => {
-        setPins((prev) =>
-          // Every pin joins one type group, so renumber the whole list 1..n.
-          renumberByOrder(
-            prev.map((p) => ({
+        setPins((prev) => {
+          // Like a single type change: append the retyped pins to the end of the
+          // target type's numbering and leave every other pin's number untouched.
+          let counter = prev.reduce(
+            (m, p) =>
+              p.type === type && !targetIds.has(p.id) ? Math.max(m, p.seq ?? 0) : m,
+            0,
+          );
+          const mapped = prev.map((p) => {
+            if (!targetIds.has(p.id)) return p;
+            counter += 1;
+            return {
               ...retypePin(p, type, config.defaultOtherKey),
+              seq: counter,
               // v3 parity: OTHER applies the same color and label (even blank,
-              // which clears existing labels) to every pin.
+              // which clears existing labels) to every selected pin.
               ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
-            })),
-          ),
-        );
-        toast("success", `All pins set to ${type}.`);
+            };
+          });
+          return commitNumbers(mapped);
+        });
+        setSelectedPinIds(new Set());
+        toast("success", `${count} pin${plural} set to ${type}.`);
       },
     });
   };
@@ -729,6 +778,7 @@ export default function App() {
                   region={region}
                   fileName={fileName}
                   pinCount={pins.length}
+                  selectedCount={selectedCount}
                   generating={generating}
                   successMessage={successMessage}
                   onRegionChange={changeRegion}
@@ -925,6 +975,9 @@ export default function App() {
               config={config}
               highlightId={highlightId}
               draggingId={draggingPinId}
+              selectedIds={selectedPinIds}
+              onToggleSelect={togglePinSelected}
+              onToggleSelectAll={toggleSelectAllPins}
               onClose={() => {
                 setPanelOpen(false);
                 setHoveredPinId(null);

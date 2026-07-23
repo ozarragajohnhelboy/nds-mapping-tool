@@ -12,6 +12,9 @@ interface Props {
   config: AppConfig;
   highlightId: string | null;
   draggingId: string | null;
+  selectedIds: Set<string>;
+  onToggleSelect: (id: string) => void;
+  onToggleSelectAll: (checked: boolean) => void;
   onClose: () => void;
   onClearAll: () => void;
   onPatchPin: (id: string, patch: Partial<Pin>) => void;
@@ -58,6 +61,9 @@ export function PinPanel({
   config,
   highlightId,
   draggingId,
+  selectedIds,
+  onToggleSelect,
+  onToggleSelectAll,
   onClose,
   onClearAll,
   onPatchPin,
@@ -71,6 +77,16 @@ export function PinPanel({
 }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   const names = buildNames(pins);
+
+  const selectedCount = pins.reduce((n, p) => (selectedIds.has(p.id) ? n + 1 : n), 0);
+  const allSelected = pins.length > 0 && selectedCount === pins.length;
+  // Show the "some but not all" tick state on the Select-all checkbox.
+  const selectAllRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = selectedCount > 0 && !allSelected;
+    }
+  }, [selectedCount, allSelected]);
 
   // Pointer-drag reordering: the card follows the pointer while the others slide
   // aside to open the gap it will drop into. dragId drives styling; dragY (the
@@ -215,6 +231,21 @@ export function PinPanel({
           </button>
         </div>
       </div>
+      <div className="pin-panel-selectbar">
+        <label className="select-all-toggle">
+          <input
+            ref={selectAllRef}
+            type="checkbox"
+            checked={allSelected}
+            disabled={pins.length === 0}
+            onChange={(event) => onToggleSelectAll(event.target.checked)}
+          />
+          <span>Select all</span>
+        </label>
+        <span className="selected-count" aria-live="polite">
+          {selectedCount} selected
+        </span>
+      </div>
       <div className={`pin-panel-list ${settling ? "no-anim" : ""}`} ref={listRef}>
         {pins.map((pin, index) => (
           <PinCard
@@ -227,6 +258,8 @@ export function PinPanel({
             highlighted={highlightId === pin.id}
             dragging={draggingId === pin.id}
             reordering={dragId === pin.id}
+            selected={selectedIds.has(pin.id)}
+            onToggleSelect={() => onToggleSelect(pin.id)}
             dragStyle={dragStyleFor(index, pin.id)}
             onPatch={(patch) => onPatchPin(pin.id, patch)}
             onTypeChange={(type) => onTypeChange(pin.id, type)}
