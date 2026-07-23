@@ -8,6 +8,11 @@ export interface Pin {
   origName: string;
   type: PinType;
   label: string;
+  /** The pin's number within its type group (the "-NNN" in the export name).
+   *  Owned per pin so a manually-typed number can leave a gap and the list can
+   *  auto-sort by it; assigned by the ordering helpers, never by list position.
+   *  Undefined on freshly-built pins — buildNames then falls back to position. */
+  seq?: number;
   /** Full export-name override. When non-blank it is used verbatim as the
    *  pin's name, replacing the auto-composed "<label|type>-NNN …". */
   nameOverride: string;

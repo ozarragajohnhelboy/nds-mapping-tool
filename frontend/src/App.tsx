@@ -2,6 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
 import { loadGoogleMaps } from "./maps";
 import { buildNames, countByType } from "./naming";
+import {
+  commitNumbers,
+  movePin,
+  nextSeq,
+  renumberByOrder,
+  seedSeqs,
+} from "./pinOrder";
 import type { AppConfig, CurrentUser, MapPolygon, PendingPlace, Pin, PinType } from "./types";
 import { newPin, retypePin, withClientId } from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
@@ -328,17 +335,37 @@ export default function App() {
   };
 
   // Parity with v3 updatePinType(): switching type resets the speed flag, and
-  // the label / duration fields follow the new study instead of lingering.
+  // the label / duration fields follow the new study instead of lingering. The
+  // pin also joins the end of its new type's numbering and the list re-sorts.
   const changePinType = (id: string, type: PinType) => {
-    setPins((prev) =>
-      prev.map((p) => (p.id === id ? retypePin(p, type, config.defaultOtherKey) : p)),
-    );
+    setPins((prev) => {
+      const seq = nextSeq(prev.filter((p) => p.id !== id), type);
+      const mapped = prev.map((p) =>
+        p.id === id ? { ...retypePin(p, type, config.defaultOtherKey), seq } : p,
+      );
+      return commitNumbers(mapped);
+    });
   };
 
   const deletePin = (id: string) => {
     const pin = pins.find((p) => p.id === id);
+    // Numbers are sticky, so a delete leaves that number's slot empty rather
+    // than renumbering the rest — drag a pin to renumber cleanly.
     setPins((prev) => prev.filter((p) => p.id !== id));
-    if (pin) toast("info", `Removed “${pin.origName}”. Remaining pins renumber automatically.`);
+    if (pin) toast("info", `Removed “${pin.origName}”.`);
+  };
+
+  // Reorder from a list drag: the dragged pin moves to its dropped index and the
+  // whole list renumbers so the manual order becomes the numbering (this is the
+  // one action that overrides the automatic numeric sort).
+  const movePinTo = (fromIndex: number, toIndex: number) => {
+    setPins((prev) => movePin(prev, fromIndex, toIndex));
+  };
+
+  // Commit an export-name edit: adopt the typed "-NNN" as the pin's number and
+  // re-sort the list by number (leaving gaps where a number was skipped).
+  const commitPinNumbers = () => {
+    setPins((prev) => commitNumbers(prev));
   };
 
   // Pan + zoom the map to a single pin (with an arrival pulse), so a freshly
@@ -353,7 +380,7 @@ export default function App() {
   // The map then flies to it so the user can see exactly where it landed.
   const addPlace = (place: PendingPlace) => {
     const pin = newPin(place.lat, place.lon, place.name, config.defaultOtherKey);
-    setPins((prev) => [...prev, pin]);
+    setPins((prev) => [...prev, { ...pin, seq: nextSeq(prev, pin.type) }]);
     setSearchClearSignal((n) => n + 1);
     setPanelOpen(true);
     focusPin(pin.id);
@@ -367,7 +394,7 @@ export default function App() {
     if (mapsStatus !== "ready") return;
     const fallback = `Dropped pin (${lat.toFixed(5)}, ${lon.toFixed(5)})`;
     const pin = newPin(lat, lon, fallback, config.defaultOtherKey);
-    setPins((prev) => [...prev, pin]);
+    setPins((prev) => [...prev, { ...pin, seq: nextSeq(prev, pin.type) }]);
     setPanelOpen(true);
     focusPin(pin.id);
     geocoderRef.current ??= new google.maps.Geocoder();
@@ -387,12 +414,15 @@ export default function App() {
       confirmLabel: `Set all to ${type}`,
       onConfirm: () => {
         setPins((prev) =>
-          prev.map((p) => ({
-            ...retypePin(p, type, config.defaultOtherKey),
-            // v3 parity: OTHER applies the same color and label (even blank,
-            // which clears existing labels) to every pin.
-            ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
-          })),
+          // Every pin joins one type group, so renumber the whole list 1..n.
+          renumberByOrder(
+            prev.map((p) => ({
+              ...retypePin(p, type, config.defaultOtherKey),
+              // v3 parity: OTHER applies the same color and label (even blank,
+              // which clears existing labels) to every pin.
+              ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
+            })),
+          ),
         );
         toast("success", `All pins set to ${type}.`);
       },
@@ -460,7 +490,9 @@ export default function App() {
     setUploadState({ loaded: false, busy: true, error: false, message: `Parsing ${file.name}…` });
     try {
       const result = await parseFile(file);
-      const loadedPins = result.pins.map(withClientId);
+      // Seed each pin's number from its imported name (gaps preserved) so the
+      // list can auto-sort and renumber from here.
+      const loadedPins = seedSeqs(result.pins.map(withClientId));
       setPins(loadedPins);
       setPolygons(result.polygons ?? []);
       setSuccessMessage("");
@@ -526,7 +558,10 @@ export default function App() {
         // Brief pacing between requests to stay well under quota limits.
         await sleep(200);
       }
-      setPins((prev) => [...prev, ...added]);
+      setPins((prev) => {
+        let seq = nextSeq(prev, "TMC") - 1; // geocoded pins default to TMC
+        return [...prev, ...added.map((p) => ({ ...p, seq: ++seq }))];
+      });
       if (added.length > 0) setPanelOpen(true);
       let message = `✓ ${added.length} location${added.length !== 1 ? "s" : ""} added.`;
       if (failed.length > 0) {
@@ -547,7 +582,12 @@ export default function App() {
     setGenerating(true);
     try {
       const outName = fileName.trim() || "Output";
-      const blob = await generateKmz(pins, region, outName);
+      // Freeze each pin's previewed name into name_override so the exported KMZ
+      // matches the list exactly — the backend numbers positionally and can't
+      // reproduce sticky numbers or gaps on its own.
+      const finalNames = buildNames(pins);
+      const named = pins.map((p, i) => ({ ...p, nameOverride: finalNames[i] }));
+      const blob = await generateKmz(named, region, outName);
       downloadBlob(blob, `${outName}.kmz`);
       const message =
         `✓ Saved as ${outName}.kmz — ${counts.TMC} TMC, ${counts.ATR} ATR` +
@@ -892,6 +932,8 @@ export default function App() {
               onPatchPin={patchPin}
               onTypeChange={changePinType}
               onDeletePin={deletePin}
+              onMovePin={movePinTo}
+              onCommitNumbers={commitPinNumbers}
               onPinHover={setHoveredPinId}
               onPinFocus={focusPin}
               onHighlightDone={() => setHighlightId(null)}

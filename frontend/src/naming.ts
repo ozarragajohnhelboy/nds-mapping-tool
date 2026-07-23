@@ -5,7 +5,21 @@
  */
 import type { Pin } from "./types";
 
-const pad = (n: number): string => String(n).padStart(3, "0");
+export const pad = (n: number): string => String(n).padStart(3, "0");
+
+/** The "-NNN" sequence group in a name (the number after the first hyphen). */
+const SEQ_RE = /-(\d+)/;
+
+/** Parse the sequence number embedded in a name, or null when it has none. */
+export function seqInName(name: string): number | null {
+  const m = name.match(SEQ_RE);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+/** Rewrite the "-NNN" group in a name to a new number. No-op when absent. */
+export function withSeqInName(name: string, n: number): string {
+  return SEQ_RE.test(name) ? name.replace(SEQ_RE, `-${pad(n)}`) : name;
+}
 
 /** "48" | "48-" | "48HR" | "48 HR" | "48-HR"  ->  "48-HR". Empty stays empty. */
 export function normalizeAtrDuration(raw: string): string {
@@ -50,12 +64,17 @@ function nameFor(p: Pin, n: number): string {
   return name;
 }
 
-/** Final KML name for every pin, numbered within its type group in list order. */
+/**
+ * Final KML name for every pin. The "-NNN" number is the pin's own `seq` when
+ * it has one (so numbers can be sticky and leave gaps as the list is reordered);
+ * pins without a seq fall back to their position within the type group, matching
+ * the original list-order numbering.
+ */
 export function buildNames(pins: Pin[]): string[] {
   const counters: Record<Pin["type"], number> = { TMC: 0, ATR: 0, OTHER: 0 };
   return pins.map((p) => {
     counters[p.type] += 1;
-    return nameFor(p, counters[p.type]);
+    return nameFor(p, p.seq && p.seq > 0 ? p.seq : counters[p.type]);
   });
 }
 

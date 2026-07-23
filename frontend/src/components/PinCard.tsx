@@ -1,3 +1,4 @@
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
 import { pinAccentHex } from "../types";
 import { IconPin, IconX } from "./icons";
@@ -10,9 +11,16 @@ interface Props {
   defaultOtherKey: string;
   highlighted: boolean;
   dragging: boolean;
+  /** This card is the one being dragged in the list. */
+  reordering: boolean;
+  /** Transform/z-index applied while a drag is in progress (follow the pointer,
+   *  or slide aside to open a gap). Empty when no drag is happening. */
+  dragStyle: CSSProperties;
   onPatch: (patch: Partial<Pin>) => void;
   onTypeChange: (type: PinType) => void;
   onDelete: () => void;
+  onCommitName: () => void;
+  onDragPointerDown: (event: ReactPointerEvent) => void;
   onHover: (hovered: boolean) => void;
   onFocusMap: () => void;
 }
@@ -25,9 +33,13 @@ export function PinCard({
   defaultOtherKey,
   highlighted,
   dragging,
+  reordering,
+  dragStyle,
   onPatch,
   onTypeChange,
   onDelete,
+  onCommitName,
+  onDragPointerDown,
   onHover,
   onFocusMap,
 }: Props) {
@@ -35,10 +47,13 @@ export function PinCard({
 
   return (
     <div
-      className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""}`}
-      style={{ borderLeftColor: accent }}
+      className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""} ${
+        reordering ? "is-reordering" : ""
+      }`}
+      style={{ borderLeftColor: accent, ...dragStyle }}
       data-pin-id={pin.id}
-      title="Click the card to focus this pin on the map"
+      title="Drag to reorder · click to focus this pin on the map"
+      onPointerDown={onDragPointerDown}
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
       onClick={(event) => {
@@ -204,6 +219,9 @@ export function PinCard({
               value={pin.nameOverride || name}
               aria-label={`Export name for ${pin.origName}`}
               onChange={(event) => onPatch({ nameOverride: event.target.value })}
+              // Adopt the typed number and re-sort the list once editing settles
+              // (on blur, so the row doesn't jump around while you type).
+              onBlur={onCommitName}
             />
           </div>
         </div>
