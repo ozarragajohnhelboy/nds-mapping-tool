@@ -1,5 +1,5 @@
 import { authFetch } from "./auth";
-import type { AppConfig, CsvRow, CurrentUser, MapPolygon, Pin, ServerPin } from "./types";
+import type { AppConfig, CsvRow, CurrentUser, MapPolygon, Pin, ServerPin, ServerPolygon } from "./types";
 
 async function fail(response: Response): Promise<never> {
   let detail = `${response.status} ${response.statusText}`;
@@ -20,7 +20,7 @@ export async function fetchConfig(): Promise<AppConfig> {
 
 export async function parseFile(
   file: File,
-): Promise<{ pins: ServerPin[]; polygons: MapPolygon[]; fileName: string; skipped: number }> {
+): Promise<{ pins: ServerPin[]; polygons: ServerPolygon[]; fileName: string; skipped: number }> {
   const form = new FormData();
   form.append("file", file);
   const response = await authFetch("/api/parse", { method: "POST", body: form });
@@ -42,10 +42,13 @@ export async function generateKmz(
   region: string,
   fileName: string,
 ): Promise<Blob> {
+  // The client-side polygon id is presentation-only — send just the boundary
+  // the backend needs, so the wire contract stays {name, ring}.
+  const wirePolygons = polygons.map(({ name, ring }) => ({ name, ring }));
   const response = await authFetch("/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pins, polygons, region, fileName }),
+    body: JSON.stringify({ pins, polygons: wirePolygons, region, fileName }),
   });
   if (!response.ok) await fail(response);
   return response.blob();

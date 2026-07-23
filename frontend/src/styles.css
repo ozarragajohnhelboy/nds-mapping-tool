@@ -667,6 +667,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .dot-tmc { background: #f0c800; }
 .dot-atr { background: #de5757; }
 .dot-other { background: #8e55b4; }
+/* Drawn/imported study-area polygons — matches the map's amber outline. */
+.dot-area { background: #e7ad4a; }
 
 .map-area { position: relative; min-height: 320px; flex: 1; overflow: hidden; background: #dce4df; isolation: isolate; }
 .map-canvas, .map-container { position: absolute; inset: 0; }

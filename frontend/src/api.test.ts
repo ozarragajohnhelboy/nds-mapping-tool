@@ -107,16 +107,19 @@ describe("generateKmz", () => {
   it("posts the pins as JSON and returns the blob", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
 
-    const polygons = [{ name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] }];
+    const polygons = [
+      { id: "poly-1", name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] },
+    ];
     const blob = await generateKmz(pins, polygons, "OHIO", "study.kmz");
 
     expect(blob).toBeInstanceOf(Blob);
     const [url, init] = authFetchMock.mock.calls[0];
     expect(url).toBe("/api/generate");
     expect(init?.method).toBe("POST");
+    // The client-only polygon id is stripped; the wire keeps just {name, ring}.
     expect(JSON.parse(init?.body as string)).toEqual({
       pins: JSON.parse(JSON.stringify(pins)),
-      polygons: JSON.parse(JSON.stringify(polygons)),
+      polygons: [{ name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] }],
       region: "OHIO",
       fileName: "study.kmz",
     });

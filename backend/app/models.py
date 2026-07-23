@@ -48,9 +48,9 @@ class LatLon(CamelModel):
 class MapPolygon(CamelModel):
     """A polygon's outer boundary, carried through for display on the map.
 
-    Uploaded polygons (e.g. study-area squares in a prior export) are shown as
-    read-only overlays. The app never auto-generates polygons, but it does pass
-    these through unchanged on generate so an upload → edit → export round-trip
+    Polygons are either drawn by the user (the QGIS-style draw tool) or parsed
+    from an uploaded KMZ/KML. Both are editable on the map and passed through
+    verbatim on generate, so an upload/draw → edit → export round-trip
     preserves them.
     """
     name: str = ""
@@ -77,9 +77,8 @@ class ParseCsvResponse(CamelModel):
 
 class GenerateRequest(CamelModel):
     pins: list[Pin]
-    # Uploaded polygon overlays to preserve verbatim in the export. The app
-    # never generates polygons itself; these are only the ones the user sees on
-    # the map from a prior upload.
+    # Study-area polygons to preserve verbatim in the export — whether drawn by
+    # the user on the map or carried in from a prior upload.
     polygons: list[MapPolygon] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE

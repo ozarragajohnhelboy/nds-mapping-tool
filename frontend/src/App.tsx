@@ -8,8 +8,8 @@ import {
   nextSeq,
   seedSeqs,
 } from "./pinOrder";
-import type { AppConfig, CurrentUser, MapPolygon, PendingPlace, Pin, PinType } from "./types";
-import { newPin, retypePin, withClientId } from "./types";
+import type { AppConfig, CurrentUser, LatLon, MapPolygon, PendingPlace, Pin, PinType } from "./types";
+import { newPin, newPolygon, retypePin, withClientId, withPolygonClientId } from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { MapCanvas } from "./components/MapCanvas";
 import { PinPanel } from "./components/PinPanel";
@@ -26,7 +26,9 @@ import {
   IconLock,
   IconMoon,
   IconPin,
+  IconPolygon,
   IconSpinner,
+  IconTrash,
   IconSun,
   IconUser,
 } from "./components/icons";
@@ -149,6 +151,8 @@ export default function App() {
   const [searchClearSignal, setSearchClearSignal] = useState(0);
   // Click-to-place mode: while on, a map click drops a pin at that spot.
   const [dropMode, setDropMode] = useState(false);
+  // Draw-polygon mode: while on, clicking the map traces a study-area boundary.
+  const [drawMode, setDrawMode] = useState(false);
 
   const [panelOpen, setPanelOpen] = useState(false);
   const [highlightId, setHighlightId] = useState<string | null>(null);
@@ -271,15 +275,29 @@ export default function App() {
     if (pins.length === 0) setPanelOpen(false);
   }, [pins.length]);
 
-  // Esc leaves click-to-place mode (parity with cancelling the search pick).
+  // Esc leaves click-to-place or draw-polygon mode (parity with cancelling a
+  // search pick). Drop and draw are mutually exclusive — turning one on clears
+  // the other so the map only ever has one click behaviour bound.
   useEffect(() => {
-    if (!dropMode) return;
+    if (!dropMode && !drawMode) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setDropMode(false);
+      if (event.key === "Escape") {
+        setDropMode(false);
+        setDrawMode(false);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dropMode]);
+  }, [dropMode, drawMode]);
+
+  const toggleDropMode = () => {
+    setDropMode((on) => !on);
+    setDrawMode(false);
+  };
+  const toggleDrawMode = () => {
+    setDrawMode((on) => !on);
+    setDropMode(false);
+  };
 
   const knownTemplates = useMemo(() => {
     if (!config) return new Set<string>();
@@ -424,6 +442,39 @@ export default function App() {
     });
   };
 
+  // ── Polygon operations ──────────────────────────────────────────────
+  // A finished drawing becomes a stored, editable area. Names are just a label
+  // for the export ("Area 1", "Area 2", …); the count is used, not the index,
+  // so a deletion never reuses a live number.
+  const addPolygon = (ring: LatLon[]) => {
+    setPolygons((prev) => [...prev, newPolygon(ring, `Area ${prev.length + 1}`)]);
+  };
+
+  // An edit on the map (corner dragged, mid-edge handle added, vertex removed).
+  const updatePolygon = (id: string, ring: LatLon[]) => {
+    setPolygons((prev) => prev.map((p) => (p.id === id ? { ...p, ring } : p)));
+  };
+
+  const removePolygon = (id: string) => {
+    setPolygons((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  const clearPolygons = () => {
+    if (polygons.length === 0) return;
+    const plural = polygons.length !== 1 ? "s" : "";
+    setConfirm({
+      title: `Clear ${polygons.length} area${plural}?`,
+      message: `Remove all ${polygons.length} drawn/imported area${plural} from the map? This can't be undone.`,
+      confirmLabel: "Clear areas",
+      danger: true,
+      onConfirm: () => {
+        setPolygons([]);
+        setDrawMode(false);
+        toast("info", `Cleared ${polygons.length} area${plural}.`);
+      },
+    });
+  };
+
   // Toggle one pin's checkbox in the list.
   const togglePinSelected = (id: string) => {
     setSelectedPinIds((prev) => {
@@ -543,7 +594,7 @@ export default function App() {
       // list can auto-sort and renumber from here.
       const loadedPins = seedSeqs(result.pins.map(withClientId));
       setPins(loadedPins);
-      setPolygons(result.polygons ?? []);
+      setPolygons((result.polygons ?? []).map(withPolygonClientId));
       setSuccessMessage("");
       setPanelOpen(loadedPins.length > 0);
       if (loadedPins.length === 0) {
@@ -861,11 +912,37 @@ export default function App() {
                       ? "Click the map to place a pin — press Esc to stop"
                       : "Click points on the map to place pins"
                   }
-                  onClick={() => setDropMode((on) => !on)}
+                  onClick={toggleDropMode}
                 >
                   <IconPin size={14} />
                   {dropMode ? "Click map to place" : "Drop pin"}
                 </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm map-drop-toggle ${drawMode ? "is-active" : ""}`}
+                  aria-pressed={drawMode}
+                  disabled={mapsStatus !== "ready"}
+                  title={
+                    drawMode
+                      ? "Click to add corners, double-click to finish — press Esc to stop"
+                      : "Draw a study-area polygon on the map"
+                  }
+                  onClick={toggleDrawMode}
+                >
+                  <IconPolygon size={14} />
+                  {drawMode ? "Click map to draw" : "Draw polygon"}
+                </button>
+                {polygons.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm map-drop-toggle"
+                    title="Remove every drawn/imported area"
+                    onClick={clearPolygons}
+                  >
+                    <IconTrash size={14} />
+                    Clear areas
+                  </button>
+                )}
                 <div className="map-view-toggle" role="group" aria-label="Map view">
                   <button
                     type="button"
@@ -916,6 +993,9 @@ export default function App() {
                   <span className={`chip ${counts.OTHER ? "" : "chip-muted"}`}>
                     <i className="dot dot-other" /> Other <b>{counts.OTHER}</b>
                   </span>
+                  <span className={`chip ${polygons.length ? "" : "chip-muted"}`}>
+                    <i className="dot dot-area" /> Areas <b>{polygons.length}</b>
+                  </span>
                 </div>
               </div>
             </div>
@@ -930,6 +1010,7 @@ export default function App() {
               mapTheme={mapTheme}
               mapView={mapView}
               dropMode={dropMode}
+              drawMode={drawMode}
               sidebarCollapsed={sidebarIsCollapsed}
               panelOpen={panelOpen}
               hoveredPinId={hoveredPinId}
@@ -943,6 +1024,9 @@ export default function App() {
                 setPanelOpen(true);
                 setHighlightId(id);
               }}
+              onPolygonAdd={addPolygon}
+              onPolygonChange={updatePolygon}
+              onPolygonRemove={removePolygon}
             />
 
             <SearchPanel
@@ -958,6 +1042,14 @@ export default function App() {
               <div className="map-drop-hint" role="status">
                 <IconPin size={14} />
                 <span>Click anywhere on the map to drop a pin</span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
+
+            {drawMode && (
+              <div className="map-drop-hint" role="status">
+                <IconPolygon size={14} />
+                <span>Click corners, double-click to finish · drag edges to reshape</span>
                 <kbd>Esc</kbd>
               </div>
             )}

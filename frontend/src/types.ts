@@ -34,11 +34,16 @@ export interface LatLon {
   lon: number;
 }
 
-/** A polygon's outer boundary, shown as a read-only overlay on the map. */
+/** A polygon's outer boundary drawn on the map (editable) and carried into the export. */
 export interface MapPolygon {
+  /** Client-side id for React keys and overlay reconciliation (not sent to the backend). */
+  id: string;
   name: string;
   ring: LatLon[];
 }
+
+/** Polygon as returned by POST /api/parse (no client id yet). */
+export type ServerPolygon = Omit<MapPolygon, "id">;
 
 export interface RegionInfo {
   key: string;
@@ -166,6 +171,16 @@ export function withClientId(pin: ServerPin): Pin {
     nameOverride: pin.nameOverride ?? "",
     id: newId(),
   };
+}
+
+/** A freshly drawn polygon: a client id plus its clicked boundary ring. */
+export function newPolygon(ring: LatLon[], name: string): MapPolygon {
+  return { id: newId(), name, ring };
+}
+
+/** Attach a client id to a polygon parsed from an uploaded KMZ/KML. */
+export function withPolygonClientId(polygon: ServerPolygon): MapPolygon {
+  return { ...polygon, id: newId() };
 }
 
 /** Google Earth stock pushpin, used for both the live map and the exported KMZ. */
