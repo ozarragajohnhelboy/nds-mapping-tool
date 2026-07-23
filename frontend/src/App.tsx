@@ -587,7 +587,8 @@ export default function App() {
       // reproduce sticky numbers or gaps on its own.
       const finalNames = buildNames(pins);
       const named = pins.map((p, i) => ({ ...p, nameOverride: finalNames[i] }));
-      const blob = await generateKmz(named, region, outName);
+      // Uploaded polygon overlays are preserved verbatim in the export.
+      const blob = await generateKmz(named, polygons, region, outName);
       downloadBlob(blob, `${outName}.kmz`);
       const message =
         `✓ Saved as ${outName}.kmz — ${counts.TMC} TMC, ${counts.ATR} ATR` +

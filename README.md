@@ -6,9 +6,11 @@ a **React + TypeScript** frontend and a **Python FastAPI** backend, run with
 PostgreSQL activity database.
 
 Upload a KMZ/KML/CSV or search intersections, tag every pin as **TMC / ATR /
-OTHER** with region-aware naming, then export a Google Earth KMZ — TMC pins get
-their 50 m "Untitled Polygon" square, ATR pins are red/green, OTHER pins use
-stock pushpin colors, all grouped into folders exactly like the old macro.
+OTHER** with region-aware naming, then export a Google Earth KMZ — TMC pins are
+yellow, ATR pins are red/green, OTHER pins use stock pushpin colors, all grouped
+into folders like the old macro. Every pin exports as a point only; polygons are
+never generated (uploaded polygons are still shown on the map as read-only
+overlays).
 
 ```
 Browser ──► nginx (frontend container, :8080)

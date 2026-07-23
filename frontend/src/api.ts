@@ -38,13 +38,14 @@ export async function parseCsvFile(file: File): Promise<{ rows: CsvRow[] }> {
 
 export async function generateKmz(
   pins: Pin[],
+  polygons: MapPolygon[],
   region: string,
   fileName: string,
 ): Promise<Blob> {
   const response = await authFetch("/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pins, region, fileName }),
+    body: JSON.stringify({ pins, polygons, region, fileName }),
   });
   if (!response.ok) await fail(response);
   return response.blob();

@@ -60,7 +60,6 @@ export interface AppConfig {
   googleMapsApiKey: string;
   defaultRegion: string;
   defaultFilenameTemplate: string;
-  polygonRadiusMeters: number;
   defaultOtherKey: string;
   otherPinPresets: OtherPreset[];
   regions: RegionInfo[];

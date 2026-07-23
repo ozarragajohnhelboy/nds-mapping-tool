@@ -5,12 +5,11 @@ boot via GET /api/config, so region lists, subtype presets, pin colors and
 filename templates can never drift between client and server.
 """
 
-# Fixed since v3 (the radius field was removed from Project Settings).
-DEFAULT_POLYGON_RADIUS = 50  # meters
-
-# KML colors are AABBGGRR.
-KML_TMC_FILL = "4d00ffff"
-KML_TMC_BORDER = "ff00ffff"
+# Style for preserved (uploaded) polygon overlays re-emitted on export. KML
+# colors are AABBGGRR. Yellow border + translucent yellow fill, matching how
+# the study-area squares looked in older exports.
+KML_POLY_FILL = "4d00ffff"
+KML_POLY_BORDER = "ff00ffff"
 
 DEFAULT_FILENAME_TEMPLATE = "MAP-[mm.dd.yyyy] [client name]- [email subject] [city, state]"
 SOUTH_CENTRAL_FILENAME_TEMPLATE = "MAP_(Firm)_(Client)_(City, State)_(yyyy-mm-dd)_v#"
