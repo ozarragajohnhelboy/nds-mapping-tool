@@ -1,5 +1,6 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { buildNames } from "../naming";
+import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type { LatLon, MapPolygon, Pin } from "../types";
 import { pinIconUrl } from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
@@ -36,6 +37,20 @@ interface Props {
   onPolygonChange: (id: string, ring: LatLon[]) => void;
   /** Delete a whole polygon (right-click its body, or its last removable vertex). */
   onPolygonRemove: (id: string) => void;
+  /**
+   * Street View opened or closed. The panorama takes over the map div and puts
+   * its own back button top-left, so the app's floating map chrome has to step
+   * aside while it is up.
+   */
+  onStreetViewChange: (open: boolean) => void;
+  /** Tracing an area from inside the panorama by clicking ground points. */
+  streetViewDrawMode: boolean;
+  /** Corners placed so far from Street View, shown as markers in the panorama. */
+  streetViewDraft: LatLon[];
+  /** A click on the panorama resolved to a point on the ground. */
+  onStreetViewPoint: (point: LatLon) => void;
+  /** Surface a transient message (e.g. a click that missed the ground). */
+  onNotice: (text: string) => void;
 }
 
 const US_CENTER = { lat: 39.8283, lng: -98.5795 };
@@ -97,6 +112,11 @@ export function MapCanvas({
   onPolygonAdd,
   onPolygonChange,
   onPolygonRemove,
+  onStreetViewChange,
+  streetViewDrawMode,
+  streetViewDraft,
+  onStreetViewPoint,
+  onNotice,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
@@ -118,6 +138,13 @@ export function MapCanvas({
   const pulseDelayRef = useRef<number | null>(null);
   const markerRevealAnimationRef = useRef<number | null>(null);
   const previousPanelOpenRef = useRef(false);
+  // Street View takes over the map div while the panorama is up; tracked only so
+  // the app's own overlay cards get out of its way.
+  const [streetViewOpen, setStreetViewOpen] = useState(false);
+  // Corner markers shown inside the panorama while tracing an area there.
+  const streetViewDotsRef = useRef<google.maps.Marker[]>([]);
+  // Corners of already-stored areas, shown in the panorama for context.
+  const polygonDotsRef = useRef<google.maps.Marker[]>([]);
 
   // Latest polygons for camera-fit math, without re-running marker sync.
   const polygonsRef = useRef(polygons);
@@ -138,6 +165,12 @@ export function MapCanvas({
   polygonChangeRef.current = onPolygonChange;
   const polygonRemoveRef = useRef(onPolygonRemove);
   polygonRemoveRef.current = onPolygonRemove;
+  const streetViewChangeRef = useRef(onStreetViewChange);
+  streetViewChangeRef.current = onStreetViewChange;
+  const streetViewPointRef = useRef(onStreetViewPoint);
+  streetViewPointRef.current = onStreetViewPoint;
+  const noticeRef = useRef(onNotice);
+  noticeRef.current = onNotice;
 
   // Create the map once Google Maps is ready.
   useEffect(() => {
@@ -148,11 +181,23 @@ export function MapCanvas({
       isFractionalZoomEnabled: true,
       disableDefaultUI: true,
       zoomControl: true,
+      // Google's own pegman, parked bottom-left: drag the little figure onto a
+      // road (coverage lights up blue while dragging) and drop it to enter
+      // Street View there. Hand-rolling this would lose the coverage overlay,
+      // and the stock control already matches the zoom buttons above.
+      streetViewControl: true,
+      streetViewControlOptions: { position: google.maps.ControlPosition.LEFT_BOTTOM },
       gestureHandling: "greedy",
       styles: mapTheme === "dark" ? DARK_MAP_STYLES : [],
       mapTypeId: googleMapType(mapView),
     });
     mapRef.current = map;
+    const panorama = map.getStreetView();
+    panorama.addListener("visible_changed", () => {
+      const visible = panorama.getVisible();
+      setStreetViewOpen(visible);
+      streetViewChangeRef.current(visible);
+    });
     onMapReady(map);
     syncMarkers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -553,6 +598,159 @@ export function MapCanvas({
     };
   }, [drawMode, mapsStatus]);
 
+  // Tracing an area from inside Street View. The panorama has no click event
+  // that carries a coordinate — a photo has no depth — so this listens on the
+  // container itself and projects the clicked pixel onto the ground plane (see
+  // streetViewGeometry). A press that travels is a look-around rather than a
+  // corner, so only a short, still click places one.
+  useEffect(() => {
+    const map = mapRef.current;
+    const container = containerRef.current;
+    if (!map || !container || mapsStatus !== "ready" || !streetViewDrawMode) return;
+    const panorama = map.getStreetView();
+
+    // Walking and placing a corner are the same gesture — a click on the ground
+    // — so navigation is switched off for the duration: the arrows are hidden
+    // and clicking the road no longer moves you. Looking around still works,
+    // which is all tracing needs.
+    panorama.setOptions({
+      linksControl: false,
+      clickToGo: false,
+      disableDoubleClickZoom: true,
+    });
+
+    let pressed: { x: number; y: number; at: number } | null = null;
+
+    const onPointerDown = (event: PointerEvent) => {
+      pressed = { x: event.clientX, y: event.clientY, at: performance.now() };
+    };
+
+    const onPointerUp = (event: PointerEvent) => {
+      const start = pressed;
+      pressed = null;
+      if (!start) return;
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
+      if (performance.now() - start.at > 700) return;
+      // Google's own chrome shares this container — leave its buttons alone.
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.("button, a, [role='button'], .gm-svpc")) return;
+
+      const position = panorama.getPosition();
+      if (!position) return;
+      const rect = container.getBoundingClientRect();
+      const ground = projectToGround({
+        position: { lat: position.lat(), lon: position.lng() },
+        pov: panorama.getPov(),
+        zoom: panorama.getZoom() ?? 1,
+        viewport: { width: rect.width, height: rect.height },
+        point: { x: event.clientX - rect.left, y: event.clientY - rect.top },
+      });
+
+      if (!ground) {
+        noticeRef.current("Click where the view meets the ground — a point in the sky has nothing to sit on.");
+        return;
+      }
+      if (ground.distance > MAX_GROUND_DISTANCE_M) {
+        noticeRef.current(
+          `That lands about ${Math.round(ground.distance)} m out — too near the horizon to place accurately. Click nearer your feet, or walk closer first.`,
+        );
+        return;
+      }
+      streetViewPointRef.current({ lat: ground.lat, lon: ground.lon });
+    };
+
+    container.addEventListener("pointerdown", onPointerDown);
+    container.addEventListener("pointerup", onPointerUp);
+    return () => {
+      container.removeEventListener("pointerdown", onPointerDown);
+      container.removeEventListener("pointerup", onPointerUp);
+      panorama.setOptions({
+        linksControl: true,
+        clickToGo: true,
+        disableDoubleClickZoom: false,
+      });
+    };
+  }, [streetViewDrawMode, mapsStatus]);
+
+  // Mirror the Street View draft as numbered markers inside the panorama. A
+  // corner rendered back into the imagery is the quickest way to see whether
+  // the projection put it where you actually meant.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapsStatus !== "ready") return;
+    const panorama = map.getStreetView();
+    const dots = streetViewDotsRef.current;
+
+    while (dots.length > streetViewDraft.length) dots.pop()?.setMap(null);
+    while (dots.length < streetViewDraft.length) {
+      dots.push(
+        new google.maps.Marker({
+          map: panorama,
+          clickable: false,
+          icon: {
+            path: google.maps.SymbolPath.CIRCLE,
+            scale: 9,
+            fillColor: "#ffffff",
+            fillOpacity: 1,
+            strokeColor: POLYGON_STROKE,
+            strokeWeight: 3,
+          },
+        }),
+      );
+    }
+    streetViewDraft.forEach((corner, index) => {
+      dots[index].setPosition({ lat: corner.lat, lng: corner.lon });
+      dots[index].setLabel({
+        text: String(index + 1),
+        color: "#0a2522",
+        fontSize: "11px",
+        fontWeight: "700",
+      });
+    });
+  }, [streetViewDraft, mapsStatus, streetViewOpen]);
+
+  // Show existing areas inside the panorama. Street View renders markers and
+  // nothing else — no polygons, no polylines — so an area can only be shown as
+  // its corners. That is still enough to see where a boundary already runs
+  // while walking the street, and to line a new trace up against it.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapsStatus !== "ready") return;
+    const panorama = map.getStreetView();
+    const dots = polygonDotsRef.current;
+    // Only worth rendering while the panorama is actually up.
+    const corners = streetViewOpen
+      ? polygons.flatMap((polygon) =>
+          polygon.ring.map((point, index) => ({
+            point,
+            title: `${polygon.name} · corner ${index + 1}`,
+          })),
+        )
+      : [];
+
+    while (dots.length > corners.length) dots.pop()?.setMap(null);
+    while (dots.length < corners.length) {
+      dots.push(
+        new google.maps.Marker({
+          map: panorama,
+          clickable: false,
+          icon: {
+            path: google.maps.SymbolPath.CIRCLE,
+            scale: 7,
+            fillColor: POLYGON_FILL,
+            fillOpacity: 0.95,
+            strokeColor: POLYGON_STROKE,
+            strokeWeight: 2,
+          },
+        }),
+      );
+    }
+    corners.forEach(({ point, title }, index) => {
+      dots[index].setPosition({ lat: point.lat, lng: point.lon });
+      dots[index].setTitle(title);
+    });
+  }, [polygons, streetViewOpen, mapsStatus]);
+
   // The drawer overlays the right side of the map. Shift the camera just
   // enough that the geographic center remains centered in the visible area.
   useEffect(() => {
@@ -699,6 +897,8 @@ export function MapCanvas({
     });
     draftLineRef.current?.setMap(null);
     draftDotsRef.current.forEach((dot) => dot.setMap(null));
+    streetViewDotsRef.current.forEach((dot) => dot.setMap(null));
+    polygonDotsRef.current.forEach((dot) => dot.setMap(null));
     if (markerRevealAnimationRef.current !== null) {
       window.cancelAnimationFrame(markerRevealAnimationRef.current);
     }
@@ -731,7 +931,7 @@ export function MapCanvas({
         </div>
       )}
 
-      {mapsStatus === "ready" && pins.length === 0 && (
+      {mapsStatus === "ready" && pins.length === 0 && !streetViewOpen && (
         <div className="map-overlay map-overlay-passive">
           <div className="map-overlay-card map-empty-state">
             <IconPin size={22} />
