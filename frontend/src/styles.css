@@ -681,6 +681,52 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .map-empty-state > svg { color: var(--pine-700); }
 .map-empty-state ol { margin: 2px 0 0 18px; color: var(--ink-soft); font-size: var(--fs-md); line-height: 1.85; text-align: left; }
 
+/* Street View owns the whole map area while it is open. Every floating control
+   the app draws on top of the map steps aside — the search card in particular
+   sat directly over the panorama's back button, trapping you in the panorama. */
+.map-area.is-street-view .map-search,
+.map-area.is-street-view .map-drop-hint,
+.map-area.is-street-view .pin-reopen { display: none; }
+
+/* Aiming mark for placing a corner at the centre of the view. Never intercepts
+   pointer events — looking around and clicking must both pass straight through. */
+.map-sv-crosshair { position: absolute; z-index: 44; top: 50%; left: 50%; width: 34px; height: 34px; transform: translate(-50%, -50%); pointer-events: none; }
+.map-sv-crosshair::before, .map-sv-crosshair::after { position: absolute; background: #fff; content: ""; box-shadow: 0 0 3px rgba(0, 0, 0, 0.75); }
+.map-sv-crosshair::before { top: 50%; left: 0; width: 100%; height: 2px; transform: translateY(-50%); }
+.map-sv-crosshair::after { top: 0; left: 50%; width: 2px; height: 100%; transform: translateX(-50%); }
+.map-sv-crosshair span { position: absolute; top: 50%; left: 50%; width: 12px; height: 12px; transform: translate(-50%, -50%); border: 2px solid var(--amber-500); border-radius: 50%; background: rgba(10, 37, 34, 0.35); }
+
+/* Trace-an-area hint, the one piece of app chrome that stays up during Street
+   View. Bottom-centre, clear of the pegman and Google's watermark. */
+.map-sv-hint { position: absolute; z-index: 46; bottom: 22px; left: 50%; display: flex; max-width: calc(100% - 32px); align-items: center; gap: 12px; padding: 9px 10px 9px 15px; transform: translateX(-50%); border: 1px solid var(--border-strong); border-radius: 13px; background: var(--surface); color: var(--ink); font-size: var(--fs-sm); font-weight: 600; box-shadow: var(--shadow-md); animation: reveal-up 0.3s var(--ease-out) both; }
+.map-sv-hint > svg { flex: 0 0 auto; color: var(--amber-500); }
+.map-sv-hint-actions { display: inline-flex; gap: 6px; }
+.map-sv-hint-actions button { min-height: 30px; padding: 6px 12px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface-soft); color: var(--ink-soft); font-size: var(--fs-xs); font-weight: 700; white-space: nowrap; cursor: pointer; transition: border-color 180ms, color 180ms, background-color 180ms; }
+.map-sv-hint-actions button:hover:not(:disabled) { border-color: var(--amber-500); color: var(--ink); }
+.map-sv-hint-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+.map-sv-hint-actions button.is-step { min-width: 32px; padding: 6px 8px; font-size: var(--fs-sm); line-height: 1; }
+.map-sv-hint-actions button.is-primary { border-color: transparent; background: var(--pine-800); color: #fff; }
+.map-sv-hint-actions button.is-primary:hover:not(:disabled) { background: var(--pine-700); }
+
+/* Google's pegman control is only reachable through its own internal class, and
+   the API paints its background, radius and shadow as inline styles — hence the
+   !important. Only those three are touched, so the drag behaviour, the pegman
+   artwork and Google's own hover states all still work.
+   The outline is drawn as an inset shadow rather than a real border: the API
+   gives this control explicit inline width/height and centres the figure on it,
+   so changing the box model would nudge the pegman off-centre. */
+.map-container .gm-svpc {
+  border-radius: 12px !important;
+  background: var(--surface) !important;
+  box-shadow: inset 0 0 0 1px var(--border-strong), var(--shadow-sm) !important;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+.map-container .gm-svpc:hover {
+  background: var(--surface-soft) !important;
+  box-shadow: inset 0 0 0 1px var(--amber-500), var(--shadow-sm) !important;
+}
+.map-container .gm-svpc:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 3px; }
+
 .pin-reopen { position: absolute; z-index: 50; top: 14px; right: 14px; display: inline-flex; min-height: 38px; align-items: center; gap: 8px; padding: 9px 14px; border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 12px; background: var(--pine-900); color: #fff; font-size: var(--fs-sm); font-weight: 700; box-shadow: 0 10px 30px rgba(10, 37, 34, 0.22); cursor: pointer; transition: transform 180ms var(--ease-out), background-color 180ms; animation: reveal-down 0.3s var(--ease-out) both; }
 .pin-reopen:hover { transform: translate3d(0, -2px, 0); background: var(--pine-700); }
 

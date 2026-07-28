@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
 import { loadGoogleMaps } from "./maps";
 import { buildNames, countByType } from "./naming";
+import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
 import {
   commitNumbers,
   movePin,
@@ -160,6 +161,17 @@ export default function App() {
   const [focusPinId, setFocusPinId] = useState<string | null>(null);
   const [focusPinSignal, setFocusPinSignal] = useState(0);
   const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
+  // Street View covers the whole map area, so the app's floating chrome (search
+  // card, hints, "show pins" chip) hides while it is up — otherwise it sits on
+  // top of the panorama's own back button.
+  const [streetViewOpen, setStreetViewOpen] = useState(false);
+  // Tracing an area from inside the panorama: the mode, and the corners placed
+  // so far. Held here (not in MapCanvas) so the hint bar can count them and the
+  // finish/undo controls have something to act on.
+  const [streetViewDraw, setStreetViewDraw] = useState(false);
+  const [streetViewDraft, setStreetViewDraft] = useState<LatLon[]>([]);
+  // Whether the pin drawer was open before a trace hid it, so it can be put back.
+  const panelBeforeTraceRef = useRef(false);
   // Ids of pins ticked in the list; the bulk "set study" action applies to these.
   const [selectedPinIds, setSelectedPinIds] = useState<Set<string>>(new Set());
   const [uploadState, setUploadState] = useState<UploadState>(IDLE_UPLOAD);
@@ -289,6 +301,19 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [dropMode, drawMode]);
+
+  // Esc also backs out of Street View, so there is always a way home from the
+  // panorama even if its own back button is obscured.
+  useEffect(() => {
+    if (!streetViewOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        mapInstanceRef.current?.getStreetView().setVisible(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [streetViewOpen]);
 
   const toggleDropMode = () => {
     setDropMode((on) => !on);
@@ -442,6 +467,22 @@ export default function App() {
     });
   };
 
+  /**
+   * Drop a pin from inside Street View. Click-to-place can't work there: it
+   * listens for map clicks, and the panorama covers the map so no click ever
+   * reaches it. The panorama's own position is an exact coordinate — the kerb
+   * or intersection you walked to — so "pin this spot" places one there.
+   */
+  const dropPinAtStreetView = () => {
+    const position = mapInstanceRef.current?.getStreetView().getPosition();
+    if (!position) {
+      toast("error", "Street View hasn't settled on a position yet.");
+      return;
+    }
+    dropPinAt(position.lat(), position.lng());
+    toast("success", "Pin dropped where you're standing.");
+  };
+
   // ── Polygon operations ──────────────────────────────────────────────
   // A finished drawing becomes a stored, editable area. Names are just a label
   // for the export ("Area 1", "Area 2", …); the count is used, not the index,
@@ -473,6 +514,118 @@ export default function App() {
         toast("info", `Cleared ${polygons.length} area${plural}.`);
       },
     });
+  };
+
+  /**
+   * Tracing an area from inside Street View. Each click is projected from the
+   * panorama onto the ground, so a corner can be put on something you can
+   * actually see — a pole, a kerb, a driveway — instead of being guessed at
+   * from overhead. Those corners are an estimate (see streetViewGeometry),
+   * which is exactly why the finished area stays editable on the map.
+   */
+  const startStreetViewTrace = () => {
+    // Tracing wants the whole panorama in view, so the pin drawer steps aside
+    // for the duration and is put back exactly as it was found.
+    panelBeforeTraceRef.current = panelOpen;
+    setPanelOpen(false);
+    setStreetViewDraft([]);
+    setStreetViewDraw(true);
+  };
+
+  /** End a trace — finished, cancelled, or left behind — and restore the drawer. */
+  const stopStreetViewTrace = () => {
+    if (streetViewDraw) setPanelOpen(panelBeforeTraceRef.current);
+    setStreetViewDraft([]);
+    setStreetViewDraw(false);
+  };
+
+  const toggleStreetViewDraw = () => {
+    if (streetViewDraw) stopStreetViewTrace();
+    else startStreetViewTrace();
+  };
+
+  const addStreetViewCorner = (point: LatLon) =>
+    setStreetViewDraft((prev) => [...prev, point]);
+
+  /**
+   * Step to the neighbouring panorama nearest the way you're facing. Tracing
+   * hides Street View's own arrows — a click on one would drop a corner as well
+   * as move you — so walking gets its own controls that can't be mistaken for
+   * placing a point.
+   */
+  const stepStreetView = (backwards: boolean) => {
+    const panorama = mapInstanceRef.current?.getStreetView();
+    const links = panorama?.getLinks();
+    if (!panorama || !links || links.length === 0) {
+      toast("info", "No connecting Street View imagery from here.");
+      return;
+    }
+    const facing = ((panorama.getPov().heading ?? 0) + (backwards ? 180 : 0) + 360) % 360;
+
+    let best: google.maps.StreetViewLink | null = null;
+    let bestOffset = Infinity;
+    for (const link of links) {
+      if (!link?.pano || link.heading == null) continue;
+      // Shortest way round the compass between the link and where we're facing.
+      const offset = Math.abs((((link.heading - facing) % 360) + 540) % 360 - 180);
+      if (offset < bestOffset) {
+        bestOffset = offset;
+        best = link;
+      }
+    }
+    // Beyond a quarter-turn it isn't the road ahead any more, it's a side turn.
+    if (!best?.pano || bestOffset > 75) {
+      toast(
+        "info",
+        backwards
+          ? "Nothing to step back to — try turning to face along the street."
+          : "No imagery that way — turn to face along the street, then step.",
+      );
+      return;
+    }
+    panorama.setPano(best.pano);
+  };
+
+  /**
+   * Place a corner under the crosshair. Unlike a click anywhere in the frame,
+   * the centre of the view needs no field-of-view guess — it is the camera's
+   * own bearing — so this is the dependable route when a click won't take.
+   */
+  const placeStreetViewCentre = () => {
+    const panorama = mapInstanceRef.current?.getStreetView();
+    const position = panorama?.getPosition();
+    if (!panorama || !position) return;
+    const ground = povCentreToGround({
+      position: { lat: position.lat(), lon: position.lng() },
+      pov: panorama.getPov(),
+    });
+    if (!ground) {
+      toast("info", "Tilt the view down so the crosshair is on the ground.");
+      return;
+    }
+    if (ground.distance > MAX_GROUND_DISTANCE_M) {
+      toast(
+        "info",
+        `The crosshair lands about ${Math.round(ground.distance)} m out — tilt down a little more.`,
+      );
+      return;
+    }
+    addStreetViewCorner({ lat: ground.lat, lon: ground.lon });
+  };
+
+  const undoStreetViewCorner = () => setStreetViewDraft((prev) => prev.slice(0, -1));
+
+  const finishStreetViewArea = () => {
+    if (streetViewDraft.length < 3) {
+      toast("info", "An area needs at least three corners.");
+      return;
+    }
+    addPolygon(streetViewDraft);
+    toast(
+      "success",
+      `Area traced from ${streetViewDraft.length} Street View corners — check its shape on the map.`,
+    );
+    stopStreetViewTrace();
   };
 
   // Toggle one pin's checkbox in the list.
@@ -902,35 +1055,53 @@ export default function App() {
                 </div>
               </div>
               <div className="map-toolbar-actions">
+                {/* In Street View this stops being a mode and becomes a single
+                    action — there are no map clicks to arm behind the panorama. */}
                 <button
                   type="button"
                   className={`btn btn-sm map-drop-toggle ${dropMode ? "is-active" : ""}`}
-                  aria-pressed={dropMode}
+                  aria-pressed={streetViewOpen ? undefined : dropMode}
                   disabled={mapsStatus !== "ready"}
                   title={
-                    dropMode
-                      ? "Click the map to place a pin — press Esc to stop"
-                      : "Click points on the map to place pins"
+                    streetViewOpen
+                      ? "Drop a pin at the spot you're standing in"
+                      : dropMode
+                        ? "Click the map to place a pin — press Esc to stop"
+                        : "Click points on the map to place pins"
                   }
-                  onClick={toggleDropMode}
+                  onClick={streetViewOpen ? dropPinAtStreetView : toggleDropMode}
                 >
                   <IconPin size={14} />
-                  {dropMode ? "Click map to place" : "Drop pin"}
+                  {streetViewOpen
+                    ? "Pin this spot"
+                    : dropMode
+                      ? "Click map to place"
+                      : "Drop pin"}
                 </button>
                 <button
                   type="button"
-                  className={`btn btn-sm map-drop-toggle ${drawMode ? "is-active" : ""}`}
-                  aria-pressed={drawMode}
+                  className={`btn btn-sm map-drop-toggle ${drawMode || streetViewDraw ? "is-active" : ""}`}
+                  aria-pressed={streetViewOpen ? streetViewDraw : drawMode}
                   disabled={mapsStatus !== "ready"}
                   title={
-                    drawMode
-                      ? "Click to add corners, double-click to finish — press Esc to stop"
-                      : "Draw a study-area polygon on the map"
+                    streetViewOpen
+                      ? streetViewDraw
+                        ? "Click ground points in the imagery — drag to look around between corners"
+                        : "Trace an area by clicking points on the ground in Street View"
+                      : drawMode
+                        ? "Click to add corners, double-click to finish — press Esc to stop"
+                        : "Draw a study-area polygon on the map"
                   }
-                  onClick={toggleDrawMode}
+                  onClick={streetViewOpen ? toggleStreetViewDraw : toggleDrawMode}
                 >
                   <IconPolygon size={14} />
-                  {drawMode ? "Click map to draw" : "Draw polygon"}
+                  {streetViewOpen
+                    ? streetViewDraw
+                      ? "Click ground points"
+                      : "Trace area"
+                    : drawMode
+                      ? "Click map to draw"
+                      : "Draw polygon"}
                 </button>
                 {polygons.length > 0 && (
                   <button
@@ -1000,7 +1171,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="map-area">
+            <div className={`map-area ${streetViewOpen ? "is-street-view" : ""}`}>
             <MapCanvas
               mapsStatus={mapsStatus}
               mapsError={mapsError}
@@ -1027,6 +1198,23 @@ export default function App() {
               onPolygonAdd={addPolygon}
               onPolygonChange={updatePolygon}
               onPolygonRemove={removePolygon}
+              onStreetViewChange={(open) => {
+                setStreetViewOpen(open);
+                // Neither map mode can fire behind the panorama, so entering
+                // Street View disarms them rather than leaving a dead "click
+                // the map" state showing. Leaving it abandons a half-traced
+                // area, which can't be continued from the map anyway.
+                if (open) {
+                  setDropMode(false);
+                  setDrawMode(false);
+                } else {
+                  stopStreetViewTrace();
+                }
+              }}
+              streetViewDrawMode={streetViewDraw}
+              streetViewDraft={streetViewDraft}
+              onStreetViewPoint={addStreetViewCorner}
+              onNotice={(text) => toast("info", text)}
             />
 
             <SearchPanel
@@ -1052,6 +1240,72 @@ export default function App() {
                 <span>Click corners, double-click to finish · drag edges to reshape</span>
                 <kbd>Esc</kbd>
               </div>
+            )}
+
+            {/* Street View has no room for the map's right-click/double-click
+                gestures — those belong to Google's own look-around — so the
+                trace is finished from explicit controls instead. */}
+            {streetViewDraw && (
+              <>
+                {/* Aiming mark for "Place centre", which needs no field-of-view
+                    guess and so lands where it says it will. */}
+                <div className="map-sv-crosshair" aria-hidden="true">
+                  <span />
+                </div>
+                <div className="map-sv-hint" role="status">
+                  <IconPolygon size={14} />
+                  <span>
+                    {streetViewDraft.length === 0
+                      ? "Click the ground, or aim the crosshair and place it"
+                      : `${streetViewDraft.length} corner${streetViewDraft.length === 1 ? "" : "s"} placed`}
+                  </span>
+                  <div className="map-sv-hint-actions">
+                    <button
+                      type="button"
+                      className="is-step"
+                      onClick={() => stepStreetView(true)}
+                      title="Step back along the street"
+                      aria-label="Step back along the street"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      className="is-step"
+                      onClick={() => stepStreetView(false)}
+                      title="Step forward, the way you're facing"
+                      aria-label="Step forward, the way you're facing"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={placeStreetViewCentre}
+                      title="Place a corner where the crosshair meets the ground"
+                    >
+                      Place centre
+                    </button>
+                    <button
+                      type="button"
+                      onClick={undoStreetViewCorner}
+                      disabled={streetViewDraft.length === 0}
+                    >
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      className="is-primary"
+                      onClick={finishStreetViewArea}
+                      disabled={streetViewDraft.length < 3}
+                    >
+                      Finish area
+                    </button>
+                    <button type="button" onClick={stopStreetViewTrace}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              </>
             )}
 
             {!panelOpen && pins.length > 0 && (
