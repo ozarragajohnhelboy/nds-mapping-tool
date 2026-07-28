@@ -1,29 +1,30 @@
 """KML/KMZ generation for Google Earth and lossless app re-imports.
 
-The visible output remains compatible with the existing HTML macro, with
-standard KML ExtendedData added to every point for complete editor recovery:
-- Fixed style block (TMC yellow pin, ATR red/green pins, TMC polygon style,
-  and one style per stock OTHER pushpin color) — always emitted in full.
+Every pin is exported as a point placemark only — the app never generates a
+polygon. Standard KML ExtendedData is added to every point for complete editor
+recovery:
+- Fixed style block (TMC yellow pin, ATR red/green pins, and one style per
+  stock OTHER pushpin color) — always emitted in full. A polygon style is added
+  only when there are uploaded polygons to preserve.
 - Every style hides its balloon, so Google Earth never surfaces the metadata
   as a clickable attribute table on the placemark.
 - One <Folder> per used type, in TMC → ATR → OTHER order, each <open>1</open>.
-- TMC pins get a companion 50 m square polygon named "Untitled Polygon".
-- Placemark ids: tmc-pin-001 / tmc-poly-001 / atr-pin-001 / other-pin-001, …
-  numbered per type.
+- Uploaded polygon overlays are passed through unchanged into a trailing
+  "Polygons" folder, so an upload → edit → export round-trip preserves them.
+- Placemark ids: tmc-pin-001 / atr-pin-001 / other-pin-001, … numbered per type.
 """
 import io
 import json
 import zipfile
 
 from .constants import (
-    DEFAULT_POLYGON_RADIUS,
-    KML_TMC_BORDER,
-    KML_TMC_FILL,
+    KML_POLY_BORDER,
+    KML_POLY_FILL,
     OTHER_PIN_PRESETS,
     PUSHPIN_URL,
 )
-from .geometry import js_num, square_ring_coords
-from .models import Pin
+from .geometry import js_num
+from .models import MapPolygon, Pin
 from .naming import build_names, pad
 
 
@@ -65,16 +66,33 @@ def _point_placemark(placemark_id: str, name: str, style_url: str, pin: Pin) -> 
     )
 
 
-def build_kml(pins: list[Pin], radius_m: float = DEFAULT_POLYGON_RADIUS) -> str:
+def _polygon_placemark(polygon: MapPolygon) -> str:
+    # Re-emit an uploaded overlay verbatim: its stored ring and name, styled
+    # with the shared polygon style. No ExtendedData — these are display-only.
+    ring = " ".join(f"{js_num(p.lon)},{js_num(p.lat)},0" for p in polygon.ring)
+    name = polygon.name or "Untitled Polygon"
+    return (
+        f"<Placemark><name>{esc_xml(name)}</name>"
+        f"<styleUrl>#mapPoly</styleUrl><Polygon><outerBoundaryIs><LinearRing>"
+        f"<coordinates>{ring}</coordinates></LinearRing></outerBoundaryIs>"
+        f"</Polygon></Placemark>"
+    )
+
+
+def build_kml(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> str:
+    polygons = polygons or []
     styles = [
         _icon_style("tmcPin", "ylw"),
         _icon_style("atrPinRed", "red"),
         _icon_style("atrPinGreen", "grn"),
-        f'<Style id="tmcPoly"><LineStyle><color>{KML_TMC_BORDER}</color><width>3</width>'
-        f"</LineStyle><PolyStyle><color>{KML_TMC_FILL}</color></PolyStyle>"
-        f"{HIDE_BALLOON}</Style>",
         *(_icon_style(f"otherPin-{p['key']}", p["key"]) for p in OTHER_PIN_PRESETS),
     ]
+    if polygons:
+        styles.append(
+            f'<Style id="mapPoly"><LineStyle><color>{KML_POLY_BORDER}</color>'
+            f"<width>3</width></LineStyle><PolyStyle><color>{KML_POLY_FILL}</color>"
+            f"</PolyStyle>{HIDE_BALLOON}</Style>"
+        )
 
     kml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -92,13 +110,6 @@ def build_kml(pins: list[Pin], radius_m: float = DEFAULT_POLYGON_RADIUS) -> str:
 
         if pin.type == "TMC":
             folders["TMC"] += _point_placemark(f"tmc-pin-{n}", name, "#tmcPin", pin)
-            ring = square_ring_coords(pin.lat, pin.lon, radius_m)
-            folders["TMC"] += (
-                f'<Placemark id="tmc-poly-{n}"><name>Untitled Polygon</name>'
-                f"<styleUrl>#tmcPoly</styleUrl><Polygon><outerBoundaryIs><LinearRing>"
-                f"<coordinates>{ring}</coordinates></LinearRing></outerBoundaryIs>"
-                f"</Polygon></Placemark>"
-            )
         elif pin.type == "OTHER":
             folders["OTHER"] += _point_placemark(
                 f"other-pin-{n}", name, f"#otherPin-{pin.other_color_key}", pin
@@ -114,12 +125,16 @@ def build_kml(pins: list[Pin], radius_m: float = DEFAULT_POLYGON_RADIUS) -> str:
                 f"{folders[folder_name]}</Folder>"
             )
 
+    if polygons:
+        placemarks = "".join(_polygon_placemark(poly) for poly in polygons)
+        kml += f"<Folder><name>Polygons</name><open>1</open>{placemarks}</Folder>"
+
     return kml + "</Document></kml>"
 
 
-def build_kmz(pins: list[Pin], radius_m: float = DEFAULT_POLYGON_RADIUS) -> bytes:
+def build_kmz(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> bytes:
     """Zip the KML as doc.kml (stored, like JSZip's default in the macro)."""
-    kml = build_kml(pins, radius_m)
+    kml = build_kml(pins, polygons)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr("doc.kml", kml)

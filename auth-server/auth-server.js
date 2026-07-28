@@ -49,14 +49,11 @@ if (missing.length) {
   process.exit(1);
 }
 
-// Which client addresses count as "inside the NDS network". Only those browsers
-// are sent through the NTLM handshake; everyone else goes straight to the app's
-// own sign-in screen, so outside users never meet the Windows password box.
-const INTERNAL_NETWORKS = parseCidrList(
-  process.env.INTERNAL_NETWORKS || "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
-);
-// Master switch: NTLM_AUTO_SIGNIN=false disables the handshake everywhere.
-const NTLM_AUTO_SIGNIN = String(process.env.NTLM_AUTO_SIGNIN || "true").toLowerCase() !== "false";
+/** CIDRs treated as inside the NDS network. Edit here — not an env var. */
+const INTERNAL_NETWORKS_CIDRS = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
+const INTERNAL_NETWORKS = parseCidrList(INTERNAL_NETWORKS_CIDRS);
+/** Feature flag: seamless NTLM for intranet clients. Flip to false for forms only. */
+const NTLM_AUTO_SIGNIN = true;
 
 const CORS_ORIGINS = parseCorsOrigins(
   process.env.CORS_ORIGINS || "http://localhost,http://localhost:5173"
@@ -323,13 +320,9 @@ function verifyAdUser(username, password) {
 }
 
 // ── Route 2: Username + password sign-in (the app's own screen) ───────────────
-// Two kinds of account are accepted here, in this order:
-//   1. app_users — partners/contractors we hand an account to (no AD entry)
-//   2. Active Directory — NDS staff, validated by an LDAP bind
-// External accounts are checked first because the lookup is local and cheap, and
-// because it keeps those users working when AD or the LDAP link is down.
-// Only the external branch touches app_users (to stamp last_login_at); a staff
-// sign-in writes nothing — file_activity is what records who uses the app.
+// External accounts only: partners/contractors we issued in `app_users`.
+// Wrong / missing credentials → 401 and the SPA stays on this screen.
+// Staff do not use this form — they sign in via NTLM (seamless) on the intranet.
 app.post("/api/auth/login", async (req, res) => {
   const { username, password } = req.body || {};
   if (!username || !password) {
@@ -342,34 +335,54 @@ app.post("/api/auth/login", async (req, res) => {
     await recordSignIn(external.user);
     return res.json({ token: signToken(external.user), user: external.user });
   }
+  if (external.status === "unavailable") {
+    console.error("[LOGIN] app_users unavailable:", external.detail);
+    return res.status(502).json({
+      error: "Sign-in service temporarily unavailable.",
+      detail: external.detail,
+    });
+  }
+
+  console.warn("[LOGIN] invalid external credentials for", String(username).trim().toLowerCase());
+  return res.status(401).json({ error: "Invalid credentials." });
+});
+
+// ── Route 2b: Staff AD password sign-in (intranet only) ───────────────────────
+// Fallback when seamless NTLM fails for someone already on the NDS network.
+// Rejected for outside IPs so the external Sign-in UI cannot reach AD.
+app.post("/api/auth/login/ad", async (req, res) => {
+  const clientIp = clientIpFromRequest(req);
+  if (!isInternalClient(clientIp, INTERNAL_NETWORKS)) {
+    console.warn("[LOGIN/AD] rejected outside client:", clientIp || "(unknown)");
+    return res.status(403).json({ error: "AD sign-in is only available on the NDS network." });
+  }
+
+  const { username, password } = req.body || {};
+  if (!username || !password) {
+    return res.status(400).json({ error: "username and password are required." });
+  }
 
   const ad = await verifyAdUser(username, password);
   if (ad.status === "unavailable") {
-    // AD is unreachable. If the external table was reachable and said no, the
-    // credentials are simply unknown to us; otherwise neither source could answer.
-    if (external.status === "invalid") {
-      return res.status(401).json({ error: "Invalid credentials." });
-    }
-    console.error("[LOGIN] no directory reachable:", ad.detail);
+    console.error("[LOGIN/AD] directory unreachable:", ad.detail);
     return res.status(502).json({ error: "AD connection failed.", detail: ad.detail });
   }
   if (ad.status === "invalid") {
     return res.status(401).json({ error: "Invalid credentials." });
   }
 
-  // AD accepted the password — enrich with the display name via the service account.
   const sAMAccountName = String(username).split("@")[0];
   try {
     const user = await lookupAdUser(sAMAccountName);
     const profile = user || { username: sAMAccountName, name: sAMAccountName, email: "" };
-    console.log("[LOGIN] AD account:", profile.username);
-    res.json({ token: signToken(profile), user: profile });
+    console.log("[LOGIN/AD] success:", profile.username);
+    await recordSignIn(profile);
+    return res.json({ token: signToken(profile), user: profile });
   } catch (err) {
-    // The password was already validated, so a failed name lookup should not
-    // block sign-in — the backend can still enrich the name from its own LDAP.
-    console.error("[LOGIN] AD lookup error:", err.message, "— issuing JWT from the login name");
+    console.error("[LOGIN/AD] lookup error:", err.message, "— issuing JWT from the login name");
     const profile = { username: sAMAccountName, name: sAMAccountName, email: "" };
-    res.json({ token: signToken(profile), user: profile });
+    await recordSignIn(profile);
+    return res.json({ token: signToken(profile), user: profile });
   }
 });
 
@@ -424,7 +437,7 @@ if (require.main === module) {
     console.log(`[auth-server] CORS origins: ${CORS_ORIGINS.join(", ")}`);
     console.log(
       `[auth-server] NTLM auto sign-in: ${NTLM_AUTO_SIGNIN ? "on" : "off"}` +
-      `  internal networks: ${process.env.INTERNAL_NETWORKS || "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"}`
+      `  internal networks: ${INTERNAL_NETWORKS_CIDRS}`
     );
     console.log(
       `[auth-server] User table: ${userTableEnabled() ? "enabled (app_users — external accounts)" : "disabled (DATABASE_URL not set)"}`

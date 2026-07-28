@@ -2,8 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
 import { loadGoogleMaps } from "./maps";
 import { buildNames, countByType } from "./naming";
-import type { AppConfig, CurrentUser, PendingPlace, Pin, PinType } from "./types";
-import { newPin, retypePin, withClientId } from "./types";
+import {
+  commitNumbers,
+  movePin,
+  nextSeq,
+  seedSeqs,
+} from "./pinOrder";
+import type { AppConfig, CurrentUser, LatLon, MapPolygon, PendingPlace, Pin, PinType } from "./types";
+import { newPin, newPolygon, retypePin, withClientId, withPolygonClientId } from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { MapCanvas } from "./components/MapCanvas";
 import { PinPanel } from "./components/PinPanel";
@@ -20,7 +26,9 @@ import {
   IconLock,
   IconMoon,
   IconPin,
+  IconPolygon,
   IconSpinner,
+  IconTrash,
   IconSun,
   IconUser,
 } from "./components/icons";
@@ -95,6 +103,21 @@ function geocodeAddress(
   });
 }
 
+// Turn a clicked map point into a human name. Falls back to an empty string on
+// any miss, so the caller can substitute its own "Dropped pin (lat, lon)".
+function reverseGeocode(
+  geocoder: google.maps.Geocoder,
+  lat: number,
+  lon: number,
+): Promise<string> {
+  return new Promise((resolve) => {
+    geocoder.geocode({ location: { lat, lng: lon } }, (results, status) => {
+      const first = results?.[0];
+      resolve(status === "OK" && first ? (first.formatted_address ?? "") : "");
+    });
+  });
+}
+
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -118,13 +141,18 @@ export default function App() {
   const [configError, setConfigError] = useState("");
 
   const [pins, setPins] = useState<Pin[]>([]);
+  // Read-only study-area overlays parsed from an uploaded KMZ/KML.
+  const [polygons, setPolygons] = useState<MapPolygon[]>([]);
   const [region, setRegion] = useState("");
   const [fileName, setFileName] = useState("");
 
   const [mapsStatus, setMapsStatus] = useState<MapsStatus>("loading");
   const [mapsError, setMapsError] = useState("");
-  const [pendingPlace, setPendingPlace] = useState<PendingPlace | null>(null);
   const [searchClearSignal, setSearchClearSignal] = useState(0);
+  // Click-to-place mode: while on, a map click drops a pin at that spot.
+  const [dropMode, setDropMode] = useState(false);
+  // Draw-polygon mode: while on, clicking the map traces a study-area boundary.
+  const [drawMode, setDrawMode] = useState(false);
 
   const [panelOpen, setPanelOpen] = useState(false);
   const [highlightId, setHighlightId] = useState<string | null>(null);
@@ -132,6 +160,8 @@ export default function App() {
   const [focusPinId, setFocusPinId] = useState<string | null>(null);
   const [focusPinSignal, setFocusPinSignal] = useState(0);
   const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
+  // Ids of pins ticked in the list; the bulk "set study" action applies to these.
+  const [selectedPinIds, setSelectedPinIds] = useState<Set<string>>(new Set());
   const [uploadState, setUploadState] = useState<UploadState>(IDLE_UPLOAD);
   const [generating, setGenerating] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
@@ -142,6 +172,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<CurrentUser | null | undefined>(undefined);
 
   const mapInstanceRef = useRef<google.maps.Map | null>(null);
+  const geocoderRef = useRef<google.maps.Geocoder | null>(null);
   const locationsSectionRef = useRef<HTMLDivElement>(null);
   const exportSectionRef = useRef<HTMLDivElement>(null);
   const [mapTick, setMapTick] = useState(0);
@@ -195,7 +226,7 @@ export default function App() {
     fetchConfig()
       .then((cfg) => {
         setConfig(cfg);
-        setRegion(cfg.defaultRegion);
+        // Region starts unselected ("— choose —"); the user must pick one.
         setFileName(cfg.defaultFilenameTemplate);
       })
       .catch((err) => setConfigError(errText(err)));
@@ -244,6 +275,30 @@ export default function App() {
     if (pins.length === 0) setPanelOpen(false);
   }, [pins.length]);
 
+  // Esc leaves click-to-place or draw-polygon mode (parity with cancelling a
+  // search pick). Drop and draw are mutually exclusive — turning one on clears
+  // the other so the map only ever has one click behaviour bound.
+  useEffect(() => {
+    if (!dropMode && !drawMode) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setDropMode(false);
+        setDrawMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dropMode, drawMode]);
+
+  const toggleDropMode = () => {
+    setDropMode((on) => !on);
+    setDrawMode(false);
+  };
+  const toggleDrawMode = () => {
+    setDrawMode((on) => !on);
+    setDropMode(false);
+  };
+
   const knownTemplates = useMemo(() => {
     if (!config) return new Set<string>();
     return new Set([
@@ -257,6 +312,20 @@ export default function App() {
     mapInstanceRef.current = map;
     setMapTick((n) => n + 1);
   }, []);
+
+  // Drop ids for pins that were deleted, cleared or replaced so the selection
+  // (and its count / "select all" state) never references a pin that is gone.
+  // Must sit above the early return below so the hook order stays stable.
+  useEffect(() => {
+    setSelectedPinIds((prev) => {
+      if (prev.size === 0) return prev;
+      const live = new Set(pins.map((p) => p.id));
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => (live.has(id) ? next.add(id) : (changed = true)));
+      return changed ? next : prev;
+    });
+  }, [pins]);
 
   if (!config) {
     return (
@@ -288,11 +357,13 @@ export default function App() {
     );
   }
 
-  const regionInfo =
-    config.regions.find((r) => r.key === region) ?? config.regions[0];
+  const regionInfo = config.regions.find((r) => r.key === region) ?? null;
   const counts = countByType(pins);
   const names = buildNames(pins);
   const userLabel = currentUser?.displayName || currentUser?.samAccountName || "";
+
+  // Live count of ticked pins (ignores any ids left over from a just-removed pin).
+  const selectedCount = pins.reduce((n, p) => (selectedPinIds.has(p.id) ? n + 1 : n), 0);
 
   // ── Pin operations ──────────────────────────────────────────────────
   const patchPin = (id: string, patch: Partial<Pin>) => {
@@ -300,46 +371,160 @@ export default function App() {
   };
 
   // Parity with v3 updatePinType(): switching type resets the speed flag, and
-  // the label / duration fields follow the new study instead of lingering.
+  // the label / duration fields follow the new study instead of lingering. The
+  // pin also joins the end of its new type's numbering and the list re-sorts.
   const changePinType = (id: string, type: PinType) => {
-    setPins((prev) =>
-      prev.map((p) => (p.id === id ? retypePin(p, type, config.defaultOtherKey) : p)),
-    );
+    setPins((prev) => {
+      const seq = nextSeq(prev.filter((p) => p.id !== id), type);
+      const mapped = prev.map((p) =>
+        p.id === id ? { ...retypePin(p, type, config.defaultOtherKey), seq } : p,
+      );
+      return commitNumbers(mapped);
+    });
   };
 
   const deletePin = (id: string) => {
     const pin = pins.find((p) => p.id === id);
+    // Numbers are sticky, so a delete leaves that number's slot empty rather
+    // than renumbering the rest — drag a pin to renumber cleanly.
     setPins((prev) => prev.filter((p) => p.id !== id));
-    if (pin) toast("info", `Removed “${pin.origName}”. Remaining pins renumber automatically.`);
+    if (pin) toast("info", `Removed “${pin.origName}”.`);
   };
 
-  const addSearchPin = () => {
-    if (!pendingPlace) return;
-    setPins((prev) => [
-      ...prev,
-      newPin(pendingPlace.lat, pendingPlace.lon, pendingPlace.name, config.defaultOtherKey),
-    ]);
-    setPendingPlace(null);
+  // Reorder from a list drag: the dragged pin moves to its dropped index and the
+  // whole list renumbers so the manual order becomes the numbering (this is the
+  // one action that overrides the automatic numeric sort).
+  const movePinTo = (fromIndex: number, toIndex: number) => {
+    setPins((prev) => movePin(prev, fromIndex, toIndex));
+  };
+
+  // Commit an export-name edit: adopt the typed "-NNN" as the pin's number and
+  // re-sort the list by number (leaving gaps where a number was skipped).
+  const commitPinNumbers = () => {
+    setPins((prev) => commitNumbers(prev));
+  };
+
+  // Pan + zoom the map to a single pin (with an arrival pulse), so a freshly
+  // added or selected pin is unmistakable instead of lost among the others.
+  const focusPin = (id: string) => {
+    setFocusPinId(id);
+    setFocusPinSignal((signal) => signal + 1);
+  };
+
+  // A picked search result drops a pin straight away — no confirm step. The
+  // new marker is a normal draggable pin, so its position can be nudged after.
+  // The map then flies to it so the user can see exactly where it landed.
+  const addPlace = (place: PendingPlace) => {
+    const pin = newPin(place.lat, place.lon, place.name, config.defaultOtherKey);
+    setPins((prev) => [...prev, { ...pin, seq: nextSeq(prev, pin.type) }]);
     setSearchClearSignal((n) => n + 1);
     setPanelOpen(true);
+    focusPin(pin.id);
+  };
+
+  // A click in drop mode adds a pin immediately at that point. The name starts
+  // as a coordinate fallback and is upgraded to the reverse-geocoded address
+  // once it resolves — but only if the user hasn't renamed the pin meanwhile.
+  // Drop mode stays on so several pins can be placed in a row.
+  const dropPinAt = (lat: number, lon: number) => {
+    if (mapsStatus !== "ready") return;
+    const fallback = `Dropped pin (${lat.toFixed(5)}, ${lon.toFixed(5)})`;
+    const pin = newPin(lat, lon, fallback, config.defaultOtherKey);
+    setPins((prev) => [...prev, { ...pin, seq: nextSeq(prev, pin.type) }]);
+    setPanelOpen(true);
+    focusPin(pin.id);
+    geocoderRef.current ??= new google.maps.Geocoder();
+    void reverseGeocode(geocoderRef.current, lat, lon).then((name) => {
+      if (!name) return;
+      setPins((prev) =>
+        prev.map((p) => (p.id === pin.id && p.origName === fallback ? { ...p, origName: name } : p)),
+      );
+    });
+  };
+
+  // ── Polygon operations ──────────────────────────────────────────────
+  // A finished drawing becomes a stored, editable area. Names are just a label
+  // for the export ("Area 1", "Area 2", …); the count is used, not the index,
+  // so a deletion never reuses a live number.
+  const addPolygon = (ring: LatLon[]) => {
+    setPolygons((prev) => [...prev, newPolygon(ring, `Area ${prev.length + 1}`)]);
+  };
+
+  // An edit on the map (corner dragged, mid-edge handle added, vertex removed).
+  const updatePolygon = (id: string, ring: LatLon[]) => {
+    setPolygons((prev) => prev.map((p) => (p.id === id ? { ...p, ring } : p)));
+  };
+
+  const removePolygon = (id: string) => {
+    setPolygons((prev) => prev.filter((p) => p.id !== id));
+  };
+
+  const clearPolygons = () => {
+    if (polygons.length === 0) return;
+    const plural = polygons.length !== 1 ? "s" : "";
+    setConfirm({
+      title: `Clear ${polygons.length} area${plural}?`,
+      message: `Remove all ${polygons.length} drawn/imported area${plural} from the map? This can't be undone.`,
+      confirmLabel: "Clear areas",
+      danger: true,
+      onConfirm: () => {
+        setPolygons([]);
+        setDrawMode(false);
+        toast("info", `Cleared ${polygons.length} area${plural}.`);
+      },
+    });
+  };
+
+  // Toggle one pin's checkbox in the list.
+  const togglePinSelected = (id: string) => {
+    setSelectedPinIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // "Select all" in the list header: tick every pin, or clear the selection.
+  const toggleSelectAllPins = (checked: boolean) => {
+    setSelectedPinIds(checked ? new Set(pins.map((p) => p.id)) : new Set());
   };
 
   const bulkApply = (type: PinType, otherColorKey: string, otherLabel: string) => {
-    if (pins.length === 0) return;
+    const targetIds = new Set(
+      pins.filter((p) => selectedPinIds.has(p.id)).map((p) => p.id),
+    );
+    const count = targetIds.size;
+    if (count === 0) return;
+    const plural = count !== 1 ? "s" : "";
     setConfirm({
-      title: `Set all pins to ${type}?`,
-      message: `Set all ${pins.length} pin${pins.length !== 1 ? "s" : ""} to ${type}? Any individual pin types, labels and study settings already set will be overwritten.`,
-      confirmLabel: `Set all to ${type}`,
+      title: `Set ${count} selected pin${plural} to ${type}?`,
+      message: `Set the ${count} selected pin${plural} to ${type}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
+      confirmLabel: `Set to ${type}`,
       onConfirm: () => {
-        setPins((prev) =>
-          prev.map((p) => ({
-            ...retypePin(p, type, config.defaultOtherKey),
-            // v3 parity: OTHER applies the same color and label (even blank,
-            // which clears existing labels) to every pin.
-            ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
-          })),
-        );
-        toast("success", `All pins set to ${type}.`);
+        setPins((prev) => {
+          // Like a single type change: append the retyped pins to the end of the
+          // target type's numbering and leave every other pin's number untouched.
+          let counter = prev.reduce(
+            (m, p) =>
+              p.type === type && !targetIds.has(p.id) ? Math.max(m, p.seq ?? 0) : m,
+            0,
+          );
+          const mapped = prev.map((p) => {
+            if (!targetIds.has(p.id)) return p;
+            counter += 1;
+            return {
+              ...retypePin(p, type, config.defaultOtherKey),
+              seq: counter,
+              // v3 parity: OTHER applies the same color and label (even blank,
+              // which clears existing labels) to every selected pin.
+              ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
+            };
+          });
+          return commitNumbers(mapped);
+        });
+        setSelectedPinIds(new Set());
+        toast("success", `${count} pin${plural} set to ${type}.`);
       },
     });
   };
@@ -353,6 +538,7 @@ export default function App() {
       danger: true,
       onConfirm: () => {
         setPins([]);
+        setPolygons([]);
         setUploadState(IDLE_UPLOAD);
         setSuccessMessage("");
         setPanelOpen(false);
@@ -404,8 +590,11 @@ export default function App() {
     setUploadState({ loaded: false, busy: true, error: false, message: `Parsing ${file.name}…` });
     try {
       const result = await parseFile(file);
-      const loadedPins = result.pins.map(withClientId);
+      // Seed each pin's number from its imported name (gaps preserved) so the
+      // list can auto-sort and renumber from here.
+      const loadedPins = seedSeqs(result.pins.map(withClientId));
       setPins(loadedPins);
+      setPolygons((result.polygons ?? []).map(withPolygonClientId));
       setSuccessMessage("");
       setPanelOpen(loadedPins.length > 0);
       if (loadedPins.length === 0) {
@@ -469,7 +658,10 @@ export default function App() {
         // Brief pacing between requests to stay well under quota limits.
         await sleep(200);
       }
-      setPins((prev) => [...prev, ...added]);
+      setPins((prev) => {
+        let seq = nextSeq(prev, "TMC") - 1; // geocoded pins default to TMC
+        return [...prev, ...added.map((p) => ({ ...p, seq: ++seq }))];
+      });
       if (added.length > 0) setPanelOpen(true);
       let message = `✓ ${added.length} location${added.length !== 1 ? "s" : ""} added.`;
       if (failed.length > 0) {
@@ -485,12 +677,18 @@ export default function App() {
 
   // ── Generate ────────────────────────────────────────────────────────
   async function handleGenerate() {
-    if (pins.length === 0) return;
+    if (pins.length === 0 || !region) return;
     setSuccessMessage("");
     setGenerating(true);
     try {
       const outName = fileName.trim() || "Output";
-      const blob = await generateKmz(pins, region, outName);
+      // Freeze each pin's previewed name into name_override so the exported KMZ
+      // matches the list exactly — the backend numbers positionally and can't
+      // reproduce sticky numbers or gaps on its own.
+      const finalNames = buildNames(pins);
+      const named = pins.map((p, i) => ({ ...p, nameOverride: finalNames[i] }));
+      // Uploaded polygon overlays are preserved verbatim in the export.
+      const blob = await generateKmz(named, polygons, region, outName);
       downloadBlob(blob, `${outName}.kmz`);
       const message =
         `✓ Saved as ${outName}.kmz — ${counts.TMC} TMC, ${counts.ATR} ATR` +
@@ -541,7 +739,7 @@ export default function App() {
             {pins.length > 0 ? "Ready to configure" : "Waiting for locations"}
           </div>
           <span className="header-divider" />
-          <span className="header-region">{regionInfo.label}</span>
+          <span className="header-region">{regionInfo?.label ?? ""}</span>
           <button
             className="btn btn-header"
             disabled={pins.length === 0}
@@ -602,20 +800,9 @@ export default function App() {
                 <span className="step-num">1</span>
                 <div>
                   <strong>Add locations</strong>
-                  <small>Search one at a time or import a file</small>
+                  <small>Search on the map, or import a file</small>
                 </div>
               </div>
-              <SearchPanel
-                mapsStatus={mapsStatus}
-                mapsError={mapsError}
-                pendingPlace={pendingPlace}
-                clearSignal={searchClearSignal}
-                mapTick={mapTick}
-                getMap={getMap}
-                onPlaceSelected={setPendingPlace}
-                onAdd={addSearchPin}
-              />
-              <div className="panel-divider"><span>or import</span></div>
               <UploadPanel
                 loaded={uploadState.loaded}
                 busy={uploadState.busy}
@@ -642,11 +829,14 @@ export default function App() {
                   region={region}
                   fileName={fileName}
                   pinCount={pins.length}
+                  selectedCount={selectedCount}
                   generating={generating}
                   successMessage={successMessage}
                   onRegionChange={changeRegion}
                   onFileNameChange={setFileName}
-                  onResetFileName={() => setFileName(regionInfo.filenameTemplate)}
+                  onResetFileName={() =>
+                    regionInfo && setFileName(regionInfo.filenameTemplate)
+                  }
                   onBulkApply={bulkApply}
                   onGenerate={() => void handleGenerate()}
                 />
@@ -707,9 +897,52 @@ export default function App() {
             <div className="map-toolbar">
               <div>
                 <span className="eyebrow">Live map</span>
-                <div className="map-toolbar-title">{regionInfo.label} project</div>
+                <div className="map-toolbar-title">
+                  {regionInfo ? `${regionInfo.label} project` : ""}
+                </div>
               </div>
               <div className="map-toolbar-actions">
+                <button
+                  type="button"
+                  className={`btn btn-sm map-drop-toggle ${dropMode ? "is-active" : ""}`}
+                  aria-pressed={dropMode}
+                  disabled={mapsStatus !== "ready"}
+                  title={
+                    dropMode
+                      ? "Click the map to place a pin — press Esc to stop"
+                      : "Click points on the map to place pins"
+                  }
+                  onClick={toggleDropMode}
+                >
+                  <IconPin size={14} />
+                  {dropMode ? "Click map to place" : "Drop pin"}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm map-drop-toggle ${drawMode ? "is-active" : ""}`}
+                  aria-pressed={drawMode}
+                  disabled={mapsStatus !== "ready"}
+                  title={
+                    drawMode
+                      ? "Click to add corners, double-click to finish — press Esc to stop"
+                      : "Draw a study-area polygon on the map"
+                  }
+                  onClick={toggleDrawMode}
+                >
+                  <IconPolygon size={14} />
+                  {drawMode ? "Click map to draw" : "Draw polygon"}
+                </button>
+                {polygons.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-sm map-drop-toggle"
+                    title="Remove every drawn/imported area"
+                    onClick={clearPolygons}
+                  >
+                    <IconTrash size={14} />
+                    Clear areas
+                  </button>
+                )}
                 <div className="map-view-toggle" role="group" aria-label="Map view">
                   <button
                     type="button"
@@ -760,6 +993,9 @@ export default function App() {
                   <span className={`chip ${counts.OTHER ? "" : "chip-muted"}`}>
                     <i className="dot dot-other" /> Other <b>{counts.OTHER}</b>
                   </span>
+                  <span className={`chip ${polygons.length ? "" : "chip-muted"}`}>
+                    <i className="dot dot-area" /> Areas <b>{polygons.length}</b>
+                  </span>
                 </div>
               </div>
             </div>
@@ -769,23 +1005,54 @@ export default function App() {
               mapsStatus={mapsStatus}
               mapsError={mapsError}
               pins={pins}
-              pendingPlace={pendingPlace}
+              polygons={polygons}
               defaultOtherKey={config.defaultOtherKey}
               mapTheme={mapTheme}
               mapView={mapView}
+              dropMode={dropMode}
+              drawMode={drawMode}
               sidebarCollapsed={sidebarIsCollapsed}
               panelOpen={panelOpen}
               hoveredPinId={hoveredPinId}
               focusPinId={focusPinId}
               focusPinSignal={focusPinSignal}
               onMapReady={handleMapReady}
+              onMapClick={dropPinAt}
               onMarkerDragState={setDraggingPinId}
               onMarkerDragged={(id, lat, lon) => patchPin(id, { lat, lon })}
               onMarkerClick={(id) => {
                 setPanelOpen(true);
                 setHighlightId(id);
               }}
+              onPolygonAdd={addPolygon}
+              onPolygonChange={updatePolygon}
+              onPolygonRemove={removePolygon}
             />
+
+            <SearchPanel
+              mapsStatus={mapsStatus}
+              mapsError={mapsError}
+              clearSignal={searchClearSignal}
+              mapTick={mapTick}
+              getMap={getMap}
+              onAddPlace={addPlace}
+            />
+
+            {dropMode && (
+              <div className="map-drop-hint" role="status">
+                <IconPin size={14} />
+                <span>Click anywhere on the map to drop a pin</span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
+
+            {drawMode && (
+              <div className="map-drop-hint" role="status">
+                <IconPolygon size={14} />
+                <span>Click corners, double-click to finish · drag edges to reshape</span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
 
             {!panelOpen && pins.length > 0 && (
               <button className="pin-reopen" onClick={() => setPanelOpen(true)}>
@@ -800,6 +1067,9 @@ export default function App() {
               config={config}
               highlightId={highlightId}
               draggingId={draggingPinId}
+              selectedIds={selectedPinIds}
+              onToggleSelect={togglePinSelected}
+              onToggleSelectAll={toggleSelectAllPins}
               onClose={() => {
                 setPanelOpen(false);
                 setHoveredPinId(null);
@@ -808,11 +1078,10 @@ export default function App() {
               onPatchPin={patchPin}
               onTypeChange={changePinType}
               onDeletePin={deletePin}
+              onMovePin={movePinTo}
+              onCommitNumbers={commitPinNumbers}
               onPinHover={setHoveredPinId}
-              onPinFocus={(id) => {
-                setFocusPinId(id);
-                setFocusPinSignal((signal) => signal + 1);
-              }}
+              onPinFocus={focusPin}
               onHighlightDone={() => setHighlightId(null)}
             />
             </div>

@@ -1,8 +1,10 @@
 """File parsing: KMZ / KML uploads and CSV bulk-import rows.
 
 Preserves the v3 macro's external-file behavior while supporting app projects:
-- Every <Placemark> containing a <Point> becomes a pin (polygons, lines and
-  folder structure are ignored); document order is preserved.
+- Every <Placemark> containing a <Point> becomes a pin (lines and folder
+  structure are ignored); document order is preserved.
+- Every <Polygon> outer boundary is carried through as a display-only overlay
+  so uploaded study areas remain visible on the map.
 - Names come from the placemark's <name>, defaulting to "Pin".
 - App-generated files restore complete editor state from KML ExtendedData;
   older app exports are recovered from their stable ids, styles, and names.
@@ -23,7 +25,7 @@ from defusedxml.ElementTree import ParseError as XmlParseError
 from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
-from .models import CsvRow, Pin
+from .models import CsvRow, LatLon, MapPolygon, Pin
 
 _CSV_HEADER_RE = re.compile(r"street|city|state", re.IGNORECASE)
 _APP_PIN_ID_RE = re.compile(r"^(tmc|atr|other)-pin-\d+$", re.IGNORECASE)
@@ -130,18 +132,48 @@ def _legacy_app_pin(
         return None
 
 
-def parse_kml_text(text: str) -> tuple[list[Pin], int]:
-    """Parse Point placemarks, restoring app-generated state when present."""
+def _polygon_rings(placemark: Any, name: str) -> list[MapPolygon]:
+    """Outer boundary of every <Polygon> in a placemark, as display overlays.
+
+    Inner boundaries (holes) are ignored — the outer ring is what matters for
+    showing an uploaded study area. A ring needs at least three valid points.
+    """
+    polygons: list[MapPolygon] = []
+    for polygon in placemark.iter():
+        if _local(polygon.tag) != "Polygon":
+            continue
+        # The first <coordinates> under a Polygon is its outer boundary; any
+        # later ones are holes, which we deliberately skip.
+        coords_text = _first_child_text(polygon, "coordinates") or ""
+        ring: list[LatLon] = []
+        for token in coords_text.split():
+            parts = token.split(",")
+            try:
+                lon, lat = float(parts[0]), float(parts[1])
+            except (IndexError, ValueError):
+                continue
+            if -180 <= lon <= 180 and -90 <= lat <= 90:
+                ring.append(LatLon(lat=lat, lon=lon))
+        if len(ring) >= 3:
+            polygons.append(MapPolygon(name=name, ring=ring))
+    return polygons
+
+
+def parse_kml_text(text: str) -> tuple[list[Pin], list[MapPolygon], int]:
+    """Parse Point placemarks (restoring app state) and Polygon overlays."""
     try:
         root = fromstring(text)
     except XmlParseError as exc:
         raise ParseError(f"Not a valid KML document: {exc}") from exc
 
     pins: list[Pin] = []
+    polygons: list[MapPolygon] = []
     skipped = 0
     for placemark in root.iter():
         if _local(placemark.tag) != "Placemark":
             continue
+        raw_name = (_first_child_text(placemark, "name") or "").strip()
+        polygons.extend(_polygon_rings(placemark, raw_name))
         point = next(
             (el for el in placemark.iter() if _local(el.tag) == "Point"), None
         )
@@ -157,7 +189,7 @@ def parse_kml_text(text: str) -> tuple[list[Pin], int]:
         if not (-180 <= lon <= 180 and -90 <= lat <= 90):
             skipped += 1
             continue
-        name = (_first_child_text(placemark, "name") or "Pin").strip() or "Pin"
+        name = raw_name or "Pin"
         pin = _metadata_pin(
             placemark,
             lat=lat,
@@ -170,10 +202,10 @@ def parse_kml_text(text: str) -> tuple[list[Pin], int]:
             name=name,
         )
         pins.append(pin or Pin(lat=lat, lon=lon, orig_name=name))
-    return pins, skipped
+    return pins, polygons, skipped
 
 
-def parse_kmz_bytes(data: bytes) -> tuple[list[Pin], int]:
+def parse_kmz_bytes(data: bytes) -> tuple[list[Pin], list[MapPolygon], int]:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -192,7 +224,7 @@ def parse_kmz_bytes(data: bytes) -> tuple[list[Pin], int]:
     return parse_kml_text(raw.decode("utf-8-sig", errors="replace"))
 
 
-def parse_upload(filename: str, data: bytes) -> tuple[list[Pin], int]:
+def parse_upload(filename: str, data: bytes) -> tuple[list[Pin], list[MapPolygon], int]:
     """Route an uploaded KMZ/KML file by extension."""
     lower = filename.lower()
     if lower.endswith(".kmz"):

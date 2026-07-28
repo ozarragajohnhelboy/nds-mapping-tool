@@ -1,21 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { PendingPlace } from "../types";
-import { IconPin, IconSearch } from "./icons";
+import { IconSearch } from "./icons";
 
 type MapsStatus = "loading" | "ready" | "error";
 
 interface Props {
   mapsStatus: MapsStatus;
   mapsError: string;
-  pendingPlace: PendingPlace | null;
   /** Bumped by the parent after a pin is added, so the input clears itself. */
   clearSignal: number;
   /** Bumped when the map instance is created, so we can bind bounds biasing. */
   mapTick: number;
   getMap: () => google.maps.Map | null;
-  onPlaceSelected: (place: PendingPlace | null) => void;
-  onAdd: () => void;
+  /** Picking a result drops a pin at that place straight away. */
+  onAddPlace: (place: PendingPlace) => void;
 }
 
 /** One row of the dropdown, flattened out of the Places response. */
@@ -31,12 +30,10 @@ const DEBOUNCE_MS = 200;
 export function SearchPanel({
   mapsStatus,
   mapsError,
-  pendingPlace,
   clearSignal,
   mapTick,
   getMap,
-  onPlaceSelected,
-  onAdd,
+  onAddPlace,
 }: Props) {
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
@@ -51,8 +48,8 @@ export function SearchPanel({
   const boundToMapRef = useRef(false);
   // Guards against a slow response for an old query overwriting a newer one.
   const requestSeqRef = useRef(0);
-  const onPlaceSelectedRef = useRef(onPlaceSelected);
-  onPlaceSelectedRef.current = onPlaceSelected;
+  const onAddPlaceRef = useRef(onAddPlace);
+  onAddPlaceRef.current = onAddPlace;
 
   // Bias suggestions toward the current map view (v3 parity).
   useEffect(() => {
@@ -131,7 +128,6 @@ export function SearchPanel({
     async (suggestion: Suggestion) => {
       // Stop an in-flight debounce from reopening the list behind the choice.
       requestSeqRef.current++;
-      setQuery([suggestion.main, suggestion.secondary].filter(Boolean).join(", "));
       setSuggestions([]);
       closeList();
 
@@ -140,18 +136,14 @@ export function SearchPanel({
         // A prediction carries no coordinates — they arrive with fetchFields.
         await place.fetchFields({ fields: ["displayName", "formattedAddress", "location"] });
       } catch {
-        onPlaceSelectedRef.current(null);
         return;
       } finally {
         sessionTokenRef.current = null; // the billed session ends here
       }
 
       const location = place.location;
-      if (!location) {
-        onPlaceSelectedRef.current(null);
-        return;
-      }
-      onPlaceSelectedRef.current({
+      if (!location) return;
+      onAddPlaceRef.current({
         lat: location.lat(),
         lon: location.lng(),
         name: place.displayName || place.formattedAddress || suggestion.main,
@@ -182,26 +174,25 @@ export function SearchPanel({
     }
   }
 
-  const hint =
+  // On the map the placeholder carries the instructions, so the hint line is
+  // only for the states that block searching entirely.
+  const statusHint =
     mapsStatus === "loading"
       ? "Loading Google Maps…"
       : mapsStatus === "error"
         ? `Search unavailable — ${mapsError}`
-        : pendingPlace
-          ? `Ready to add: ${pendingPlace.name}`
-          : "Search, pick a result, then click “Add Pin”.";
+        : "";
 
   const listId = "search-suggestions";
 
   return (
-    <section className="side-panel">
-      <h3 className="side-panel-title">
-        <IconSearch size={13} /> Search &amp; add intersection
-      </h3>
-      <div className="search-row">
-        <div className="search-field">
+    <div className="map-search">
+      <div className="search-field map-search-field">
+        <div className="map-search-box">
+          <IconSearch size={15} />
           <input
             type="text"
+            className="map-search-input"
             value={query}
             placeholder="Search an address or intersection…"
             disabled={mapsStatus !== "ready"}
@@ -214,51 +205,44 @@ export function SearchPanel({
               activeIndex >= 0 ? `${listId}-${suggestions[activeIndex].placeId}` : undefined
             }
             autoComplete="off"
-            onChange={(event) => {
-              setQuery(event.target.value);
-              // Editing invalidates the previous pick, so "Add Pin" greys out
-              // until a new result is chosen.
-              if (pendingPlace) onPlaceSelected(null);
-            }}
+            onChange={(event) => setQuery(event.target.value)}
             onKeyDown={onKeyDown}
             onFocus={() => setOpen(suggestions.length > 0)}
             onBlur={closeList}
           />
-          {open && suggestions.length > 0 && (
-            <ul className="search-suggestions" id={listId} role="listbox">
-              {suggestions.map((suggestion, index) => (
-                <li
-                  key={suggestion.placeId}
-                  id={`${listId}-${suggestion.placeId}`}
-                  role="option"
-                  aria-selected={index === activeIndex}
-                  className={`search-suggestion ${index === activeIndex ? "is-active" : ""}`}
-                  // mousedown, not click: blur would close the list first.
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    void select(suggestion);
-                  }}
-                  onMouseEnter={() => setActiveIndex(index)}
-                >
-                  <IconSearch size={12} />
-                  <span className="search-suggestion-text">
-                    <strong>{suggestion.main}</strong>
-                    {suggestion.secondary && <small>{suggestion.secondary}</small>}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
-        <button
-          className="btn btn-primary"
-          disabled={!pendingPlace}
-          onClick={onAdd}
-        >
-          <IconPin size={14} /> Add Pin
-        </button>
+        {open && suggestions.length > 0 && (
+          <ul className="search-suggestions" id={listId} role="listbox">
+            {suggestions.map((suggestion, index) => (
+              <li
+                key={suggestion.placeId}
+                id={`${listId}-${suggestion.placeId}`}
+                role="option"
+                aria-selected={index === activeIndex}
+                className={`search-suggestion ${index === activeIndex ? "is-active" : ""}`}
+                // mousedown, not click: blur would close the list first.
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  void select(suggestion);
+                }}
+                onMouseEnter={() => setActiveIndex(index)}
+              >
+                <IconSearch size={12} />
+                <span className="search-suggestion-text">
+                  <strong>{suggestion.main}</strong>
+                  {suggestion.secondary && <small>{suggestion.secondary}</small>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
-      <p className={`hint ${mapsStatus === "error" ? "hint-warn" : ""}`}>{hint}</p>
-    </section>
+
+      {statusHint && (
+        <p className={`hint map-search-hint ${mapsStatus === "error" ? "hint-warn" : ""}`}>
+          {statusHint}
+        </p>
+      )}
+    </div>
   );
 }

@@ -23,6 +23,9 @@ class Pin(CamelModel):
     # Optional free-text label — replaces the TMC/ATR/OTHER prefix in the
     # generated name; the -001, -002… suffix is always appended.
     label: str = ""
+    # Full export-name override. When non-blank it is used verbatim as the
+    # pin's name, bypassing the auto-composed "<label|type>-NNN …" entirely.
+    name_override: str = ""
     # TMC fields
     persons: int = Field(default=1, ge=1)
     tmc_duration: str = ""
@@ -37,8 +40,26 @@ class Pin(CamelModel):
     other_suffix: str = Field(default="", max_length=40)
 
 
+class LatLon(CamelModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class MapPolygon(CamelModel):
+    """A polygon's outer boundary, carried through for display on the map.
+
+    Polygons are either drawn by the user (the QGIS-style draw tool) or parsed
+    from an uploaded KMZ/KML. Both are editable on the map and passed through
+    verbatim on generate, so an upload/draw → edit → export round-trip
+    preserves them.
+    """
+    name: str = ""
+    ring: list[LatLon]
+
+
 class ParseResponse(CamelModel):
     pins: list[Pin]
+    polygons: list[MapPolygon] = Field(default_factory=list)
     file_name: str
     skipped: int = 0  # placemarks without a usable Point/coordinates
 
@@ -56,6 +77,9 @@ class ParseCsvResponse(CamelModel):
 
 class GenerateRequest(CamelModel):
     pins: list[Pin]
+    # Study-area polygons to preserve verbatim in the export — whether drawn by
+    # the user on the map or carried in from a prior upload.
+    polygons: list[MapPolygon] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE
 

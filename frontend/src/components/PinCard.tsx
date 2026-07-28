@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
 import { pinAccentHex } from "../types";
 import { IconPin, IconX } from "./icons";
@@ -5,14 +7,24 @@ import { IconPin, IconX } from "./icons";
 interface Props {
   pin: Pin;
   name: string;
-  region: RegionInfo;
+  region: RegionInfo | null;
   presets: OtherPreset[];
   defaultOtherKey: string;
   highlighted: boolean;
   dragging: boolean;
+  /** This card is the one being dragged in the list. */
+  reordering: boolean;
+  /** Pin is ticked for the bulk "set study" action. */
+  selected: boolean;
+  onToggleSelect: () => void;
+  /** Transform/z-index applied while a drag is in progress (follow the pointer,
+   *  or slide aside to open a gap). Empty when no drag is happening. */
+  dragStyle: CSSProperties;
   onPatch: (patch: Partial<Pin>) => void;
   onTypeChange: (type: PinType) => void;
   onDelete: () => void;
+  onCommitName: () => void;
+  onDragPointerDown: (event: ReactPointerEvent) => void;
   onHover: (hovered: boolean) => void;
   onFocusMap: () => void;
 }
@@ -25,20 +37,56 @@ export function PinCard({
   defaultOtherKey,
   highlighted,
   dragging,
+  reordering,
+  selected,
+  onToggleSelect,
+  dragStyle,
   onPatch,
   onTypeChange,
   onDelete,
+  onCommitName,
+  onDragPointerDown,
   onHover,
   onFocusMap,
 }: Props) {
   const accent = pinAccentHex(pin, presets, defaultOtherKey);
 
+  // Which half of the coordinate readout just changed, so dragging the marker on
+  // the map lights up latitude for vertical movement and longitude for
+  // horizontal — and both when the drag runs diagonally.
+  const [moving, setMoving] = useState({ lat: false, lon: false });
+  const lastCoord = useRef({ lat: pin.lat, lon: pin.lon });
+  const settleRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const latMoved = lastCoord.current.lat !== pin.lat;
+    const lonMoved = lastCoord.current.lon !== pin.lon;
+    lastCoord.current = { lat: pin.lat, lon: pin.lon };
+    if (!latMoved && !lonMoved) return;
+    // Replaced rather than accumulated: the highlight follows the direction of
+    // the latest movement, so a drag that turns from vertical to horizontal
+    // hands the emphasis over instead of leaving both lit for the rest of it.
+    setMoving({ lat: latMoved, lon: lonMoved });
+    if (settleRef.current) window.clearTimeout(settleRef.current);
+    settleRef.current = window.setTimeout(() => setMoving({ lat: false, lon: false }), 480);
+  }, [pin.lat, pin.lon]);
+
+  useEffect(
+    () => () => {
+      if (settleRef.current) window.clearTimeout(settleRef.current);
+    },
+    [],
+  );
+
   return (
     <div
-      className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""}`}
-      style={{ borderLeftColor: accent }}
+      className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""} ${
+        reordering ? "is-reordering" : ""
+      } ${selected ? "is-selected" : ""}`}
+      style={{ borderLeftColor: accent, ...dragStyle }}
       data-pin-id={pin.id}
-      title="Click the card to focus this pin on the map"
+      title="Drag to reorder · click to focus this pin on the map"
+      onPointerDown={onDragPointerDown}
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
       onClick={(event) => {
@@ -47,6 +95,14 @@ export function PinCard({
       }}
     >
       <div className="pin-card-head">
+        <label className="pin-select" title="Select this pin for bulk study changes">
+          <input
+            type="checkbox"
+            checked={selected}
+            aria-label={`Select ${name}`}
+            onChange={onToggleSelect}
+          />
+        </label>
         <div className="pin-card-title">
           <div className="pin-name" title={`Current export name: ${name}`}>
             {name}
@@ -57,7 +113,13 @@ export function PinCard({
             </div>
           )}
           <div className="coord-text">
-            {pin.lat.toFixed(6)}, {pin.lon.toFixed(6)}
+            <span className={`coord-part ${moving.lat ? "is-moving" : ""}`}>
+              {pin.lat.toFixed(6)}
+            </span>
+            {", "}
+            <span className={`coord-part ${moving.lon ? "is-moving" : ""}`}>
+              {pin.lon.toFixed(6)}
+            </span>
           </div>
         </div>
         <button
@@ -89,17 +151,6 @@ export function PinCard({
       </div>
 
       <div className="pin-card-body">
-        <div className="extra-field">
-          <label>Label (optional — defaults to “{pin.type}”)</label>
-          <input
-            className="mini-input"
-            type="text"
-            placeholder={pin.type}
-            value={pin.label}
-            onChange={(event) => onPatch({ label: event.target.value })}
-          />
-        </div>
-
         {pin.type === "TMC" && (
           <div className="extra-grid">
             <div className="extra-field">
@@ -131,7 +182,7 @@ export function PinCard({
         {pin.type === "ATR" && (
           <>
             <div className="extra-grid">
-              {!region.hideAtrDuration && (
+              {region && !region.hideAtrDuration && (
                 <div className="extra-field">
                   <label>Duration</label>
                   <input
@@ -143,7 +194,7 @@ export function PinCard({
                   />
                 </div>
               )}
-              {region.atrSubtypes.length > 0 && (
+              {region && region.atrSubtypes.length > 0 && (
                 <div className="extra-field">
                   <label>Count type</label>
                   <select
@@ -161,7 +212,7 @@ export function PinCard({
                 </div>
               )}
             </div>
-            {region.allowSpeedToggle && (
+            {region && region.allowSpeedToggle && (
               <label className={`speed-toggle ${pin.speedRequest ? "checked" : ""}`}>
                 <input
                   type="checkbox"
@@ -179,46 +230,47 @@ export function PinCard({
         )}
 
         {pin.type === "OTHER" && (
-          <>
-            <div className="extra-field other-suffix-field">
-              <label>Suffix (optional — defaults to automatic number)</label>
-              <div className="suffix-input-row">
-                <span aria-hidden="true">−</span>
-                <input
-                  className="mini-input"
-                  type="text"
-                  maxLength={40}
-                  placeholder={name.split("-").slice(1).join("-") || "001"}
-                  value={pin.otherSuffix}
-                  aria-label={`Name suffix for ${pin.origName}`}
-                  onChange={(event) => onPatch({ otherSuffix: event.target.value })}
+          <div className="extra-field">
+            <label>Pin color</label>
+            <div className="swatch-row" role="radiogroup" aria-label="Pin color">
+              {presets.map((preset) => (
+                <button
+                  key={preset.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={(pin.otherColorKey || defaultOtherKey) === preset.key}
+                  className={`swatch ${
+                    (pin.otherColorKey || defaultOtherKey) === preset.key ? "selected" : ""
+                  }`}
+                  style={{ background: preset.hex }}
+                  title={preset.label}
+                  onClick={() => onPatch({ otherColorKey: preset.key })}
                 />
-              </div>
+              ))}
             </div>
-            <div className="extra-field">
-              <label>Pin color</label>
-              <div className="swatch-row" role="radiogroup" aria-label="Pin color">
-                {presets.map((preset) => (
-                  <button
-                    key={preset.key}
-                    type="button"
-                    role="radio"
-                    aria-checked={(pin.otherColorKey || defaultOtherKey) === preset.key}
-                    className={`swatch ${
-                      (pin.otherColorKey || defaultOtherKey) === preset.key ? "selected" : ""
-                    }`}
-                    style={{ background: preset.hex }}
-                    title={preset.label}
-                    onClick={() => onPatch({ otherColorKey: preset.key })}
-                  />
-                ))}
-              </div>
-            </div>
-          </>
+          </div>
         )}
 
-        <div key={name} className="name-preview" title="Final name in the exported KMZ">
-          {name}
+        <div className="extra-field name-field-group">
+          <label htmlFor={`export-name-${pin.id}`}>Export name</label>
+          <div className="name-field">
+            <IconPin size={14} />
+            <input
+              id={`export-name-${pin.id}`}
+              className="name-field-input"
+              type="text"
+              // Pre-filled with the live auto-name until the user edits it. While
+              // no override is set the value tracks the fields above; the first
+              // edit captures the shown text as the override and freezes it.
+              // Clearing the field returns to the automatic name.
+              value={pin.nameOverride || name}
+              aria-label={`Export name for ${pin.origName}`}
+              onChange={(event) => onPatch({ nameOverride: event.target.value })}
+              // Adopt the typed number and re-sort the list once editing settles
+              // (on blur, so the row doesn't jump around while you type).
+              onBlur={onCommitName}
+            />
+          </div>
         </div>
       </div>
     </div>

@@ -160,6 +160,44 @@ describe("buildNames — ATR", () => {
   });
 });
 
+describe("buildNames — name override", () => {
+  it("uses the override verbatim as the whole name", () => {
+    expect(nameOf(pin({ type: "TMC", nameOverride: "TMC-005" }))).toBe("TMC-005");
+  });
+
+  it("short-circuits the type-specific extras", () => {
+    expect(
+      nameOf(
+        pin({
+          type: "TMC",
+          nameOverride: "Main & 5th",
+          tmcDuration: "48HR",
+          persons: 3,
+        }),
+      ),
+    ).toBe("Main & 5th");
+    expect(
+      nameOf(pin({ type: "ATR", nameOverride: "Count point 7", atrDurationCustom: "72" })),
+    ).toBe("Count point 7");
+    expect(
+      nameOf(pin({ type: "OTHER", nameOverride: "Gate B", otherSuffix: "Z", label: "X" })),
+    ).toBe("Gate B");
+  });
+
+  it("is ignored when blank or whitespace, falling back to the auto name", () => {
+    expect(nameOf(pin({ type: "TMC", nameOverride: "" }))).toBe("TMC-001");
+    expect(nameOf(pin({ type: "TMC", nameOverride: "   " }))).toBe("TMC-001");
+  });
+
+  it("does not consume the type counter differently — numbering is unaffected", () => {
+    const pins = [
+      pin({ type: "TMC", nameOverride: "Custom" }),
+      pin({ type: "TMC" }),
+    ];
+    expect(buildNames(pins)).toEqual(["Custom", "TMC-002"]);
+  });
+});
+
 describe("countByType", () => {
   it("counts each type", () => {
     const pins = [

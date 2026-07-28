@@ -38,6 +38,19 @@ export const IconPin = (p: IconProps) =>
     p,
   );
 
+export const IconPolygon = (p: IconProps) =>
+  base(
+    <>
+      <path d="M4 7 12 3l8 5-3 10H7L4 7Z" />
+      <circle cx="4" cy="7" r="1.4" />
+      <circle cx="12" cy="3" r="1.4" />
+      <circle cx="20" cy="8" r="1.4" />
+      <circle cx="17" cy="18" r="1.4" />
+      <circle cx="7" cy="18" r="1.4" />
+    </>,
+    p,
+  );
+
 export const IconSearch = (p: IconProps) =>
   base(
     <>

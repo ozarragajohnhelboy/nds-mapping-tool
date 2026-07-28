@@ -667,6 +667,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .dot-tmc { background: #f0c800; }
 .dot-atr { background: #de5757; }
 .dot-other { background: #8e55b4; }
+/* Drawn/imported study-area polygons — matches the map's amber outline. */
+.dot-area { background: #e7ad4a; }
 
 .map-area { position: relative; min-height: 320px; flex: 1; overflow: hidden; background: #dce4df; isolation: isolate; }
 .map-canvas, .map-container { position: absolute; inset: 0; }
@@ -681,6 +683,83 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 
 .pin-reopen { position: absolute; z-index: 50; top: 14px; right: 14px; display: inline-flex; min-height: 38px; align-items: center; gap: 8px; padding: 9px 14px; border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 12px; background: var(--pine-900); color: #fff; font-size: var(--fs-sm); font-weight: 700; box-shadow: 0 10px 30px rgba(10, 37, 34, 0.22); cursor: pointer; transition: transform 180ms var(--ease-out), background-color 180ms; animation: reveal-down 0.3s var(--ease-out) both; }
 .pin-reopen:hover { transform: translate3d(0, -2px, 0); background: var(--pine-700); }
+
+/* Floating search + confirm-on-map card, pinned to the top-left of the live
+   map. Sits above the tiles but below the passive/loading overlays (z 40 is the
+   empty-state, which is pointer-events:none) and the pin-reopen chip (z 50). */
+.map-search {
+  position: absolute;
+  z-index: 45;
+  top: 14px;
+  left: 14px;
+  display: flex;
+  width: min(360px, calc(100% - 28px));
+  flex-direction: column;
+  gap: 10px;
+}
+
+.map-search-field { width: 100%; }
+
+.map-search-box {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  transition: border-color 160ms, box-shadow 160ms;
+}
+.map-search-box:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
+.map-search-box > svg { flex: 0 0 auto; color: var(--ink-faint); }
+
+.map-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 42px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-sm);
+}
+.map-search-input:hover, .map-search-input:focus { border: 0; background: transparent; }
+.map-search-input:focus, .map-search-input:focus-visible { box-shadow: none !important; }
+.map-search-input:disabled { background: transparent; }
+
+.map-search-hint { margin: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--surface); box-shadow: var(--shadow-sm); }
+
+/* Click-to-place: the toolbar toggle and the on-map hint pill. */
+.map-drop-toggle { min-height: 34px; border-color: var(--border-strong); background: var(--surface); color: var(--ink-soft); font-size: var(--fs-sm); white-space: nowrap; }
+.map-drop-toggle:hover:not(:disabled) { border-color: var(--amber-500); color: var(--ink); }
+.map-drop-toggle.is-active { border-color: transparent; background: var(--pine-800); color: #fff; }
+.map-drop-toggle.is-active:hover:not(:disabled) { background: var(--pine-700); }
+.map-drop-toggle > svg { flex: 0 0 auto; }
+
+.map-drop-hint {
+  position: absolute;
+  z-index: 45;
+  bottom: 18px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  max-width: calc(100% - 32px);
+  padding: 9px 14px;
+  transform: translateX(-50%);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  box-shadow: var(--shadow-md);
+  animation: reveal-up 0.2s var(--ease-out) both;
+  /* Never block a drop-click aimed at the bottom-centre of the map. */
+  pointer-events: none;
+}
+.map-drop-hint > svg { flex: 0 0 auto; color: var(--pine-700); }
+.map-drop-hint kbd { padding: 2px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-soft); color: var(--ink-soft); font: 600 var(--fs-xs) var(--mono); }
 
 /* Sign-in gate — the only screen an unauthenticated visitor sees */
 
@@ -732,19 +811,92 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .pin-panel-sub { margin-top: 2px; color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
 .pin-panel-actions { display: flex; align-items: center; gap: 7px; }
 .pin-panel .icon-btn { width: 32px; height: 32px; }
-.pin-panel-list { min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
+.pin-panel-selectbar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px 8px 18px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+.select-all-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); font-weight: 600; cursor: pointer; }
+.select-all-toggle input { width: 15px; height: 15px; min-height: 15px; accent-color: var(--amber-500); cursor: pointer; }
+.select-all-toggle input:disabled { cursor: default; }
+.selected-count { color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
+.pin-panel-list { position: relative; min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
 
-.pin-card { margin-bottom: 10px; overflow: hidden; border: 1px solid var(--border); border-left: 4px solid var(--amber-500); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); content-visibility: auto; contain-intrinsic-size: auto 230px; cursor: pointer; transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms; }
+.pin-card { position: relative; margin-bottom: 10px; overflow: hidden; border: 1px solid var(--border); border-left: 4px solid var(--amber-500); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); content-visibility: auto; contain-intrinsic-size: auto 230px; cursor: grab; transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms; }
 .pin-card:hover { transform: translate3d(0, -2px, 0); border-color: #9fb4aa; box-shadow: 0 10px 28px rgba(17, 48, 43, 0.13); }
 .pin-card.flash { animation: pin-flash 1.35s var(--ease-out); }
 @keyframes pin-flash { 0%, 100% { box-shadow: var(--shadow-sm); } 30% { box-shadow: 0 0 0 3px rgba(231, 173, 74, 0.45), var(--shadow-md); } }
 .pin-card.is-dragging { border-color: var(--amber-500); animation: drag-card-glow 0.65s ease-in-out infinite alternate; }
 @keyframes drag-card-glow { from { box-shadow: 0 0 0 1px rgba(231, 173, 74, 0.3), var(--shadow-sm); } to { box-shadow: 0 0 0 4px rgba(231, 173, 74, 0.32), var(--shadow-md); transform: translate3d(0, -2px, 0); } }
+/* Drag-to-reorder. The card being moved never leaves the list: it stays in flow
+   as an empty dashed slot that slides to wherever the drop would land, while a
+   compact chip (.pin-drag-chip) follows the pointer. `visibility` rather than
+   `display` hides the contents, so the slot keeps the card's exact height. */
+.pin-card.is-reordering {
+  border-style: dashed;
+  border-color: var(--amber-400);
+  background: rgba(231, 173, 74, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(231, 173, 74, 0.12);
+}
+.pin-card.is-reordering > * { visibility: hidden; }
+.pin-panel-list.is-dragging-list { cursor: grabbing; }
+/* Neighbours would each light their hover state in turn as the pointer sweeps
+   across them on the way to the drop. */
+.pin-panel-list.is-dragging-list .pin-card:not(.is-reordering):hover {
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+  transform: none;
+}
+
+/* The thing actually under the pointer: one compact row, so a tall form-heavy
+   card doesn't blanket the panel while you aim. */
+.pin-drag-chip {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border: 1px solid var(--amber-400);
+  border-left: 4px solid var(--amber-500);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px rgba(231, 173, 74, 0.45),
+    0 22px 44px rgba(3, 7, 20, 0.55),
+    0 0 30px rgba(231, 173, 74, 0.2);
+  pointer-events: none;
+  transform: translateY(-50%);
+  animation: chip-lift 140ms var(--ease-out) both;
+}
+/* Once dropped the chip dissolves into the slot it flew to. */
+.pin-drag-chip.is-landing { animation: chip-land 220ms 120ms var(--ease-out) both; }
+/* Mirrors the card header's own name / source / coord stack, so the preview
+   reads as the same pin rather than a differently-shaped summary of it. */
+.pin-drag-chip-dot { width: 10px; height: 10px; flex: 0 0 auto; border-radius: 50%; box-shadow: 0 0 0 3px rgba(231, 173, 74, 0.18); }
+.pin-drag-chip-body { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
+.pin-drag-chip-name { overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.pin-drag-chip-origin { overflow: hidden; color: var(--ink-soft); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.pin-drag-chip-coord { color: var(--ink-faint); font: var(--fs-micro) var(--mono); }
+@keyframes chip-lift {
+  from { opacity: 0; transform: translateY(-50%) scale(0.96); }
+  to { opacity: 1; transform: translateY(-50%) scale(1); }
+}
+@keyframes chip-land {
+  from { opacity: 1; transform: translateY(-50%) scale(1); }
+  to { opacity: 0; transform: translateY(-50%) scale(0.98); }
+}
+
+.pin-card.is-selected { border-color: var(--amber-500); box-shadow: 0 0 0 1px rgba(231, 173, 74, 0.5), var(--shadow-sm); }
 .pin-card-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 12px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+.pin-select { display: inline-flex; flex: 0 0 auto; align-items: center; cursor: pointer; }
+.pin-select input { width: 16px; height: 16px; min-height: 16px; margin: 0; accent-color: var(--amber-500); cursor: pointer; }
 .pin-card-title { min-width: 0; flex: 1; }
 .pin-name { overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .pin-origin { overflow: hidden; margin-top: 2px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
-.coord-text { margin-top: 2px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); }
+.coord-text { min-height: 19px; margin-top: 2px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); }
+/* Each half of the readout highlights on its own while the marker is dragged on
+   the map, so it is visible which axis is moving: vertical movement lights the
+   latitude, horizontal the longitude, diagonal both. The fixed line-height keeps
+   the line box a constant height, so the card never reflows as the type grows. */
+.coord-part { display: inline-block; line-height: 18px; transition: color 150ms ease-out, font-size 150ms var(--ease-out); }
+.coord-part.is-moving { color: var(--amber-400); font-size: var(--fs-sm); font-weight: 700; }
 .tag-select { width: 92px; min-height: 33px; padding: 5px 24px 5px 8px; font-size: var(--fs-xs); }
 .pin-card .icon-btn { width: 30px; height: 30px; border-color: transparent; background: transparent; }
 .pin-card .pin-focus-btn { color: var(--pine-700); }
@@ -759,15 +911,16 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .speed-toggle { display: flex; align-items: center; gap: 8px; margin-top: 11px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); cursor: pointer; }
 .speed-toggle input { width: 15px; min-height: 15px; height: 15px; accent-color: var(--green); }
 .speed-toggle.checked { color: #247b5c; font-weight: 500; }
-.name-preview { margin-top: 11px; padding: 8px 9px; border-radius: var(--radius-xs); background: var(--amber-100); color: #765820; font: var(--fs-xs)/1.5 var(--mono); overflow-wrap: anywhere; animation: name-update 0.36s var(--ease-out) both; }
-.name-preview::before { margin-right: 4px; color: var(--amber-500); content: "→"; }
-@keyframes name-update { from { opacity: 0.35; transform: translate3d(-6px, 0, 0); } 55% { background-color: rgba(242, 197, 111, 0.3); } }
-.suffix-input-row { display: grid; grid-template-columns: 26px minmax(0, 1fr); align-items: center; overflow: hidden; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 240ms; }
-.suffix-input-row:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
-.suffix-input-row > span { display: grid; height: 100%; place-items: center; border-right: 1px solid var(--border); background: var(--surface-soft); color: var(--amber-500); font: 500 var(--fs-sm) var(--mono); }
-.suffix-input-row .mini-input { border: 0; border-radius: 0; background: transparent; }
-.suffix-input-row .mini-input:hover,
-.suffix-input-row .mini-input:focus { border-color: transparent; box-shadow: none; }
+/* Export-name field — the pin's final KMZ name, styled as a first-class text
+   input with a leading pin glyph so it reads as the card's primary control. */
+.name-field-group { margin-top: 12px; }
+.name-field { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 160ms; }
+.name-field:hover { border-color: #a7b5b0; }
+.name-field:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
+.name-field > svg { flex: 0 0 auto; color: var(--amber-500); }
+.name-field-input { flex: 1 1 auto; width: auto; min-width: 0; min-height: 0; padding: 9px 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); font-size: var(--fs-sm); }
+.name-field-input:hover, .name-field-input:focus { border: 0; background: transparent; }
+.name-field-input:focus, .name-field-input:focus-visible { box-shadow: none !important; }
 
 html[data-theme="dark"] input:disabled,
 html[data-theme="dark"] select:disabled { background: #101830; color: #7686b8; }
@@ -784,7 +937,8 @@ html[data-theme="dark"] .map-overlay-passive { background: transparent; }
 html[data-theme="dark"] .map-overlay-card { border-color: rgba(255, 255, 255, 0.1); background: rgba(20, 29, 56, 0.94); }
 html[data-theme="dark"] .pin-panel { background: rgba(20, 29, 56, 0.98); }
 html[data-theme="dark"] .pin-card:hover { border-color: #4a5b95; }
-html[data-theme="dark"] .name-preview { color: var(--amber-400); }
+html[data-theme="dark"] .name-field > svg { color: var(--amber-400); }
+html[data-theme="dark"] .name-field:hover { border-color: #4a5b95; }
 html[data-theme="dark"] .success-message { border-color: rgba(85, 199, 146, 0.3); color: #72d9aa; }
 html[data-theme="dark"] .btn-outline-danger { border-color: rgba(216, 84, 84, 0.45); }
 html[data-theme="dark"] .hint-warn { color: #f08f8f; }

@@ -8,6 +8,14 @@ export interface Pin {
   origName: string;
   type: PinType;
   label: string;
+  /** The pin's number within its type group (the "-NNN" in the export name).
+   *  Owned per pin so a manually-typed number can leave a gap and the list can
+   *  auto-sort by it; assigned by the ordering helpers, never by list position.
+   *  Undefined on freshly-built pins — buildNames then falls back to position. */
+  seq?: number;
+  /** Full export-name override. When non-blank it is used verbatim as the
+   *  pin's name, replacing the auto-composed "<label|type>-NNN …". */
+  nameOverride: string;
   persons: number;
   tmcDuration: string;
   atrSubtypeSelect: string;
@@ -20,6 +28,22 @@ export interface Pin {
 
 /** Pin as returned by POST /api/parse (no client id yet). */
 export type ServerPin = Omit<Pin, "id">;
+
+export interface LatLon {
+  lat: number;
+  lon: number;
+}
+
+/** A polygon's outer boundary drawn on the map (editable) and carried into the export. */
+export interface MapPolygon {
+  /** Client-side id for React keys and overlay reconciliation (not sent to the backend). */
+  id: string;
+  name: string;
+  ring: LatLon[];
+}
+
+/** Polygon as returned by POST /api/parse (no client id yet). */
+export type ServerPolygon = Omit<MapPolygon, "id">;
 
 export interface RegionInfo {
   key: string;
@@ -41,7 +65,6 @@ export interface AppConfig {
   googleMapsApiKey: string;
   defaultRegion: string;
   defaultFilenameTemplate: string;
-  polygonRadiusMeters: number;
   defaultOtherKey: string;
   otherPinPresets: OtherPreset[];
   regions: RegionInfo[];
@@ -106,6 +129,7 @@ export function newPin(
     origName,
     type: "TMC",
     label: "",
+    nameOverride: "",
     persons: 1,
     tmcDuration: "",
     atrSubtypeSelect: "",
@@ -118,9 +142,9 @@ export function newPin(
 
 /**
  * Switch a pin to another study type, dropping the settings that belonged to
- * the old one. The label is cleared so the name falls back to the new type
- * (an ATR pin left labelled "asd" would still export as "asd-001"); the
- * duration / count-type / suffix fields are cleared for the same reason.
+ * the old one. The label and name override are cleared so the name falls back
+ * to the new type (an ATR pin left named "asd-1" would still export that way);
+ * the duration / count-type / suffix fields are cleared for the same reason.
  * `otherColorKey` survives — it is only a color preference, and OTHER needs
  * a valid key whenever the pin comes back to that type.
  */
@@ -129,6 +153,7 @@ export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin
     ...pin,
     type,
     label: "",
+    nameOverride: "",
     speedRequest: false,
     persons: type === "TMC" ? pin.persons : 1,
     tmcDuration: type === "TMC" ? pin.tmcDuration : "",
@@ -140,7 +165,22 @@ export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin
 }
 
 export function withClientId(pin: ServerPin): Pin {
-  return { ...pin, otherSuffix: pin.otherSuffix ?? "", id: newId() };
+  return {
+    ...pin,
+    otherSuffix: pin.otherSuffix ?? "",
+    nameOverride: pin.nameOverride ?? "",
+    id: newId(),
+  };
+}
+
+/** A freshly drawn polygon: a client id plus its clicked boundary ring. */
+export function newPolygon(ring: LatLon[], name: string): MapPolygon {
+  return { id: newId(), name, ring };
+}
+
+/** Attach a client id to a polygon parsed from an uploaded KMZ/KML. */
+export function withPolygonClientId(polygon: ServerPolygon): MapPolygon {
+  return { ...polygon, id: newId() };
 }
 
 /** Google Earth stock pushpin, used for both the live map and the exported KMZ. */

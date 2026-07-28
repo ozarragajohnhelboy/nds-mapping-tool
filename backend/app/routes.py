@@ -15,7 +15,6 @@ from .ad_client import lookup_ad_user
 from .constants import (
     DEFAULT_FILENAME_TEMPLATE,
     DEFAULT_OTHER_KEY,
-    DEFAULT_POLYGON_RADIUS,
     DEFAULT_REGION,
     OTHER_PIN_PRESETS,
     REGIONS,
@@ -71,7 +70,6 @@ def config() -> dict:
         "googleMapsApiKey": settings.google_maps_api_key,
         "defaultRegion": DEFAULT_REGION,
         "defaultFilenameTemplate": DEFAULT_FILENAME_TEMPLATE,
-        "polygonRadiusMeters": DEFAULT_POLYGON_RADIUS,
         "defaultOtherKey": DEFAULT_OTHER_KEY,
         "otherPinPresets": OTHER_PIN_PRESETS,
         "regions": [
@@ -143,7 +141,7 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
     data = await _read_limited(file)
     filename = _plain_filename(file.filename, "unnamed-upload")
     try:
-        pins, skipped = parse_upload(filename, data)
+        pins, polygons, skipped = parse_upload(filename, data)
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _record_file_activity(
@@ -153,7 +151,9 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
         action="upload",
         content=data,
     )
-    return ParseResponse(pins=pins, file_name=filename, skipped=skipped)
+    return ParseResponse(
+        pins=pins, polygons=polygons, file_name=filename, skipped=skipped
+    )
 
 
 @router.post("/parse-csv", response_model=ParseCsvResponse)
@@ -181,7 +181,7 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
     """Build the KMZ and return it as a download."""
     if not payload.pins:
         raise HTTPException(status_code=422, detail="No pins to export.")
-    kmz = build_kmz(payload.pins)
+    kmz = build_kmz(payload.pins, payload.polygons)
     filename = f"{payload.file_name or 'Output'}.kmz"
     _record_file_activity(
         request,

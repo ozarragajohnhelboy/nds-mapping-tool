@@ -8,7 +8,6 @@ process.env.AD_BIND_USER = "sa_app_ldap@ad.one-nds.net";
 process.env.AD_BIND_PASSWORD = "bind-pw";
 process.env.AD_BASE_DN = "DC=ad,DC=one-nds,DC=net";
 process.env.AD_LDAP_URL = "ldap://ad.test:389";
-process.env.INTERNAL_NETWORKS = "10.0.0.0/8,192.168.0.0/16";
 process.env.JWT_REFRESH_GRACE_SEC = "900";
 
 // The server is CommonJS, so vi.mock() cannot reach its require() calls. Patch
@@ -141,10 +140,9 @@ describe("POST /api/auth/login", () => {
     }
   });
 
-  it("signs in an external account without touching AD", async () => {
+  it("signs in an external account from app_users", async () => {
     const user = { username: "partner", name: "Partner Co", email: "", source: "external" };
     verifyExternalUser.mockResolvedValue({ status: "ok", user });
-    ldapScript.bind = "unreachable"; // proves AD is never consulted
 
     const res = await request(app).post("/api/auth/login").send({ username: "partner", password: "pw" });
     expect(res.status).toBe(200);
@@ -156,11 +154,48 @@ describe("POST /api/auth/login", () => {
     expect(recordSignIn).toHaveBeenCalledWith(user);
   });
 
-  it("signs in an AD account and enriches it from the directory", async () => {
+  it("rejects unknown or wrong credentials without trying AD", async () => {
+    verifyExternalUser.mockResolvedValue({ status: "invalid" });
+    ldapScript.bind = "ok"; // would succeed if AD were consulted — it must not be
+
+    const res = await request(app).post("/api/auth/login").send({ username: "nds-26013", password: "pw" });
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe("Invalid credentials.");
+    expect(recordSignIn).not.toHaveBeenCalled();
+  });
+
+  it("returns 502 when app_users is unreachable", async () => {
+    verifyExternalUser.mockResolvedValue({ status: "unavailable", detail: "db down" });
+    const res = await request(app).post("/api/auth/login").send({ username: "who", password: "pw" });
+    expect(res.status).toBe(502);
+    expect(res.body.error).toBe("Sign-in service temporarily unavailable.");
+  });
+});
+
+describe("POST /api/auth/login/ad", () => {
+  it("rejects clients outside INTERNAL_NETWORKS", async () => {
+    const res = await request(app)
+      .post("/api/auth/login/ad")
+      .set("X-Real-IP", "8.8.8.8")
+      .send({ username: "nds-26013", password: "pw" });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/NDS network/i);
+  });
+
+  it("requires both fields for intranet clients", async () => {
+    const res = await request(app)
+      .post("/api/auth/login/ad")
+      .set("X-Real-IP", "10.1.2.3")
+      .send({ username: "nds-26013" });
+    expect(res.status).toBe(400);
+  });
+
+  it("signs in an AD account from an intranet IP", async () => {
     ldapScript.searchEntries = [adEntry("nds-26013", "Gabriel Ayra Reyes", "g@one-nds.net")];
 
     const res = await request(app)
-      .post("/api/auth/login")
+      .post("/api/auth/login/ad")
+      .set("X-Real-IP", "10.1.2.3")
       .send({ username: "nds-26013", password: "pw" });
 
     expect(res.status).toBe(200);
@@ -170,43 +205,25 @@ describe("POST /api/auth/login", () => {
       email: "g@one-nds.net",
     });
     expect(jwt.verify(res.body.token, "test-secret").source).toBe("ad");
-    // app_users is external-only — a staff sign-in must not reach the database.
-    expect(recordSignIn).not.toHaveBeenCalled();
+    expect(recordSignIn).toHaveBeenCalled();
   });
 
-  it("strips a UPN suffix before the display-name lookup", async () => {
-    const res = await request(app)
-      .post("/api/auth/login")
-      .send({ username: "nds-26013@ad.one-nds.net", password: "pw" });
-    expect(res.status).toBe(200);
-    expect(res.body.user.username).toBe("nds-26013");
-  });
-
-  it("still issues a token when the display-name lookup fails", async () => {
-    ldapScript.searchError = "search blew up";
-    const res = await request(app).post("/api/auth/login").send({ username: "nds-26013", password: "pw" });
-    expect(res.status).toBe(200);
-    expect(res.body.user).toEqual({ username: "nds-26013", name: "nds-26013", email: "" });
-  });
-
-  it("rejects credentials AD says are wrong", async () => {
+  it("rejects wrong AD credentials", async () => {
     ldapScript.bind = "invalid";
-    const res = await request(app).post("/api/auth/login").send({ username: "nds-26013", password: "bad" });
+    const res = await request(app)
+      .post("/api/auth/login/ad")
+      .set("X-Real-IP", "192.168.1.10")
+      .send({ username: "nds-26013", password: "bad" });
     expect(res.status).toBe(401);
     expect(res.body.error).toBe("Invalid credentials.");
   });
 
-  it("rejects with 401 when AD is down but the user table answered 'no'", async () => {
-    verifyExternalUser.mockResolvedValue({ status: "invalid" });
+  it("returns 502 when AD is unreachable", async () => {
     ldapScript.bind = "unreachable";
-    const res = await request(app).post("/api/auth/login").send({ username: "who", password: "pw" });
-    expect(res.status).toBe(401);
-  });
-
-  it("returns 502 when neither directory could answer", async () => {
-    verifyExternalUser.mockResolvedValue({ status: "unavailable", detail: "db down" });
-    ldapScript.bind = "unreachable";
-    const res = await request(app).post("/api/auth/login").send({ username: "who", password: "pw" });
+    const res = await request(app)
+      .post("/api/auth/login/ad")
+      .set("X-Real-IP", "10.1.2.3")
+      .send({ username: "nds-26013", password: "pw" });
     expect(res.status).toBe(502);
     expect(res.body.error).toBe("AD connection failed.");
   });

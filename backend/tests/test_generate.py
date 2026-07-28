@@ -1,12 +1,16 @@
-"""Golden test: the Python engine must reproduce the old HTML macro's output.
+"""Golden test: the Python engine reproduces the old HTML macro's point output.
 
 `Sample v3/Sample Output No Changes` was produced by the original macro by
 uploading `Sample v3/Sample Input` and clicking Generate with every setting
 left at its default. We replay exactly that flow and compare doc.kml.
 
+The one intentional divergence from the macro is that the app no longer emits
+the TMC "Untitled Polygon" study-area square (or its tmcPoly style); the golden
+file has had those placemarks and that style removed to match. Everything else
+— point placemarks, names, folders, coordinates — must still match the macro.
+
 Floats are canonicalized to 8 decimal places before comparison because the
-polygon corners involve sin/cos, where V8's libm and Python's may differ in
-the last ULP (~1e-13) — everything else must match byte-for-byte.
+coordinates can differ in the last ULP (~1e-13) between V8's libm and Python's.
 """
 import io
 import re
@@ -14,7 +18,7 @@ import zipfile
 
 from app.kml_io import parse_kml_text, parse_kmz_bytes
 from app.kmz_builder import build_kml, build_kmz
-from app.models import Pin
+from app.models import LatLon, MapPolygon, Pin
 
 FLOAT_RE = re.compile(r"-?\d+\.\d+")
 EDITOR_METADATA_RE = re.compile(r"<ExtendedData>.*?</ExtendedData>")
@@ -26,7 +30,7 @@ def canon(text: str) -> str:
 
 
 def test_golden_roundtrip_matches_macro_output(sample_input_kmz, expected_doc_kml):
-    pins, skipped = parse_kmz_bytes(sample_input_kmz)
+    pins, _polygons, skipped = parse_kmz_bytes(sample_input_kmz)
     assert skipped == 0
     generated = build_kml(pins)
     # The visible Google Earth structure remains compatible with the macro;
@@ -61,7 +65,7 @@ def test_atr_and_other_folders_and_styles():
     assert "<Folder><name>TMC</name>" not in kml  # empty folders are omitted
     assert kml.index("<Folder><name>ATR</name>") < kml.index("<Folder><name>OTHER</name>")
     # full style block always present, even for unused types
-    for style_id in ("tmcPin", "atrPinRed", "atrPinGreen", "tmcPoly", "otherPin-wht"):
+    for style_id in ("tmcPin", "atrPinRed", "atrPinGreen", "otherPin-wht"):
         assert f'<Style id="{style_id}">' in kml
 
 
@@ -83,6 +87,21 @@ def test_other_custom_suffix_is_exported_and_xml_escaped():
     pins = [Pin(lat=40.0, lon=-73.0, type="OTHER", label="Site", other_suffix='A & <B>')]
     kml = build_kml(pins)
     assert "<name>Site-A &amp; &lt;B&gt;</name>" in kml
+
+
+def test_name_override_drives_placemark_name_and_is_escaped():
+    pins = [Pin(lat=40.0, lon=-73.0, type="TMC", name_override='A & B <"5th">',
+                tmc_duration="48HR", persons=3)]
+    kml = build_kml(pins)
+    # The override wins over the auto "TMC-001 48HR (3 PERSON)" composition.
+    assert "<name>A &amp; B &lt;&quot;5th&quot;&gt;</name>" in kml
+
+
+def test_name_override_roundtrips_through_metadata():
+    pins = [Pin(lat=40.0, lon=-73.0, type="TMC", name_override="TMC-005")]
+    restored, _polygons, skipped = parse_kml_text(build_kml(pins))
+    assert skipped == 0
+    assert restored[0].name_override == "TMC-005"
 
 
 def test_generated_kml_roundtrips_complete_editor_state():
@@ -117,16 +136,52 @@ def test_generated_kml_roundtrips_complete_editor_state():
         ),
     ]
 
-    restored, skipped = parse_kml_text(build_kml(pins))
+    restored, _polygons, skipped = parse_kml_text(build_kml(pins))
 
     assert skipped == 0
     assert [pin.model_dump() for pin in restored] == [pin.model_dump() for pin in pins]
 
 
-def test_tmc_pin_gets_companion_untitled_polygon():
+def test_tmc_pin_exports_as_point_only_no_polygon():
+    """The app must never auto-generate a study-area polygon for a TMC pin."""
     kml = build_kml([Pin(lat=40.6, lon=-73.9)])
     assert '<Placemark id="tmc-pin-001">' in kml
-    assert (
-        '<Placemark id="tmc-poly-001"><name>Untitled Polygon</name>'
-        "<styleUrl>#tmcPoly</styleUrl>" in kml
-    )
+    assert "<Polygon>" not in kml
+    assert "tmc-poly" not in kml
+    assert "Untitled Polygon" not in kml
+    assert 'id="mapPoly"' not in kml  # no polygon style when there are none
+
+
+def test_uploaded_polygons_are_preserved_on_export():
+    """Uploaded overlays are re-emitted verbatim; the app still adds none itself."""
+    ring = [
+        LatLon(lat=40.6, lon=-73.9),
+        LatLon(lat=40.6, lon=-73.8),
+        LatLon(lat=40.5, lon=-73.8),
+        LatLon(lat=40.6, lon=-73.9),
+    ]
+    polygons = [MapPolygon(name="Study Area", ring=ring)]
+    kml = build_kml([Pin(lat=40.6, lon=-73.9)], polygons)
+    assert '<Style id="mapPoly">' in kml
+    assert "<Folder><name>Polygons</name>" in kml
+    assert "<name>Study Area</name>" in kml
+    # exactly the one uploaded polygon — nothing auto-generated for the pin
+    assert kml.count("<Polygon>") == 1
+
+
+def test_uploaded_polygons_roundtrip_through_export():
+    ring = [
+        LatLon(lat=40.6, lon=-73.9),
+        LatLon(lat=40.6, lon=-73.8),
+        LatLon(lat=40.5, lon=-73.8),
+        LatLon(lat=40.6, lon=-73.9),
+    ]
+    polygons = [MapPolygon(name="Untitled Polygon", ring=ring)]
+    kml = build_kml([Pin(lat=40.6, lon=-73.9, type="ATR")], polygons)
+    _pins, restored_polys, skipped = parse_kml_text(kml)
+    assert skipped == 0
+    assert len(restored_polys) == 1
+    assert restored_polys[0].name == "Untitled Polygon"
+    assert [(p.lat, p.lon) for p in restored_polys[0].ring] == [
+        (p.lat, p.lon) for p in ring
+    ]

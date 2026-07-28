@@ -62,6 +62,7 @@ describe("withClientId", () => {
     origName: "n",
     type: "ATR",
     label: "L",
+    nameOverride: "",
     persons: 1,
     tmcDuration: "",
     atrSubtypeSelect: "",
@@ -80,6 +81,11 @@ describe("withClientId", () => {
   it("defaults a missing otherSuffix to an empty string", () => {
     const { otherSuffix: _drop, ...withoutSuffix } = serverPin;
     expect(withClientId(withoutSuffix as ServerPin).otherSuffix).toBe("");
+  });
+
+  it("defaults a missing nameOverride to an empty string", () => {
+    const { nameOverride: _drop, ...withoutOverride } = serverPin;
+    expect(withClientId(withoutOverride as ServerPin).nameOverride).toBe("");
   });
 
   it("gives two pins parsed from the same row different ids", () => {
@@ -116,6 +122,9 @@ describe("retypePin", () => {
 
     const other = base({ type: "OTHER", otherSuffix: "212-A" });
     expect(retypePin(other, "ATR", "blue").otherSuffix).toBe("");
+
+    const named = base({ type: "TMC", nameOverride: "Custom-9" });
+    expect(retypePin(named, "ATR", "blue").nameOverride).toBe("");
   });
 
   it("keeps the settings that still apply to the new study", () => {

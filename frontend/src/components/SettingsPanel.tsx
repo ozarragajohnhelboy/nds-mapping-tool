@@ -13,6 +13,7 @@ interface Props {
   region: string;
   fileName: string;
   pinCount: number;
+  selectedCount: number;
   generating: boolean;
   successMessage: string;
   onRegionChange: (key: string) => void;
@@ -27,6 +28,7 @@ export function SettingsPanel({
   region,
   fileName,
   pinCount,
+  selectedCount,
   generating,
   successMessage,
   onRegionChange,
@@ -63,6 +65,7 @@ export function SettingsPanel({
           disabled={locked}
           onChange={(event) => onRegionChange(event.target.value)}
         >
+          <option value="">— choose —</option>
           {config.regions.map((r) => (
             <option key={r.key} value={r.key}>
               {r.label}
@@ -72,7 +75,7 @@ export function SettingsPanel({
       </div>
 
       <div className="field-group">
-        <label htmlFor="bulkTypeSelect">Set all pins to one study</label>
+        <label htmlFor="bulkTypeSelect">Set selected pins to one study</label>
         <div className="bulk-row">
           <select
             id="bulkTypeSelect"
@@ -87,7 +90,7 @@ export function SettingsPanel({
           </select>
           <button
             className="btn btn-primary"
-            disabled={locked || !bulkType}
+            disabled={locked || !bulkType || selectedCount === 0}
             onClick={applyBulk}
           >
             Apply
@@ -119,7 +122,11 @@ export function SettingsPanel({
           </>
         )}
         <p className="hint">
-          Applies to every pin at once. You can still change individual pins afterward.
+          {selectedCount > 0
+            ? `Applies to the ${selectedCount} selected pin${
+                selectedCount !== 1 ? "s" : ""
+              }. Tick pins in the list (or use “Select all”) to change the selection. You can still change individual pins afterward.`
+            : "Tick pins in the Location details list (or use “Select all”) to choose which pins this applies to."}
         </p>
       </div>
 
@@ -137,7 +144,7 @@ export function SettingsPanel({
             className="icon-btn"
             title="Reset to the region's template"
             aria-label="Reset filename to the region's template"
-            disabled={locked}
+            disabled={locked || !region}
             onClick={onResetFileName}
           >
             <IconRotateCcw size={14} />
@@ -147,12 +154,16 @@ export function SettingsPanel({
 
       <button
         className="btn btn-gold btn-generate"
-        disabled={locked || generating}
+        disabled={locked || generating || !region}
         onClick={onGenerate}
       >
         {generating ? <IconSpinner size={15} /> : <IconDownload size={15} />}
         {generating ? "Generating…" : "Generate & Download KMZ"}
       </button>
+
+      {!locked && !region && (
+        <p className="hint">Choose a region above to enable export.</p>
+      )}
 
       {successMessage && (
         <div className="success-message export-success" role="status">

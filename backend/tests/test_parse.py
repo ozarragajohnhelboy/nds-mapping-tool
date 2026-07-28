@@ -7,7 +7,7 @@ KML_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def test_parse_sample_kmz_yields_13_default_tmc_pins(sample_input_kmz):
-    pins, skipped = parse_upload("sample_input.kmz", sample_input_kmz)
+    pins, _polygons, skipped = parse_upload("sample_input.kmz", sample_input_kmz)
     assert len(pins) == 13
     assert skipped == 0
     assert all(p.type == "TMC" for p in pins)
@@ -15,7 +15,7 @@ def test_parse_sample_kmz_yields_13_default_tmc_pins(sample_input_kmz):
     assert pins[0].orig_name == "TMC-001"  # names survive as origName only
 
 
-def test_polygon_placemarks_are_ignored():
+def test_polygon_placemarks_become_display_overlays_not_pins():
     body = (
         "<Placemark><name>Pin A</name><Point><coordinates>-73.9,40.6,0</coordinates>"
         "</Point></Placemark>"
@@ -23,14 +23,28 @@ def test_polygon_placemarks_are_ignored():
         "<coordinates>-73.9,40.6,0 -73.8,40.6,0 -73.8,40.5,0 -73.9,40.6,0</coordinates>"
         "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
     )
-    pins, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
-    assert [p.orig_name for p in pins] == ["Pin A"]
+    pins, polygons, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert [p.orig_name for p in pins] == ["Pin A"]  # polygon is not a pin
     assert skipped == 0
+    assert len(polygons) == 1
+    assert polygons[0].name == "Untitled Polygon"
+    assert len(polygons[0].ring) == 4
+    assert (polygons[0].ring[0].lon, polygons[0].ring[0].lat) == (-73.9, 40.6)
+
+
+def test_polygon_with_too_few_points_is_dropped():
+    body = (
+        "<Placemark><Polygon><outerBoundaryIs><LinearRing>"
+        "<coordinates>-73.9,40.6,0 -73.8,40.6,0</coordinates>"
+        "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
+    )
+    _pins, polygons, _skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert polygons == []
 
 
 def test_nameless_placemark_defaults_to_pin():
     body = "<Placemark><Point><coordinates>-73.9,40.6</coordinates></Point></Placemark>"
-    pins, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].orig_name == "Pin"
     assert (pins[0].lon, pins[0].lat) == (-73.9, 40.6)
 
@@ -48,7 +62,7 @@ def test_older_app_export_recovers_types_names_fields_and_color():
         '</Point></Placemark>'
     )
 
-    pins, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
 
     assert skipped == 0
     assert [pin.type for pin in pins] == ["TMC", "ATR", "OTHER"]
@@ -66,7 +80,7 @@ def test_unrecognized_external_kml_still_defaults_to_tmc():
         '<Placemark><name>ATR-999</name><styleUrl>#some-red-style</styleUrl>'
         '<Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark>'
     )
-    pins, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].type == "TMC"
 
 
@@ -75,7 +89,7 @@ def test_malformed_coordinates_are_skipped_and_counted():
         "<Placemark><Point><coordinates>not,numbers</coordinates></Point></Placemark>"
         "<Placemark><Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark>"
     )
-    pins, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert len(pins) == 1
     assert skipped == 1
 

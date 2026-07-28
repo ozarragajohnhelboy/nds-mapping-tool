@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { buildNames } from "../naming";
-import type { PendingPlace, Pin } from "../types";
+import type { LatLon, MapPolygon, Pin } from "../types";
 import { pinIconUrl } from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
 
@@ -10,24 +10,43 @@ interface Props {
   mapsStatus: MapsStatus;
   mapsError: string;
   pins: Pin[];
-  pendingPlace: PendingPlace | null;
+  /** Editable study-area outlines: drawn on the map or parsed from an upload. */
+  polygons: MapPolygon[];
   defaultOtherKey: string;
   /** The map's own light/dark setting — independent of the workspace theme. */
   mapTheme: "light" | "dark";
   mapView: "roadmap" | "satellite";
+  /** Click-to-place mode: a map click drops a pin at that point. */
+  dropMode: boolean;
+  /** Draw-polygon mode: click vertices, double-click (or close the ring) to finish. */
+  drawMode: boolean;
   sidebarCollapsed: boolean;
   panelOpen: boolean;
   hoveredPinId: string | null;
   focusPinId: string | null;
   focusPinSignal: number;
   onMapReady: (map: google.maps.Map) => void;
+  onMapClick: (lat: number, lon: number) => void;
   onMarkerDragState: (id: string | null) => void;
   onMarkerDragged: (id: string, lat: number, lon: number) => void;
   onMarkerClick: (id: string) => void;
+  /** A newly drawn polygon boundary is ready to become a stored area. */
+  onPolygonAdd: (ring: LatLon[]) => void;
+  /** An existing polygon's boundary changed (vertex dragged/inserted/removed). */
+  onPolygonChange: (id: string, ring: LatLon[]) => void;
+  /** Delete a whole polygon (right-click its body, or its last removable vertex). */
+  onPolygonRemove: (id: string) => void;
 }
 
 const US_CENTER = { lat: 39.8283, lng: -98.5795 };
-const PIN_FOCUS_ZOOM = 17;
+// One Google Maps zoom level = 2x magnification, so 18 is roughly twice as
+// close as 17 — street level, close enough to read the kerb the pin sits on.
+const PIN_FOCUS_ZOOM = 18;
+
+// Uploaded study areas are drawn in the app's TMC-polygon accent so they read
+// as native to Google Earth's yellow squares, but translucent and unclickable.
+const POLYGON_STROKE = "#e7ad4a";
+const POLYGON_FILL = "#f2c56f";
 
 const googleMapType = (view: "roadmap" | "satellite"): google.maps.MapTypeId =>
   view === "satellite"
@@ -59,30 +78,50 @@ export function MapCanvas({
   mapsStatus,
   mapsError,
   pins,
-  pendingPlace,
+  polygons,
   defaultOtherKey,
   mapTheme,
   mapView,
+  dropMode,
+  drawMode,
   sidebarCollapsed,
   panelOpen,
   hoveredPinId,
   focusPinId,
   focusPinSignal,
   onMapReady,
+  onMapClick,
   onMarkerDragState,
   onMarkerDragged,
   onMarkerClick,
+  onPolygonAdd,
+  onPolygonChange,
+  onPolygonRemove,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
   const markersRef = useRef(new Map<string, google.maps.Marker>());
-  const tempMarkerRef = useRef<google.maps.Marker | null>(null);
+  // Editable polygon overlays, keyed by polygon id so a vertex being dragged is
+  // reconciled in place instead of being torn down and rebuilt on every edit.
+  const polygonOverlaysRef = useRef(new Map<string, google.maps.Polygon>());
+  // In-progress polygon being traced in draw mode: the committed corners plus
+  // the live preview line and vertex dots that visualise them.
+  const draftRef = useRef<LatLon[]>([]);
+  const draftLineRef = useRef<google.maps.Polyline | null>(null);
+  const draftDotsRef = useRef<google.maps.Marker[]>([]);
+  // Whether polygons should have been framed yet — only an import (0 → N with no
+  // pins) fits the camera; interactive drawing/editing never moves it.
+  const polygonsFramedRef = useRef(false);
   const focusAnimationRef = useRef<number | null>(null);
   const pulseAnimationRef = useRef<number | null>(null);
   const pulseCircleRef = useRef<google.maps.Circle | null>(null);
   const pulseDelayRef = useRef<number | null>(null);
   const markerRevealAnimationRef = useRef<number | null>(null);
   const previousPanelOpenRef = useRef(false);
+
+  // Latest polygons for camera-fit math, without re-running marker sync.
+  const polygonsRef = useRef(polygons);
+  polygonsRef.current = polygons;
 
   // Keep latest callbacks available to marker listeners without re-binding.
   const dragRef = useRef(onMarkerDragged);
@@ -91,6 +130,14 @@ export function MapCanvas({
   clickRef.current = onMarkerClick;
   const dragStateRef = useRef(onMarkerDragState);
   dragStateRef.current = onMarkerDragState;
+  const mapClickRef = useRef(onMapClick);
+  mapClickRef.current = onMapClick;
+  const polygonAddRef = useRef(onPolygonAdd);
+  polygonAddRef.current = onPolygonAdd;
+  const polygonChangeRef = useRef(onPolygonChange);
+  polygonChangeRef.current = onPolygonChange;
+  const polygonRemoveRef = useRef(onPolygonRemove);
+  polygonRemoveRef.current = onPolygonRemove;
 
   // Create the map once Google Maps is ready.
   useEffect(() => {
@@ -119,6 +166,28 @@ export function MapCanvas({
     mapRef.current?.setMapTypeId(googleMapType(mapView));
   }, [mapView, mapsStatus]);
 
+  // Both click-to-place and draw modes want a crosshair. Own the cursor in one
+  // place so switching between the two never leaves the other's effect resetting
+  // it back to the default in a later pass.
+  useEffect(() => {
+    mapRef.current?.setOptions({
+      draggableCursor: dropMode || drawMode ? "crosshair" : null,
+    });
+  }, [dropMode, drawMode, mapsStatus]);
+
+  // Click-to-place mode: a map-click listener that hands the clicked coordinates
+  // back to the parent (which reverse-geocodes them into a pending pin). The
+  // listener is bound only while the mode is on.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (!dropMode) return;
+    const listener = map.addListener("click", (event: google.maps.MapMouseEvent) => {
+      if (event.latLng) mapClickRef.current(event.latLng.lat(), event.latLng.lng());
+    });
+    return () => listener.remove();
+  }, [dropMode, mapsStatus]);
+
   // The map container grows when the setup sidebar is hidden. Refresh Google
   // Maps after the layout transition and preserve the current geographic view.
   useEffect(() => {
@@ -143,6 +212,9 @@ export function MapCanvas({
     if (!map || currentPins.length === 0) return;
     const bounds = new google.maps.LatLngBounds();
     currentPins.forEach((p) => bounds.extend({ lat: p.lat, lng: p.lon }));
+    polygonsRef.current.forEach((poly) =>
+      poly.ring.forEach((pt) => bounds.extend({ lat: pt.lat, lng: pt.lon })),
+    );
     map.fitBounds(bounds);
     if (currentPins.length === 1) {
       google.maps.event.addListenerOnce(map, "bounds_changed", () => {
@@ -162,7 +234,6 @@ export function MapCanvas({
     if (!map) return;
     const markers = markersRef.current;
     const seen = new Set<string>();
-    let structuralChange = false;
     const newMarkers: google.maps.Marker[] = [];
     const currentNames = buildNames(pins);
 
@@ -190,6 +261,14 @@ export function MapCanvas({
           marker.setZIndex(google.maps.Marker.MAX_ZINDEX + 2);
           dragStateRef.current(pin.id);
         });
+        // Report position continuously, not only on release, so the coordinate
+        // readout in the pin list tracks the marker as it moves. The reconcile
+        // branch below compares against the marker's own position, so feeding
+        // these straight back in cannot fight the gesture.
+        marker.addListener("drag", () => {
+          const position = marker.getPosition();
+          if (position) dragRef.current(pin.id, position.lat(), position.lng());
+        });
         marker.addListener("dragend", () => {
           const position = marker.getPosition();
           if (position) dragRef.current(pin.id, position.lat(), position.lng());
@@ -198,7 +277,6 @@ export function MapCanvas({
         });
         marker.addListener("click", () => clickRef.current(pin.id));
         markers.set(pin.id, marker);
-        structuralChange = true;
       } else {
         existing.setIcon(pinIconUrl(pin, defaultOtherKey));
         existing.setTitle(currentName);
@@ -217,7 +295,6 @@ export function MapCanvas({
       if (!seen.has(id)) {
         marker.setMap(null);
         markers.delete(id);
-        structuralChange = true;
       }
     }
 
@@ -245,13 +322,236 @@ export function MapCanvas({
       }
     }
 
-    if (structuralChange) fitAllPins(pins);
+    // Frame the whole set only for bulk changes (an import) or the very first
+    // pin. A single interactive add — a search pick or a map click — is instead
+    // framed by the parent's focus animation (pan + zoom to that one pin), so
+    // the map goes to the new pin rather than zooming out to fit everything.
+    // Deletions leave the camera where it is.
+    if (newMarkers.length > 1 || (newMarkers.length === 1 && pins.length === 1)) {
+      fitAllPins(pins);
+    }
   }
 
   useEffect(() => {
     syncMarkers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pins, mapsStatus]);
+
+  // Read a Google polygon's current boundary back into the app's LatLon shape.
+  function readRing(overlay: google.maps.Polygon): LatLon[] {
+    return overlay
+      .getPath()
+      .getArray()
+      .map((point) => ({ lat: point.lat(), lon: point.lng() }));
+  }
+
+  function ringsEqual(a: LatLon[], b: LatLon[]): boolean {
+    if (a.length !== b.length) return false;
+    return a.every(
+      (pt, i) =>
+        Math.abs(pt.lat - b[i].lat) < 1e-9 && Math.abs(pt.lon - b[i].lon) < 1e-9,
+    );
+  }
+
+  // Wire an editable polygon so every boundary change flows back to app state.
+  // The three MVCArray events cover Google's built-in editing gestures: dragging
+  // a vertex (set_at), dragging a mid-edge handle to add one (insert_at), and
+  // right-clicking a vertex to drop it (remove_at).
+  function attachPathListeners(id: string, overlay: google.maps.Polygon) {
+    const emit = () => polygonChangeRef.current(id, readRing(overlay));
+    const path = overlay.getPath();
+    path.addListener("set_at", emit);
+    path.addListener("insert_at", emit);
+    path.addListener("remove_at", emit);
+  }
+
+  function attachPolygonListeners(id: string, overlay: google.maps.Polygon) {
+    attachPathListeners(id, overlay);
+    // QGIS-style editing: right-click a vertex to drop it (never below a
+    // triangle), or right-click the area's fill to remove the whole polygon.
+    // An edge right-click is ignored so a stray click never deletes an area.
+    overlay.addListener("rightclick", (event: google.maps.PolyMouseEvent) => {
+      const path = overlay.getPath();
+      if (event.vertex != null) {
+        if (path.getLength() > 3) path.removeAt(event.vertex);
+      } else if (event.edge == null) {
+        polygonRemoveRef.current(id);
+      }
+    });
+  }
+
+  // Reconcile editable polygon overlays with the polygons array. Like the marker
+  // sync, overlays are created/removed only as ids appear/disappear; a boundary
+  // that changed off the map (rare) is pushed in place, but the common case — an
+  // edit that originated from the overlay itself — already matches and is left
+  // untouched so the live drag is never interrupted.
+  function syncPolygons() {
+    const map = mapRef.current;
+    if (!map) return;
+    const overlays = polygonOverlaysRef.current;
+    const seen = new Set<string>();
+
+    for (const polygon of polygons) {
+      seen.add(polygon.id);
+      const existing = overlays.get(polygon.id);
+      if (!existing) {
+        const overlay = new google.maps.Polygon({
+          map,
+          paths: polygon.ring.map((pt) => ({ lat: pt.lat, lng: pt.lon })),
+          editable: true,
+          // Non-clickable while placing/drawing so a click inside an area falls
+          // through to the map instead of being swallowed by the polygon.
+          clickable: !dropMode && !drawMode,
+          strokeColor: POLYGON_STROKE,
+          strokeOpacity: 0.9,
+          strokeWeight: 2,
+          fillColor: POLYGON_FILL,
+          fillOpacity: 0.18,
+          zIndex: 1,
+        });
+        attachPolygonListeners(polygon.id, overlay);
+        overlays.set(polygon.id, overlay);
+      } else if (!ringsEqual(readRing(existing), polygon.ring)) {
+        // setPath swaps the underlying MVCArray, so re-bind its edit listeners.
+        google.maps.event.clearInstanceListeners(existing.getPath());
+        existing.setPath(polygon.ring.map((pt) => ({ lat: pt.lat, lng: pt.lon })));
+        attachPathListeners(polygon.id, existing);
+      }
+    }
+
+    for (const [id, overlay] of overlays) {
+      if (!seen.has(id)) {
+        google.maps.event.clearInstanceListeners(overlay);
+        overlay.setMap(null);
+        overlays.delete(id);
+      }
+    }
+
+    // Frame the areas only when they first arrive from an import (no pins to
+    // drive the camera) — never while the user is drawing or editing them.
+    if (polygons.length === 0) {
+      polygonsFramedRef.current = false;
+    } else if (!polygonsFramedRef.current && pins.length === 0 && !drawMode) {
+      const bounds = new google.maps.LatLngBounds();
+      polygons.forEach((polygon) =>
+        polygon.ring.forEach((pt) => bounds.extend({ lat: pt.lat, lng: pt.lon })),
+      );
+      map.fitBounds(bounds);
+      polygonsFramedRef.current = true;
+    }
+  }
+
+  useEffect(() => {
+    syncPolygons();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polygons, mapsStatus]);
+
+  // Placing a pin or tracing a new area must be able to click "through" existing
+  // areas, so their fills stop intercepting clicks while either mode is active.
+  // Vertex handles stay draggable throughout — only body clicks are gated.
+  useEffect(() => {
+    polygonOverlaysRef.current.forEach((overlay) =>
+      overlay.setOptions({ clickable: !dropMode && !drawMode }),
+    );
+  }, [dropMode, drawMode, mapsStatus]);
+
+  // Tear down the in-progress ring and its preview overlays.
+  function clearDraft() {
+    draftRef.current = [];
+    draftLineRef.current?.setMap(null);
+    draftLineRef.current = null;
+    draftDotsRef.current.forEach((dot) => dot.setMap(null));
+    draftDotsRef.current = [];
+  }
+
+  // Redraw the preview: a line through the committed corners (optionally trailing
+  // a rubber-band segment to the cursor) plus a dot on each corner.
+  function renderDraft(cursor?: google.maps.LatLng) {
+    const map = mapRef.current;
+    if (!map) return;
+    const corners = draftRef.current.map((p) => ({ lat: p.lat, lng: p.lon }));
+    if (!draftLineRef.current) {
+      draftLineRef.current = new google.maps.Polyline({
+        map,
+        clickable: false,
+        strokeColor: POLYGON_STROKE,
+        strokeOpacity: 0.95,
+        strokeWeight: 2,
+        zIndex: 5,
+      });
+    }
+    draftLineRef.current.setPath(cursor ? [...corners, cursor] : corners);
+
+    const dots = draftDotsRef.current;
+    while (dots.length < corners.length) {
+      dots.push(
+        new google.maps.Marker({
+          map,
+          clickable: false,
+          zIndex: 6,
+          icon: {
+            path: google.maps.SymbolPath.CIRCLE,
+            scale: 5,
+            fillColor: "#ffffff",
+            fillOpacity: 1,
+            strokeColor: POLYGON_STROKE,
+            strokeWeight: 2,
+          },
+        }),
+      );
+    }
+    while (dots.length > corners.length) dots.pop()?.setMap(null);
+    dots.forEach((dot, i) => dot.setPosition(corners[i]));
+  }
+
+  // Close the traced ring into a stored polygon. A double-click finishes by way
+  // of two same-spot clicks, so any trailing near-duplicate corners it left are
+  // stripped first. Fewer than three corners is not a polygon — just discarded.
+  function finishDraft() {
+    const ring = draftRef.current.slice();
+    const same = (a: LatLon, b: LatLon) =>
+      Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lon - b.lon) < 1e-6;
+    while (ring.length >= 2 && same(ring[ring.length - 1], ring[ring.length - 2])) {
+      ring.pop();
+    }
+    clearDraft();
+    if (ring.length >= 3) polygonAddRef.current(ring);
+  }
+
+  // Draw-polygon mode (QGIS-style, hand-rolled): left-click drops a corner, the
+  // cursor trails a rubber-band edge, and right-click / Enter / double-click
+  // closes the ring. Several areas can be traced in a row; Esc (handled by the
+  // parent) flips the mode off, and the cleanup here abandons a half-drawn ring.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapsStatus !== "ready" || !drawMode) return;
+
+    map.setOptions({ disableDoubleClickZoom: true });
+
+    const listeners = [
+      map.addListener("click", (event: google.maps.MapMouseEvent) => {
+        if (!event.latLng) return;
+        draftRef.current.push({ lat: event.latLng.lat(), lon: event.latLng.lng() });
+        renderDraft();
+      }),
+      map.addListener("mousemove", (event: google.maps.MapMouseEvent) => {
+        if (event.latLng && draftRef.current.length > 0) renderDraft(event.latLng);
+      }),
+      map.addListener("rightclick", () => finishDraft()),
+      map.addListener("dblclick", () => finishDraft()),
+    ];
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Enter") finishDraft();
+    };
+    window.addEventListener("keydown", onKey);
+
+    return () => {
+      listeners.forEach((listener) => listener.remove());
+      window.removeEventListener("keydown", onKey);
+      map.setOptions({ disableDoubleClickZoom: false });
+      clearDraft();
+    };
+  }, [drawMode, mapsStatus]);
 
   // The drawer overlays the right side of the map. Shift the camera just
   // enough that the geographic center remains centered in the visible area.
@@ -393,27 +693,16 @@ export function MapCanvas({
     if (pulseAnimationRef.current !== null) window.cancelAnimationFrame(pulseAnimationRef.current);
     if (pulseDelayRef.current !== null) window.clearTimeout(pulseDelayRef.current);
     pulseCircleRef.current?.setMap(null);
+    polygonOverlaysRef.current.forEach((overlay) => {
+      google.maps.event.clearInstanceListeners(overlay);
+      overlay.setMap(null);
+    });
+    draftLineRef.current?.setMap(null);
+    draftDotsRef.current.forEach((dot) => dot.setMap(null));
     if (markerRevealAnimationRef.current !== null) {
       window.cancelAnimationFrame(markerRevealAnimationRef.current);
     }
   }, []);
-
-  // Temporary marker + zoom for a place picked in the search box.
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    tempMarkerRef.current?.setMap(null);
-    tempMarkerRef.current = null;
-    if (pendingPlace) {
-      map.setCenter({ lat: pendingPlace.lat, lng: pendingPlace.lon });
-      map.setZoom(17);
-      tempMarkerRef.current = new google.maps.Marker({
-        position: { lat: pendingPlace.lat, lng: pendingPlace.lon },
-        map,
-        title: pendingPlace.name,
-      });
-    }
-  }, [pendingPlace, mapsStatus]);
 
   return (
     <div className="map-canvas">
@@ -442,13 +731,13 @@ export function MapCanvas({
         </div>
       )}
 
-      {mapsStatus === "ready" && pins.length === 0 && !pendingPlace && (
+      {mapsStatus === "ready" && pins.length === 0 && (
         <div className="map-overlay map-overlay-passive">
           <div className="map-overlay-card map-empty-state">
             <IconPin size={22} />
             <strong>No pins yet</strong>
             <ol>
-              <li>Search an intersection and add a pin, or</li>
+              <li>Search an address up top and add a pin, or</li>
               <li>drop a KMZ / KML / CSV in the sidebar, then</li>
               <li>tag pins &amp; export your KMZ.</li>
             </ol>
