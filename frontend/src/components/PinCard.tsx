@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
 import { pinAccentHex } from "../types";
@@ -50,6 +51,33 @@ export function PinCard({
 }: Props) {
   const accent = pinAccentHex(pin, presets, defaultOtherKey);
 
+  // Which half of the coordinate readout just changed, so dragging the marker on
+  // the map lights up latitude for vertical movement and longitude for
+  // horizontal — and both when the drag runs diagonally.
+  const [moving, setMoving] = useState({ lat: false, lon: false });
+  const lastCoord = useRef({ lat: pin.lat, lon: pin.lon });
+  const settleRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const latMoved = lastCoord.current.lat !== pin.lat;
+    const lonMoved = lastCoord.current.lon !== pin.lon;
+    lastCoord.current = { lat: pin.lat, lon: pin.lon };
+    if (!latMoved && !lonMoved) return;
+    // Replaced rather than accumulated: the highlight follows the direction of
+    // the latest movement, so a drag that turns from vertical to horizontal
+    // hands the emphasis over instead of leaving both lit for the rest of it.
+    setMoving({ lat: latMoved, lon: lonMoved });
+    if (settleRef.current) window.clearTimeout(settleRef.current);
+    settleRef.current = window.setTimeout(() => setMoving({ lat: false, lon: false }), 480);
+  }, [pin.lat, pin.lon]);
+
+  useEffect(
+    () => () => {
+      if (settleRef.current) window.clearTimeout(settleRef.current);
+    },
+    [],
+  );
+
   return (
     <div
       className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""} ${
@@ -85,7 +113,13 @@ export function PinCard({
             </div>
           )}
           <div className="coord-text">
-            {pin.lat.toFixed(6)}, {pin.lon.toFixed(6)}
+            <span className={`coord-part ${moving.lat ? "is-moving" : ""}`}>
+              {pin.lat.toFixed(6)}
+            </span>
+            {", "}
+            <span className={`coord-part ${moving.lon ? "is-moving" : ""}`}>
+              {pin.lon.toFixed(6)}
+            </span>
           </div>
         </div>
         <button

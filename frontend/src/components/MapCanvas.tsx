@@ -261,6 +261,14 @@ export function MapCanvas({
           marker.setZIndex(google.maps.Marker.MAX_ZINDEX + 2);
           dragStateRef.current(pin.id);
         });
+        // Report position continuously, not only on release, so the coordinate
+        // readout in the pin list tracks the marker as it moves. The reconcile
+        // branch below compares against the marker's own position, so feeding
+        // these straight back in cannot fight the gesture.
+        marker.addListener("drag", () => {
+          const position = marker.getPosition();
+          if (position) dragRef.current(pin.id, position.lat(), position.lng());
+        });
         marker.addListener("dragend", () => {
           const position = marker.getPosition();
           if (position) dragRef.current(pin.id, position.lat(), position.lng());

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { AppConfig, Pin, PinType, RegionInfo } from "../types";
+import { pinAccentHex } from "../types";
 import { buildNames } from "../naming";
 import { PinCard } from "./PinCard";
 import { IconTrash, IconX } from "./icons";
@@ -32,26 +34,86 @@ interface DragInfo {
   id: string;
   from: number;
   startY: number;
-  /** Height (incl. inter-card gap) the dragged card frees when it leaves. */
-  span: number;
   /** Vertical midpoint of each card, in viewport coords, at drag start. */
   mids: number[];
+  /** Top edge and height of each card, in viewport coords, at drag start. */
+  tops: number[];
+  heights: number[];
+  /** List scroll/geometry at drag start, to place the preview and track scroll. */
+  listScroll: number;
+  listLeft: number;
+  listWidth: number;
   moved: boolean;
+}
+
+/** The floating preview finishing its flight into the dropped card's slot. */
+interface DropChip {
+  id: string;
+  left: number;
+  width: number;
+  y: number;
+  target: number;
+  ms: number;
 }
 
 /** Matches the .pin-card margin-bottom in styles.css. */
 const CARD_GAP = 10;
 /** Pointer travel before a press becomes a drag (so clicks still focus). */
 const DRAG_THRESHOLD = 4;
+/** Offset from a slot's top to the middle of its card header — the chip is
+ *  centred on its own `top`, so this is where the drop flight aims. */
+const CHIP_CENTRE = 30;
+/** Distance from a list edge at which dragging starts auto-scrolling, and the
+ *  fastest it may scroll (px per frame) once the pointer is hard against it. */
+const EDGE_ZONE = 64;
+const MAX_SCROLL_SPEED = 16;
+// Drop timing follows Atlassian's react-beautiful-dnd, which tuned these by
+// hand: a weighted "drop" curve whose duration scales with distance travelled,
+// so a nudge settles fast and a long move keeps its sense of mass.
+const DROP_EASE = "cubic-bezier(0.2, 1, 0.1, 1)";
+const DROP_MIN_MS = 330;
+const DROP_MAX_MS = 550;
+/** The curve neighbours use to slide out of the way, also from react-beautiful-dnd. */
+const SHIFT_TRANSITION = "transform 200ms cubic-bezier(0.2, 0, 0, 1)";
+
+/** Distance-scaled drop duration, clamped to the reference min/max. */
+function dropDuration(distance: number): number {
+  return Math.min(DROP_MAX_MS, DROP_MIN_MS + Math.abs(distance) * 0.4);
+}
 
 /** Where the dragged card would land: number of other cards whose midpoint is
  *  above the pointer. */
-function targetIndex(info: DragInfo, clientY: number): number {
+function targetIndex(info: DragInfo, y: number): number {
   let count = 0;
   for (let i = 0; i < info.mids.length; i++) {
-    if (i !== info.from && info.mids[i] < clientY) count++;
+    if (i !== info.from && info.mids[i] < y) count++;
   }
   return count;
+}
+
+/**
+ * Top edge every card would occupy — in drag-start viewport coords — if the drag
+ * landed at index `to`. Laid out from real per-card heights rather than one
+ * shared span, because TMC/ATR/OTHER cards are different heights and an averaged
+ * span makes the gap drift out of true on a mixed list.
+ */
+function layoutFor(info: DragInfo, to: number): number[] {
+  const n = info.tops.length;
+  const others: number[] = [];
+  for (let i = 0; i < n; i++) if (i !== info.from) others.push(i);
+  const order = [...others.slice(0, to), info.from, ...others.slice(to)];
+  const next = new Array<number>(n);
+  let y = info.tops[0];
+  for (const idx of order) {
+    next[idx] = y;
+    y += info.heights[idx] + CARD_GAP;
+  }
+  return next;
+}
+
+/** Auto-scroll speed for a pointer `depth` px into the list's edge zone. */
+function edgeSpeed(depth: number): number {
+  return Math.min(MAX_SCROLL_SPEED, Math.max(1, (depth / EDGE_ZONE) * MAX_SCROLL_SPEED));
 }
 
 export function PinPanel({
@@ -88,13 +150,18 @@ export function PinPanel({
     }
   }, [selectedCount, allSelected]);
 
-  // Pointer-drag reordering: the card follows the pointer while the others slide
-  // aside to open the gap it will drop into. dragId drives styling; dragY (the
-  // live pointer Y) drives the follow transform. dragRef holds the static setup.
+  // Pointer-drag reordering. The card itself never leaves the list: it stays in
+  // flow as a dashed landing slot that slides to wherever the drop would go,
+  // while a compact preview chip follows the pointer. Keeping the tall, form-
+  // heavy card out of the pointer layer is what makes the drag feel light.
   const [dragId, setDragId] = useState<string | null>(null);
   const [dragY, setDragY] = useState(0);
-  const [settling, setSettling] = useState(false);
+  // How far the list has auto-scrolled since the drag began. Card measurements
+  // are frozen at drag start, so this converts live pointer Y back into them.
+  const [scrollShift, setScrollShift] = useState(0);
+  const [dropChip, setDropChip] = useState<DropChip | null>(null);
   const dragRef = useRef<DragInfo | null>(null);
+  const chipRef = useRef<HTMLDivElement>(null);
   // A completed drag ends in a click event we must swallow (so the drop doesn't
   // also focus the pin on the map).
   const suppressClickRef = useRef(false);
@@ -103,43 +170,146 @@ export function PinPanel({
   pinsRef.current = pins;
   const onMovePinRef = useRef(onMovePin);
   onMovePinRef.current = onMovePin;
+  const pointerYRef = useRef(0);
+  const autoScrollRef = useRef<number | null>(null);
+
+  const stopAutoScroll = useCallback(() => {
+    if (autoScrollRef.current !== null) {
+      cancelAnimationFrame(autoScrollRef.current);
+      autoScrollRef.current = null;
+    }
+  }, []);
+
+  // Runs every frame for the life of the drag: scrolls the list when the pointer
+  // sits in an edge zone, so a pin can be moved further than one screenful.
+  const autoScrollStep = useCallback(() => {
+    const info = dragRef.current;
+    const list = listRef.current;
+    if (!info || !info.moved || !list) {
+      autoScrollRef.current = null;
+      return;
+    }
+    const rect = list.getBoundingClientRect();
+    const y = pointerYRef.current;
+    let delta = 0;
+    if (y < rect.top + EDGE_ZONE) delta = -edgeSpeed(rect.top + EDGE_ZONE - y);
+    else if (y > rect.bottom - EDGE_ZONE) delta = edgeSpeed(y - (rect.bottom - EDGE_ZONE));
+    if (delta !== 0) {
+      const before = list.scrollTop;
+      list.scrollTop = before + delta;
+      // Only re-render when the scroll actually moved — at either end it won't.
+      if (list.scrollTop !== before) setScrollShift(list.scrollTop - info.listScroll);
+    }
+    autoScrollRef.current = requestAnimationFrame(autoScrollStep);
+  }, []);
 
   // Stable identities (empty deps) so add/removeEventListener always pair up —
   // every value they touch is a ref or a stable state setter.
-  const handleMove = useCallback((event: PointerEvent) => {
-    const info = dragRef.current;
-    if (!info) return;
-    if (!info.moved) {
-      if (Math.abs(event.clientY - info.startY) < DRAG_THRESHOLD) return;
-      info.moved = true;
-      suppressClickRef.current = true;
-      setDragId(info.id);
-    }
-    event.preventDefault(); // stop text selection while dragging
-    setDragY(event.clientY);
-  }, []);
+  const handleMove = useCallback(
+    (event: PointerEvent) => {
+      const info = dragRef.current;
+      if (!info) return;
+      pointerYRef.current = event.clientY;
+      if (!info.moved) {
+        if (Math.abs(event.clientY - info.startY) < DRAG_THRESHOLD) return;
+        info.moved = true;
+        suppressClickRef.current = true;
+        setDragId(info.id);
+        if (autoScrollRef.current === null) {
+          autoScrollRef.current = requestAnimationFrame(autoScrollStep);
+        }
+      }
+      event.preventDefault(); // stop text selection while dragging
+      setDragY(event.clientY);
+    },
+    [autoScrollStep],
+  );
 
   const handleUp = useCallback(
     (event: PointerEvent) => {
       const info = dragRef.current;
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
+      stopAutoScroll();
       dragRef.current = null;
-      if (info?.moved) {
-        const to = targetIndex(info, event.clientY);
-        if (to !== info.from) onMovePinRef.current(info.from, to);
-        // Snap the cards into their final places without animating the reorder,
-        // then re-enable transitions for future hovers/drags.
-        setSettling(true);
-        requestAnimationFrame(() =>
-          requestAnimationFrame(() => setSettling(false)),
-        );
-        window.setTimeout(() => (suppressClickRef.current = false), 0);
+      if (!info?.moved) {
+        setDragId(null);
+        return;
       }
+      const list = listRef.current;
+      const shift = list ? list.scrollTop - info.listScroll : 0;
+      const to = targetIndex(info, event.clientY + shift);
+      // Send the preview chip flying into the slot it was hovering over, rather
+      // than letting it blink out — the flight is what makes the drop land.
+      const projected = layoutFor(info, to)[info.from] - shift + CHIP_CENTRE;
+      const slotTop = Number.isFinite(projected) ? projected : event.clientY;
+      setDropChip({
+        id: info.id,
+        left: info.listLeft,
+        width: info.listWidth,
+        y: event.clientY,
+        target: slotTop,
+        ms: dropDuration(slotTop - event.clientY),
+      });
+
+      // FLIP: record where every card is drawn right now, reorder the underlying
+      // array, then once React has laid the cards out in their real final slots,
+      // invert each one back to its "First" position and let it transition to
+      // zero. The cards have mostly slid there already during the drag, so this
+      // is what absorbs the reflow when renumbering changes a card's height.
+      const firstTops = new Map<string, number>();
+      if (list) {
+        list.querySelectorAll<HTMLElement>("[data-pin-id]").forEach((el) => {
+          firstTops.set(el.dataset.pinId!, el.getBoundingClientRect().top);
+        });
+      }
+      if (to !== info.from) onMovePinRef.current(info.from, to);
       setDragId(null);
+      setScrollShift(0);
+      requestAnimationFrame(() => {
+        const settled = listRef.current;
+        if (!settled) return;
+        settled.querySelectorAll<HTMLElement>("[data-pin-id]").forEach((el) => {
+          const first = firstTops.get(el.dataset.pinId!);
+          if (first === undefined) return;
+          const delta = first - el.getBoundingClientRect().top;
+          if (Math.abs(delta) < 0.5) return;
+          const ms = dropDuration(delta);
+          el.style.transition = "none";
+          el.style.transform = `translateY(${delta}px)`;
+          el.getBoundingClientRect(); // force reflow before un-inverting
+          el.style.transition = `transform ${ms}ms ${DROP_EASE}`;
+          el.style.transform = "";
+          window.setTimeout(() => {
+            el.style.transition = "";
+          }, ms);
+        });
+      });
+      window.setTimeout(() => (suppressClickRef.current = false), 0);
     },
-    [handleMove],
+    [handleMove, stopAutoScroll],
   );
+
+  // Fly the dropped preview into its slot, then unmount it. The flight is driven
+  // by mutating `top` rather than re-setting state: feeding the new position back
+  // through `dropChip` would re-run this effect, and its cleanup would cancel the
+  // very timeout meant to end the flight — one non-finite coordinate and that
+  // becomes an unbounded render loop.
+  useEffect(() => {
+    if (!dropChip) return;
+    const el = chipRef.current;
+    let raf = 0;
+    if (el && Number.isFinite(dropChip.target)) {
+      raf = requestAnimationFrame(() => {
+        el.style.top = `${dropChip.target}px`;
+      });
+    }
+    const timer = window.setTimeout(() => setDropChip(null), dropChip.ms + 40);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+    };
+  }, [dropChip]);
 
   const beginDrag = (id: string, event: ReactPointerEvent) => {
     if (event.button !== 0) return; // left button only
@@ -151,38 +321,53 @@ export function PinPanel({
     const from = pinsRef.current.findIndex((p) => p.id === id);
     const cards = Array.from(list.querySelectorAll<HTMLElement>("[data-pin-id]"));
     if (from < 0 || cards.length !== pinsRef.current.length) return;
+    // Measured plainly, with no attempt to suspend the cards' `content-visibility`
+    // first: toggling that while forcing synchronous layout crashes the Chrome
+    // renderer, and this runs on every pointerdown, plain clicks included. Cards
+    // scrolled far out of view may therefore report their `contain-intrinsic-size`
+    // placeholder rather than a true height — `auto` means the browser reuses the
+    // last real size it saw, so this only bites for cards never yet on screen.
     const rects = cards.map((card) => card.getBoundingClientRect());
+    const listRect = list.getBoundingClientRect();
+    pointerYRef.current = event.clientY;
+    setScrollShift(0);
     dragRef.current = {
       id,
       from,
       startY: event.clientY,
-      span: rects[from].height + CARD_GAP,
       mids: rects.map((r) => r.top + r.height / 2),
+      tops: rects.map((r) => r.top),
+      heights: rects.map((r) => r.height),
+      listScroll: list.scrollTop,
+      listLeft: listRect.left + 12, // list padding, so the chip lines up with the cards
+      listWidth: listRect.width - 24,
       moved: false,
     };
     window.addEventListener("pointermove", handleMove);
     window.addEventListener("pointerup", handleUp);
   };
 
-  // Transform a card gets during a drag: the dragged one tracks the pointer; the
-  // others slide by one card-span to open the gap it will drop into.
-  const dragStyleFor = (index: number, id: string): CSSProperties => {
-    const info = dragRef.current;
-    if (!info || dragId === null) return {};
-    if (id === dragId) {
-      return {
-        transform: `translateY(${dragY - info.startY}px)`,
-        transition: "none",
-        position: "relative",
-        zIndex: 30,
-        cursor: "grabbing",
-      };
-    }
-    let shift = 0;
-    if (index > info.from && dragY > info.mids[index]) shift = -info.span;
-    else if (index < info.from && dragY < info.mids[index]) shift = info.span;
-    return { transform: `translateY(${shift}px)`, position: "relative" };
+  // Live drag geometry, recomputed each render from the frozen measurements.
+  const active = dragId ? dragRef.current : null;
+  const layout = active ? layoutFor(active, targetIndex(active, dragY + scrollShift)) : null;
+
+  // Every card — the dragged one included — sits at its projected slot. The
+  // dragged card's slot is what the chip is aiming at, so it must move too.
+  const dragStyleFor = (index: number): CSSProperties => {
+    if (!active || !layout) return {};
+    return {
+      transform: `translateY(${layout[index] - active.tops[index]}px)`,
+      transition: SHIFT_TRANSITION,
+      position: "relative",
+    };
   };
+
+  const chipIndex = active
+    ? pins.findIndex((p) => p.id === active.id)
+    : dropChip
+      ? pins.findIndex((p) => p.id === dropChip.id)
+      : -1;
+  const chipPin = chipIndex >= 0 ? pins[chipIndex] : null;
 
   // Scroll the clicked marker's card into view, flash it, then clear.
   useEffect(() => {
@@ -205,10 +390,11 @@ export function PinPanel({
     return () => {
       window.removeEventListener("pointermove", handleMove);
       window.removeEventListener("pointerup", handleUp);
+      stopAutoScroll();
     };
-  }, [handleMove, handleUp]);
+  }, [handleMove, handleUp, stopAutoScroll]);
 
-  return (
+  const panel = (
     <aside
       className={`pin-panel ${open ? "is-open" : ""}`}
       aria-label="Pin list"
@@ -246,7 +432,7 @@ export function PinPanel({
           {selectedCount} selected
         </span>
       </div>
-      <div className={`pin-panel-list ${settling ? "no-anim" : ""}`} ref={listRef}>
+      <div className={`pin-panel-list ${active ? "is-dragging-list" : ""}`} ref={listRef}>
         {pins.map((pin, index) => (
           <PinCard
             key={pin.id}
@@ -260,13 +446,18 @@ export function PinPanel({
             reordering={dragId === pin.id}
             selected={selectedIds.has(pin.id)}
             onToggleSelect={() => onToggleSelect(pin.id)}
-            dragStyle={dragStyleFor(index, pin.id)}
+            dragStyle={dragStyleFor(index)}
             onPatch={(patch) => onPatchPin(pin.id, patch)}
             onTypeChange={(type) => onTypeChange(pin.id, type)}
             onDelete={() => onDeletePin(pin.id)}
             onCommitName={onCommitNumbers}
             onDragPointerDown={(event) => beginDrag(pin.id, event)}
-            onHover={(hovered) => onPinHover(hovered ? pin.id : null)}
+            // The pointer sweeps across neighbours mid-drag; ignore the hover
+            // they report or it would strobe markers on the map.
+            onHover={(hovered) => {
+              if (dragId) return;
+              onPinHover(hovered ? pin.id : null);
+            }}
             onFocusMap={() => {
               if (suppressClickRef.current) return;
               onPinFocus(pin.id);
@@ -275,5 +466,50 @@ export function PinPanel({
         ))}
       </div>
     </aside>
+  );
+
+  return (
+    <>
+      {panel}
+      {/* Portalled to <body> deliberately. `.pin-panel` carries a transform and
+          `will-change: transform`, either of which makes it the containing block
+          for `position: fixed` descendants — so a chip rendered inside it would
+          resolve these viewport coordinates against the panel and land far off
+          screen, dragging a large blurred shadow across a promoted layer. */}
+      {chipPin &&
+        (active || dropChip) &&
+        createPortal(
+          <div
+            ref={chipRef}
+            className={`pin-drag-chip ${dropChip ? "is-landing" : ""}`}
+            aria-hidden="true"
+            style={{
+              top: active ? dragY : dropChip!.y,
+              left: active ? active.listLeft : dropChip!.left,
+              width: active ? active.listWidth : dropChip!.width,
+              transition: dropChip ? `top ${dropChip.ms}ms ${DROP_EASE}` : undefined,
+            }}
+          >
+            <span
+              className="pin-drag-chip-dot"
+              style={{
+                background: pinAccentHex(chipPin, config.otherPinPresets, config.defaultOtherKey),
+              }}
+            />
+            <span className="pin-drag-chip-body">
+              <span className="pin-drag-chip-name">{names[chipIndex]}</span>
+              {/* Same condition the card header uses — the source line is only
+                  meaningful while it still differs from the export name. */}
+              {chipPin.origName !== names[chipIndex] && (
+                <span className="pin-drag-chip-origin">Source: {chipPin.origName}</span>
+              )}
+              <span className="pin-drag-chip-coord">
+                {chipPin.lat.toFixed(6)}, {chipPin.lon.toFixed(6)}
+              </span>
+            </span>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
