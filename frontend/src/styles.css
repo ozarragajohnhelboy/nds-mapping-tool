@@ -630,7 +630,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .loaded-label { position: absolute; top: 8px; right: 8px; padding: 2px 6px; border-radius: 999px; background: var(--green); color: #fff; font: var(--fs-micro) var(--mono); letter-spacing: 0.08em; }
 
 .field-group + .field-group { margin-top: 14px; }
-.field-group > label, .extra-field > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.field-group > label, .extra-field > label, .name-field-label > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .bulk-row, .filename-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .btn-generate { width: 100%; min-height: 44px; margin-top: 16px; }
 .mini-input, .mini-select { min-height: 36px; padding-block: 7px; font-size: var(--fs-sm); }
@@ -659,7 +659,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .map-view-toggle button:hover { color: var(--ink); }
 .map-view-toggle button.is-active { background: var(--surface); color: var(--pine-800); box-shadow: 0 1px 4px rgba(10, 37, 34, 0.14); }
 .map-view-toggle button:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
-.legend-chips { display: flex; gap: 7px; }
+/* Wraps because an upload adds a fifth "Unassigned" chip to the row. */
+.legend-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
 .chip { display: inline-flex; min-height: 29px; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--ink-soft); font: var(--fs-xs) var(--mono); transition: opacity 180ms, transform 180ms var(--ease-out); }
 .chip b { color: var(--ink); font-weight: 500; }
 .chip-muted { opacity: 0.46; }
@@ -667,6 +668,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .dot-tmc { background: #f0c800; }
 .dot-atr { background: #de5757; }
 .dot-other { background: #8e55b4; }
+/* Pins uploaded from a client's file that nobody has classified yet. */
+.dot-source { background: #8a93a6; }
 /* Drawn/imported study-area polygons — matches the map's amber outline. */
 .dot-area { background: #e7ad4a; }
 
@@ -944,6 +947,10 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .pin-name { overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .pin-origin { overflow: hidden; margin-top: 2px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .coord-text { min-height: 19px; margin-top: 2px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); }
+/* Read-only provenance from the uploaded file: the folder the pin keeps in the
+   export, and the client's own note about the location. */
+.pin-source-meta { display: grid; gap: 2px; overflow: hidden; color: var(--ink-faint); font: var(--fs-micro) var(--mono); }
+.pin-source-meta > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Each half of the readout highlights on its own while the marker is dragged on
    the map, so it is visible which axis is moving: vertical movement lights the
    latitude, horizontal the longitude, diagonal both. The fixed line-height keeps
@@ -967,6 +974,12 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 /* Export-name field — the pin's final KMZ name, styled as a first-class text
    input with a leading pin glyph so it reads as the card's primary control. */
 .name-field-group { margin-top: 12px; }
+/* The label row, with the one-click swap between the name a client's file gave
+   this pin and the app's own automatic name sitting opposite it. */
+.name-field-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.name-swap-btn { max-width: 60%; overflow: hidden; margin-bottom: 6px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
+.name-swap-btn:hover { border-color: var(--amber-500); color: var(--ink); background: var(--surface); }
+.name-swap-btn:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
 .name-field { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 160ms; }
 .name-field:hover { border-color: #a7b5b0; }
 .name-field:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }

@@ -70,6 +70,10 @@ describe("withClientId", () => {
     speedRequest: true,
     otherColorKey: "red",
     otherSuffix: "",
+    sourceName: "",
+    sourceColorKey: "",
+    sourceFolder: [],
+    description: "",
   };
 
   it("adds an id and keeps every server field", () => {
@@ -145,6 +149,49 @@ describe("retypePin", () => {
       lon: pin.lon,
       origName: pin.origName,
     });
+  });
+});
+
+describe("unclassified (SOURCE) pins", () => {
+  const presets: OtherPreset[] = [
+    { key: "red", label: "Red", hex: "#E74C3C" },
+    { key: "wht", label: "White", hex: "#F2F2F2" },
+  ];
+
+  it("draw with the pushpin colour they were uploaded with", () => {
+    const pin = base({ type: "SOURCE", sourceColorKey: "wht" });
+    expect(pinIconUrl(pin, "blue")).toBe(pushpinUrl("wht"));
+    expect(pinAccentHex(pin, presets, "blue")).toBe("#F2F2F2");
+  });
+
+  it("fall back to the stock pushpin when the file's icon was unrecognized", () => {
+    const pin = base({ type: "SOURCE", sourceColorKey: "" });
+    expect(pinIconUrl(pin, "blue")).toBe(pushpinUrl("ylw"));
+    expect(pinAccentHex(pin, presets, "blue")).toBe(TYPE_ACCENTS.SOURCE);
+  });
+
+  it("keep their provenance when classified, and get it back when unassigned", () => {
+    const uploaded = base({
+      type: "SOURCE",
+      origName: "W 9th St",
+      sourceColorKey: "red",
+      sourceFolder: ["North Points"],
+      description: "Speed humps",
+    });
+
+    const classified = retypePin(uploaded, "TMC", "blue");
+    expect(classified).toMatchObject({
+      type: "TMC",
+      origName: "W 9th St",
+      sourceColorKey: "red",
+      sourceFolder: ["North Points"],
+      description: "Speed humps",
+      nameOverride: "",
+    });
+    // The classified pin draws as a TMC, not as what it arrived as.
+    expect(pinIconUrl(classified, "blue")).toBe(pushpinUrl("ylw"));
+
+    expect(retypePin(classified, "SOURCE", "blue")).toMatchObject(uploaded);
   });
 });
 

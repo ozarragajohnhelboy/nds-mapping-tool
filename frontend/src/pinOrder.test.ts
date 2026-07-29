@@ -19,6 +19,45 @@ function pin(overrides: Partial<Pin> & { type?: PinType } = {}): Pin {
 
 const namesOf = (pins: Pin[]) => buildNames(pins);
 
+describe("unclassified (SOURCE) pins keep the order they were uploaded in", () => {
+  it("does not read a street name's digits as a position", () => {
+    const pins = [
+      pin({ type: "SOURCE", origName: "Route-66" }),
+      pin({ type: "SOURCE", origName: "W 9th St" }),
+      pin({ type: "SOURCE", origName: "US-1" }),
+    ];
+    const seeded = seedSeqs(pins);
+    expect(seeded.map((p) => p.seq)).toEqual([1, 2, 3]);
+    expect(commitNumbers(seeded).map((p) => p.origName)).toEqual([
+      "Route-66",
+      "W 9th St",
+      "US-1",
+    ]);
+  });
+
+  it("leaves a client's name alone when the list renumbers", () => {
+    const pins = renumberByOrder([
+      pin({ type: "SOURCE", origName: "Route-66" }),
+      pin({ type: "TMC", nameOverride: "TMC-009" }),
+    ]);
+    expect(namesOf(pins)).toEqual(["Route-66", "TMC-001"]);
+  });
+
+  it("does move one an analyst has typed a number into", () => {
+    const pins = seedSeqs([
+      pin({ type: "SOURCE", origName: "A" }),
+      pin({ type: "SOURCE", origName: "B" }),
+      pin({ type: "SOURCE", origName: "C" }),
+    ]);
+    const edited = pins.map((p, i) => (i === 2 ? { ...p, nameOverride: "C-001" } : p));
+    expect(applyTypedNumber(edited, pins[2].id).map((p) => p.origName)).toEqual([
+      "C",
+      "A",
+      "B",
+    ]);
+  });
+});
+
 describe("commitNumbers — re-sort by number after a type change", () => {
   it("moves an edited pin to its numeric slot, keeping the others' numbers (gap allowed)", () => {
     // TMC-001, TMC-002, TMC-003 with the first renamed to TMC-004.

@@ -4,16 +4,22 @@ Every pin is exported as a point placemark only — the app never generates a
 polygon. Standard KML ExtendedData is added to every point for complete editor
 recovery:
 - Fixed style block (TMC yellow pin, ATR red/green pins, and one style per
-  stock OTHER pushpin color) — always emitted in full. A polygon style is added
-  only when there are uploaded polygons to preserve.
+  stock OTHER pushpin color) — always emitted in full, plus one style per
+  pushpin color carried in from an upload. A polygon style is added only when
+  there are uploaded polygons to preserve.
 - Every style hides its balloon, so Google Earth never surfaces the metadata
   as a clickable attribute table on the placemark.
-- One <Folder> per used type, in TMC → ATR → OTHER order, each <open>1</open>.
+- Pins that came from an uploaded file stay in the folder that file had them
+  in — rebuilt nesting and all — whatever an analyst has since done to them, so
+  a client gets their own document back. Pins created in the app are filed by
+  study type instead: one <Folder> per used type, in TMC → ATR → OTHER order.
+  Every folder is <open>1</open>.
 - Polygon overlays are re-emitted ring-for-ring, so an upload → edit → export
   round-trip preserves them, but always under the name "Untitled Polygon". One
   drawn around a pin is written directly after that pin inside its type folder;
   the rest go to a trailing "Polygons" folder.
-- Placemark ids: tmc-pin-001 / atr-pin-001 / other-pin-001, … numbered per type.
+- Placemark ids: tmc-pin-001 / atr-pin-001 / other-pin-001 / source-pin-001, …
+  numbered per type.
 """
 import io
 import json
@@ -24,6 +30,7 @@ from .constants import (
     KML_POLY_FILL,
     OTHER_PIN_PRESETS,
     PUSHPIN_URL,
+    SOURCE_PIN_FALLBACK_KEY,
 )
 from .geometry import js_num, point_in_ring
 from .models import MapPolygon, Pin
@@ -54,6 +61,11 @@ def _icon_style(style_id: str, pushpin_key: str) -> str:
     )
 
 
+def _source_key(pin: Pin) -> str:
+    """The stock pushpin an unclassified pin keeps from the file it came in on."""
+    return pin.source_color_key or SOURCE_PIN_FALLBACK_KEY
+
+
 def _point_placemark(placemark_id: str, name: str, style_url: str, pin: Pin) -> str:
     # Google Earth preserves standard KML ExtendedData. Keeping the complete
     # editor state here makes a generated KMZ a lossless, portable project
@@ -62,8 +74,16 @@ def _point_placemark(placemark_id: str, name: str, style_url: str, pin: Pin) -> 
     metadata_json = esc_xml(
         json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
     )
+    # An uploaded note about the location belongs to the client, so it is
+    # written back as a real <description> rather than only as our metadata.
+    description = (
+        f"<description>{esc_xml(pin.description)}</description>"
+        if pin.description
+        else ""
+    )
     return (
         f'<Placemark id="{placemark_id}"><name>{esc_xml(name)}</name>'
+        f"{description}"
         f"<styleUrl>{style_url}</styleUrl>"
         f'<ExtendedData><Data name="ndsMappingToolPin"><value>{metadata_json}</value>'
         f"</Data></ExtendedData>"
@@ -114,6 +134,46 @@ def _attach_polygons(
     return owned, loose
 
 
+def _folder_path(pin: Pin) -> tuple[str, ...] | None:
+    """Where this pin is filed: its uploaded folder, else None for a type folder.
+
+    An unclassified pin that arrived at the top of its file has no folder of
+    either kind and is written at document level, exactly as it came in.
+    """
+    parts = tuple(part for part in pin.source_folder if part.strip())
+    if parts:
+        return parts
+    return () if pin.type == "SOURCE" else None
+
+
+def _render_folders(chunks: dict[tuple[str, ...], str]) -> str:
+    """Render an ordered {folder path: placemarks} map as nested <Folder>s.
+
+    Paths arrive flat ("Project/North"), so every missing intermediate level is
+    filled in first — an inserted parent lands ahead of its children, which is
+    what makes one ordered pass enough to emit the tree.
+    """
+    tree: dict[tuple[str, ...], str] = {}
+    for path, body in chunks.items():
+        for depth in range(1, len(path)):
+            tree.setdefault(path[:depth], "")
+        tree[path] = tree.get(path, "") + body
+
+    def render(parent: tuple[str, ...]) -> str:
+        out = ""
+        for path, body in tree.items():
+            if len(path) == len(parent) + 1 and path[:-1] == parent:
+                out += (
+                    f"<Folder><name>{esc_xml(path[-1])}</name><open>1</open>"
+                    f"{body}{render(path)}</Folder>"
+                )
+        return out
+
+    # Anything filed at document level comes first, above the folders — the
+    # order Google Earth reads a file in.
+    return tree.get((), "") + render(())
+
+
 def build_kml(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> str:
     polygons = polygons or []
     styles = [
@@ -121,6 +181,12 @@ def build_kml(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> str:
         _icon_style("atrPinRed", "red"),
         _icon_style("atrPinGreen", "grn"),
         *(_icon_style(f"otherPin-{p['key']}", p["key"]) for p in OTHER_PIN_PRESETS),
+        # Only the colors actually carried in from an upload, so a project with
+        # no unclassified pins produces exactly the style block it always has.
+        *(
+            _icon_style(f"sourcePin-{key}", key)
+            for key in sorted({_source_key(p) for p in pins if p.type == "SOURCE"})
+        ),
     ]
     if polygons:
         styles.append(
@@ -136,7 +202,11 @@ def build_kml(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> str:
     )
 
     names = build_names(pins)
-    counters = {"TMC": 0, "ATR": 0, "OTHER": 0}
+    counters = {"TMC": 0, "ATR": 0, "OTHER": 0, "SOURCE": 0}
+    # Uploaded folders, in the order the file introduced them, and the app's own
+    # per-type folders. Kept apart so the type folders stay at the end of the
+    # document in their fixed TMC → ATR → OTHER order.
+    uploaded: dict[tuple[str, ...], str] = {}
     folders = {"TMC": "", "ATR": "", "OTHER": ""}
     owned, loose = _attach_polygons(pins, polygons)
 
@@ -145,26 +215,36 @@ def build_kml(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> str:
         n = pad(counters[pin.type])
 
         if pin.type == "TMC":
-            folders["TMC"] += _point_placemark(f"tmc-pin-{n}", name, "#tmcPin", pin)
+            placemark = _point_placemark(f"tmc-pin-{n}", name, "#tmcPin", pin)
         elif pin.type == "OTHER":
-            folders["OTHER"] += _point_placemark(
+            placemark = _point_placemark(
                 f"other-pin-{n}", name, f"#otherPin-{pin.other_color_key}", pin
+            )
+        elif pin.type == "SOURCE":
+            placemark = _point_placemark(
+                f"source-pin-{n}", name, f"#sourcePin-{_source_key(pin)}", pin
             )
         else:  # ATR
             style = "#atrPinGreen" if pin.speed_request else "#atrPinRed"
-            folders["ATR"] += _point_placemark(f"atr-pin-{n}", name, style, pin)
+            placemark = _point_placemark(f"atr-pin-{n}", name, style, pin)
 
         # Any area drawn around this pin follows it immediately, so Google
         # Earth lists it against the pin it belongs to. Still a separate
         # placemark — the app never merges a polygon into a point.
-        folders[pin.type] += "".join(_polygon_placemark(p) for p in owned.get(index, ()))
+        placemark += "".join(_polygon_placemark(p) for p in owned.get(index, ()))
+
+        path = _folder_path(pin)
+        if path is None:
+            folders[pin.type] += placemark
+        else:
+            uploaded[path] = uploaded.get(path, "") + placemark
 
     for folder_name in ("TMC", "ATR", "OTHER"):
         if folders[folder_name]:
-            kml += (
-                f"<Folder><name>{folder_name}</name><open>1</open>"
-                f"{folders[folder_name]}</Folder>"
-            )
+            key = (folder_name,)
+            uploaded[key] = uploaded.get(key, "") + folders[folder_name]
+
+    kml += _render_folders(uploaded)
 
     if loose:
         placemarks = "".join(_polygon_placemark(poly) for poly in loose)

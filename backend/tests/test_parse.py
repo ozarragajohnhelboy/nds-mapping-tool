@@ -6,13 +6,16 @@ KML_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>"""
 
 
-def test_parse_sample_kmz_yields_13_default_tmc_pins(sample_input_kmz):
+def test_parse_sample_kmz_yields_13_unclassified_source_pins(sample_input_kmz):
     pins, _polygons, skipped = parse_upload("sample_input.kmz", sample_input_kmz)
     assert len(pins) == 13
     assert skipped == 0
-    assert all(p.type == "TMC" for p in pins)
+    assert all(p.type == "SOURCE" for p in pins)
     assert all(p.persons == 1 and not p.speed_request for p in pins)
-    assert pins[0].orig_name == "TMC-001"  # names survive as origName only
+    assert pins[0].orig_name == "TMC-001"
+    # The file's own folders, kept level for level.
+    assert pins[0].source_folder[-1] == "TMC"
+    assert pins[-1].source_folder[-1] == "CAM"
 
 
 def test_polygon_placemarks_become_display_overlays_not_pins():
@@ -75,13 +78,73 @@ def test_older_app_export_recovers_types_names_fields_and_color():
     assert pins[2].other_color_key == "purple"
 
 
-def test_unrecognized_external_kml_still_defaults_to_tmc():
+def test_unrecognized_external_kml_arrives_unclassified():
     body = (
         '<Placemark><name>ATR-999</name><styleUrl>#some-red-style</styleUrl>'
         '<Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark>'
     )
     pins, _polygons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
-    assert pins[0].type == "TMC"
+    assert pins[0].type == "SOURCE"
+    assert pins[0].orig_name == "ATR-999"
+
+
+CLIENT_KML = """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+  <StyleMap id="msn_red-pushpin">
+    <Pair><key>normal</key><styleUrl>#sn_red-pushpin</styleUrl></Pair>
+    <Pair><key>highlight</key><styleUrl>#sh_red-pushpin</styleUrl></Pair>
+  </StyleMap>
+  <Style id="sn_red-pushpin"><IconStyle>
+    <Icon><href>http://maps.google.com/mapfiles/kml/pushpin/red-pushpin.png</href></Icon>
+  </IconStyle></Style>
+  <Folder><name>North Points</name>
+    <Placemark><name>W 9th St</name><description>Speed humps</description>
+      <styleUrl>#msn_red-pushpin</styleUrl>
+      <Point><coordinates>-81.96,28.06,0</coordinates></Point></Placemark>
+    <Folder><name>Side streets</name>
+      <Placemark><name>Bon Air St</name>
+        <Point><coordinates>-81.95,28.05,0</coordinates></Point></Placemark>
+    </Folder>
+  </Folder>
+</Document></kml>"""
+
+
+def test_client_kml_keeps_names_colors_folders_and_descriptions():
+    pins, _polygons, skipped = parse_kml_text(CLIENT_KML)
+
+    assert skipped == 0
+    assert [p.type for p in pins] == ["SOURCE", "SOURCE"]
+    assert [p.orig_name for p in pins] == ["W 9th St", "Bon Air St"]
+    # The client's name is the pin's name, not just a note about where it came
+    # from — it survives being classified later.
+    assert [p.source_name for p in pins] == ["W 9th St", "Bon Air St"]
+    # Colour is reached through the StyleMap's "normal" pair, as Google Earth
+    # writes it — never straight off the placemark's styleUrl.
+    assert pins[0].source_color_key == "red"
+    assert pins[0].description == "Speed humps"
+    assert pins[0].source_folder == ["North Points"]
+    assert pins[1].source_folder == ["North Points", "Side streets"]
+    # No recognizable icon at all: no colour claimed, and the export falls back.
+    assert pins[1].source_color_key == ""
+
+
+def test_folder_name_containing_a_slash_stays_one_level():
+    body = (
+        "<Folder><name>Counts due 7/9/26</name>"
+        "<Placemark><name>A</name><Point><coordinates>-73.9,40.6,0</coordinates>"
+        "</Point></Placemark></Folder>"
+    )
+    pins, _polygons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert pins[0].source_folder == ["Counts due 7/9/26"]
+
+
+def test_unnamed_folder_does_not_borrow_a_placemark_name():
+    body = (
+        "<Folder><Placemark><name>A</name>"
+        "<Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark></Folder>"
+    )
+    pins, _polygons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert pins[0].source_folder == []
 
 
 def test_malformed_coordinates_are_skipped_and_counted():

@@ -105,6 +105,10 @@ OTHER_PIN_PRESETS = [
 OTHER_PIN_KEYS = [p["key"] for p in OTHER_PIN_PRESETS]
 DEFAULT_OTHER_KEY = "purple"
 
+# What an unclassified (SOURCE) pin draws with when its uploaded file used an
+# icon we can't place — Google Earth's own default pushpin.
+SOURCE_PIN_FALLBACK_KEY = "ylw"
+
 # http:// (not https) on purpose: matches v3 output byte-for-byte and is what
 # Google Earth expects in stock style URLs.
 PUSHPIN_URL = "http://maps.google.com/mapfiles/kml/pushpin/{key}-pushpin.png"

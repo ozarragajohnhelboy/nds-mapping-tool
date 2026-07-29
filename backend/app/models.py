@@ -6,7 +6,10 @@ from pydantic.alias_generators import to_camel
 
 from .constants import DEFAULT_FILENAME_TEMPLATE, DEFAULT_OTHER_KEY, DEFAULT_REGION
 
-PinType = Literal["TMC", "ATR", "OTHER"]
+# SOURCE is the "not classified yet" state: a pin that came in from a client's
+# own KMZ/KML and still wears that file's name, pushpin color and folder. It
+# stays that way until an analyst picks a study type for it.
+PinType = Literal["TMC", "ATR", "OTHER", "SOURCE"]
 RegionKey = Literal["NOCAL", "SOCAL", "FL_SE", "NE_MIDATL", "SOUTH_CENTRAL"]
 OtherColorKey = Literal["ylw", "blue", "grn", "red", "purple", "pink", "ltblu", "wht"]
 
@@ -38,6 +41,24 @@ class Pin(CamelModel):
     # Optional suffix override for OTHER pins. Blank keeps the automatic
     # zero-padded counter, preserving the original behavior by default.
     other_suffix: str = Field(default="", max_length=40)
+    # Fields carried over from an uploaded third-party file, so an import that
+    # nobody has edited exports as the same document it arrived as.
+    # The placemark's name in the file it came from. Non-blank means "this pin
+    # is the client's", and it is the pin's name — through a study type change
+    # and all — until somebody types a name_override over it. Blank for pins
+    # created in the app, which compose their name from type and label.
+    source_name: str = ""
+    # Stock pushpin color the pin had in the uploaded file ("red", "wht", …).
+    # Blank when the file used an icon we don't recognize.
+    source_color_key: OtherColorKey | Literal[""] = ""
+    # Folder path the pin sat in, one element per level (["North Points"]).
+    # A list, not a joined string, because a Google Earth folder name is free
+    # text and routinely contains whatever separator we might have picked.
+    # Empty for pins created in the app, which are filed by study type instead.
+    source_folder: list[str] = Field(default_factory=list)
+    # The placemark's <description>, round-tripped verbatim. Not editable in
+    # the app — it is the client's note about the location, not ours.
+    description: str = ""
 
 
 class LatLon(CamelModel):

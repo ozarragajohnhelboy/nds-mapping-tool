@@ -12,6 +12,15 @@ into folders like the old macro. Every pin exports as a point only; polygons are
 never generated (uploaded polygons are still shown on the map as read-only
 overlays).
 
+A KMZ/KML the app did not write is a **client's** file, and is treated as one:
+its placemarks arrive **unassigned**, keeping the name, pushpin color, note and
+folder they came in with, so uploading a file and exporting it unchanged gives
+that document back. Assigning a study type restyles a pin and lets it take
+Duration / Persons / count-type settings, but never renames or refiles it — the
+client's name stays put (with the study settings appended to it), and so does
+their folder. A one-click button on the pin card swaps that name for the app's
+own `TMC-001`, and typing in **Export name** overrides both.
+
 ```
 Browser ──► nginx (frontend container, :8080)
               ├── serves the built React app

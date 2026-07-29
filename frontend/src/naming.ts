@@ -36,9 +36,16 @@ function nameFor(p: Pin, n: number): string {
   const override = p.nameOverride.trim();
   if (override) return override;
 
+  // An unclassified pin is still the client's — no prefix, no counter, no
+  // study fields; it exports under the name it was uploaded with.
+  const stem = p.sourceName.trim();
+  if (p.type === "SOURCE") return stem || p.origName;
+
   const prefix = p.label.trim() || p.type;
   const automaticSuffix = pad(n);
-  let name = `${prefix}-${automaticSuffix}`;
+  // A client's name stands in for the whole "<prefix>-NNN" stem, so a pin they
+  // named keeps that name once it is classified.
+  let name = stem || `${prefix}-${automaticSuffix}`;
 
   if (p.type === "TMC") {
     const duration = p.tmcDuration.trim();
@@ -48,8 +55,11 @@ function nameFor(p: Pin, n: number): string {
   }
 
   if (p.type === "OTHER") {
-    const suffix = p.otherSuffix.trim().replace(/^-+/, "") || automaticSuffix;
-    return `${prefix}-${suffix}`;
+    const suffix = p.otherSuffix.trim().replace(/^-+/, "");
+    // A client's name takes a suffix only when one was actually typed —
+    // "Bon Air St-001" would be the app numbering it never asked for.
+    if (stem) return suffix ? `${stem}-${suffix}` : stem;
+    return `${prefix}-${suffix || automaticSuffix}`;
   }
 
   const duration = normalizeAtrDuration(p.atrDurationCustom);
@@ -64,6 +74,13 @@ function nameFor(p: Pin, n: number): string {
   return name;
 }
 
+const emptyCounts = (): Record<Pin["type"], number> => ({
+  TMC: 0,
+  ATR: 0,
+  OTHER: 0,
+  SOURCE: 0,
+});
+
 /**
  * Final KML name for every pin. The "-NNN" number is the pin's own `seq` when
  * it has one (so numbers can be sticky and leave gaps as the list is reordered);
@@ -71,15 +88,37 @@ function nameFor(p: Pin, n: number): string {
  * the original list-order numbering.
  */
 export function buildNames(pins: Pin[]): string[] {
-  const counters: Record<Pin["type"], number> = { TMC: 0, ATR: 0, OTHER: 0 };
+  const counters = emptyCounts();
   return pins.map((p) => {
     counters[p.type] += 1;
     return nameFor(p, p.seq && p.seq > 0 ? p.seq : counters[p.type]);
   });
 }
 
+/**
+ * The names these pins would have if none of them came from a client's file —
+ * the app's own "TMC-001 6HR" composition. What the pin card offers as the
+ * alternative to the uploaded name.
+ */
+export function buildAppNames(pins: Pin[]): string[] {
+  return buildNames(pins.map((p) => ({ ...p, sourceName: "", nameOverride: "" })));
+}
+
+/**
+ * The number visible in a pin's name, or null when there is none to read.
+ *
+ * A pin still wearing the name a client gave it offers none: a street called
+ * "Route-66" is not asking to be pin 66. Typing a name over it does offer one,
+ * because that is a name somebody chose, like any other override.
+ */
+export function visibleSeq(pin: Pin, name: string): number | null {
+  if (pin.nameOverride.trim()) return seqInName(name);
+  if (pin.type === "SOURCE" || pin.sourceName.trim()) return null;
+  return seqInName(name);
+}
+
 export function countByType(pins: Pin[]): Record<Pin["type"], number> {
-  const counts: Record<Pin["type"], number> = { TMC: 0, ATR: 0, OTHER: 0 };
+  const counts = emptyCounts();
   for (const p of pins) counts[p.type] += 1;
   return counts;
 }
