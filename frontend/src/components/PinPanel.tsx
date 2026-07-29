@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { AppConfig, Pin, PinType, RegionInfo } from "../types";
 import { pinAccentHex } from "../types";
-import { buildNames } from "../naming";
+import { buildAppNames, buildNames } from "../naming";
 import { PinCard } from "./PinCard";
 import { IconTrash, IconX } from "./icons";
 
@@ -142,6 +142,9 @@ export function PinPanel({
 }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
   const names = buildNames(pins);
+  // What each pin would be called under the app's own naming — offered on the
+  // cards of pins that are still wearing the name a client's file gave them.
+  const appNames = buildAppNames(pins);
 
   const selectedCount = pins.reduce((n, p) => (selectedIds.has(p.id) ? n + 1 : n), 0);
   const allSelected = pins.length > 0 && selectedCount === pins.length;
@@ -489,6 +492,7 @@ export function PinPanel({
             key={pin.id}
             pin={pin}
             name={names[index]}
+            appName={appNames[index]}
             region={region}
             presets={config.otherPinPresets}
             defaultOtherKey={config.defaultOtherKey}

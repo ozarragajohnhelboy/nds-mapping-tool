@@ -1,13 +1,16 @@
-"""Golden test: the Python engine reproduces the old HTML macro's point output.
+"""Golden test: uploading somebody else's file and exporting gives it back.
 
-`Sample v3/Sample Output No Changes` was produced by the original macro by
-uploading `Sample v3/Sample Input` and clicking Generate with every setting
-left at its default. We replay exactly that flow and compare doc.kml.
+`tests/data/sample_input.kmz` is a file the app did not write. Loading it and
+clicking Generate with every setting left at its default must reproduce the
+document that arrived — folder tree, placemark names, pushpin colors, order and
+coordinates — because nothing has been classified yet. `expected_doc.kml` is
+that output, with the ExtendedData and BalloonStyle the app adds stripped out.
 
-The one intentional divergence from the macro is that the app no longer emits
-the TMC "Untitled Polygon" study-area square (or its tmcPoly style); the golden
-file has had those placemarks and that style removed to match. Everything else
-— point placemarks, names, folders, coordinates — must still match the macro.
+This replaces an earlier golden that asserted v3-macro parity: the macro
+collapsed every re-imported placemark into one TMC folder renamed TMC-001…,
+which is exactly the behavior the client-KMZ requirement asked us to drop.
+Macro-compatible naming and TMC/ATR/OTHER foldering are still covered below,
+for the pins an analyst actually classifies.
 
 Floats are canonicalized to 8 decimal places before comparison because the
 coordinates can differ in the last ULP (~1e-13) between V8's libm and Python's.
@@ -19,6 +22,7 @@ import zipfile
 from app.kml_io import parse_kml_text, parse_kmz_bytes
 from app.kmz_builder import build_kml, build_kmz
 from app.models import LatLon, MapPolygon, Pin
+from app.naming import build_names
 
 FLOAT_RE = re.compile(r"-?\d+\.\d+")
 EDITOR_METADATA_RE = re.compile(r"<ExtendedData>.*?</ExtendedData>")
@@ -29,17 +33,61 @@ def canon(text: str) -> str:
     return FLOAT_RE.sub(lambda m: f"{float(m.group()):.8f}", text)
 
 
-def test_golden_roundtrip_matches_macro_output(sample_input_kmz, expected_doc_kml):
-    pins, _polygons, skipped = parse_kmz_bytes(sample_input_kmz)
+def test_golden_untouched_upload_exports_as_the_document_it_arrived_as(
+    sample_input_kmz, expected_doc_kml
+):
+    pins, polygons, skipped = parse_kmz_bytes(sample_input_kmz)
     assert skipped == 0
-    generated = build_kml(pins)
-    # The visible Google Earth structure remains compatible with the macro;
+    generated = build_kml(pins, polygons)
     # v4 adds standard KML ExtendedData so edited pins can be re-imported, plus
     # a BalloonStyle that keeps that metadata out of the Google Earth popup.
     generated_without_metadata = HIDE_BALLOON_RE.sub(
         "", EDITOR_METADATA_RE.sub("", generated)
     )
     assert canon(generated_without_metadata) == canon(expected_doc_kml)
+
+
+def test_classifying_an_uploaded_pin_restyles_it_without_renaming_it():
+    """Assigning a study type must not rename somebody else's location."""
+    pin = Pin(
+        lat=40.6,
+        lon=-73.9,
+        orig_name="W 9th St",
+        source_name="W 9th St",
+        type="TMC",
+        source_color_key="red",
+        source_folder=["North Points"],
+    )
+    kml = build_kml([pin])
+    assert '<Placemark id="tmc-pin-001"><name>W 9th St</name>' in kml
+    assert "<styleUrl>#tmcPin</styleUrl>" in kml  # …but it draws as a TMC now
+    # It is still the client's pin, so it stays in the client's folder.
+    assert "<Folder><name>North Points</name>" in kml
+    assert "<Folder><name>TMC</name>" not in kml
+
+
+def test_a_kept_client_name_still_takes_the_study_settings():
+    pins = [
+        Pin(lat=40.0, lon=-73.0, source_name="Bon Air St", type="TMC",
+            tmc_duration="6HR", persons=2),
+        Pin(lat=40.1, lon=-73.1, source_name="W 9th St", type="ATR",
+            atr_subtype_select="24-HR VOLUME"),
+        Pin(lat=40.2, lon=-73.2, source_name="Live Oak Rd", type="OTHER"),
+        Pin(lat=40.3, lon=-73.3, source_name="Emma St", type="OTHER",
+            other_suffix="212"),
+    ]
+    assert build_names(pins) == [
+        "Bon Air St 6HR (2 PERSON)",
+        "W 9th St 24-HR VOLUME",
+        "Live Oak Rd",  # no automatic "-001" bolted onto a client's name
+        "Emma St-212",  # …but a suffix somebody typed is still theirs
+    ]
+
+
+def test_typing_a_name_over_a_kept_client_name_wins():
+    pin = Pin(lat=40.0, lon=-73.0, source_name="Bon Air St", type="TMC",
+              name_override="TMC-001")
+    assert build_names([pin]) == ["TMC-001"]
 
 
 def test_kmz_is_valid_zip_with_doc_kml():
@@ -67,6 +115,76 @@ def test_atr_and_other_folders_and_styles():
     # full style block always present, even for unused types
     for style_id in ("tmcPin", "atrPinRed", "atrPinGreen", "otherPin-wht"):
         assert f'<Style id="{style_id}">' in kml
+
+
+def test_source_pins_keep_their_name_color_and_description():
+    pins = [
+        Pin(
+            lat=40.0,
+            lon=-73.0,
+            orig_name="W 9th St",
+            type="SOURCE",
+            source_color_key="red",
+            description="Speed humps",
+        ),
+        # No color recognized in the uploaded file: falls back to the stock pin.
+        Pin(lat=40.1, lon=-73.1, orig_name="Bon Air St", type="SOURCE"),
+    ]
+    kml = build_kml(pins)
+    assert (
+        '<Placemark id="source-pin-001"><name>W 9th St</name>'
+        "<description>Speed humps</description>"
+        "<styleUrl>#sourcePin-red</styleUrl>" in kml
+    )
+    assert '<name>Bon Air St</name><styleUrl>#sourcePin-ylw</styleUrl>' in kml
+    # Only the colors in play, so classified projects keep their old style block.
+    assert '<Style id="sourcePin-red">' in kml and '<Style id="sourcePin-wht">' not in kml
+
+
+def test_source_pins_with_no_folder_stay_at_document_level():
+    kml = build_kml([Pin(lat=40.0, lon=-73.0, orig_name="Loose", type="SOURCE")])
+    assert "<Folder>" not in kml
+    assert kml.index('<Placemark id="source-pin-001"') > kml.index("</Style>")
+
+
+def test_uploaded_folder_nesting_is_rebuilt_level_for_level():
+    pins = [
+        Pin(lat=40.0, lon=-73.0, orig_name="A", type="SOURCE",
+            source_folder=["Project", "North Points"]),
+        Pin(lat=40.1, lon=-73.1, orig_name="B", type="SOURCE",
+            source_folder=["Project", "South Points"]),
+        Pin(lat=40.2, lon=-73.2, type="TMC"),
+    ]
+    kml = build_kml(pins)
+    assert (
+        "<Folder><name>Project</name><open>1</open>"
+        "<Folder><name>North Points</name><open>1</open>" in kml
+    )
+    assert "<Folder><name>South Points</name>" in kml
+    # The app's own pin is filed by type, after the uploaded tree.
+    assert kml.index("<Folder><name>Project</name>") < kml.index("<Folder><name>TMC</name>")
+
+
+def test_a_folder_name_with_xml_in_it_is_escaped():
+    pins = [Pin(lat=40.0, lon=-73.0, type="SOURCE", source_folder=['A & <"B">'])]
+    assert "<Folder><name>A &amp; &lt;&quot;B&quot;&gt;</name>" in build_kml(pins)
+
+
+def test_source_pin_state_roundtrips_through_export():
+    pins = [
+        Pin(
+            lat=40.1,
+            lon=-73.1,
+            orig_name="W 9th St",
+            type="SOURCE",
+            source_color_key="wht",
+            source_folder=["North Points", "Side streets"],
+            description="Speed humps present",
+        )
+    ]
+    restored, _polygons, skipped = parse_kml_text(build_kml(pins))
+    assert skipped == 0
+    assert [p.model_dump() for p in restored] == [p.model_dump() for p in pins]
 
 
 def test_every_style_hides_its_balloon():

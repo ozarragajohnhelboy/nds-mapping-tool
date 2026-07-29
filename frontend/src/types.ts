@@ -1,4 +1,7 @@
-export type PinType = "TMC" | "ATR" | "OTHER";
+/** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
+ *  KMZ/KML that still wears that file's name, pushpin color and folder until an
+ *  analyst picks a study type for it. */
+export type PinType = "TMC" | "ATR" | "OTHER" | "SOURCE";
 
 export interface Pin {
   /** Client-side id for React keys and marker bookkeeping (not sent meaning to backend). */
@@ -24,6 +27,21 @@ export interface Pin {
   otherColorKey: string;
   /** Optional suffix override after the dash, used only for OTHER pins. */
   otherSuffix: string;
+  /** The placemark's name in the file this pin was uploaded from. Non-blank
+   *  means "this pin is the client's", and it is the pin's name — through a
+   *  study type change and all — until a nameOverride is typed over it. Empty
+   *  for pins created in the app, which compose a name from type and label. */
+  sourceName: string;
+  /** Stock pushpin color this pin had in the file it was uploaded from
+   *  ("red", "wht", …); "" when the file used an icon we don't recognize. */
+  sourceColorKey: string;
+  /** Folder path the pin sat in, one entry per level (["North Points"]). Kept
+   *  for the export, so a client gets their own folder tree back. Empty for
+   *  pins created in the app, which are filed by study type instead. */
+  sourceFolder: string[];
+  /** The placemark's description from the uploaded file. Carried through the
+   *  export verbatim — it is the client's note about the location, not ours. */
+  description: string;
 }
 
 /** Pin as returned by POST /api/parse (no client id yet). */
@@ -109,6 +127,20 @@ export const TYPE_ACCENTS: Record<PinType, string> = {
   TMC: "#FFD700",
   ATR: "#e05555",
   OTHER: "#8E44AD",
+  // Unclassified pins wear the color they were uploaded with; this is only the
+  // fallback for a file whose icon we couldn't place.
+  SOURCE: "#8a93a6",
+};
+
+/** Google Earth's own default pushpin — what an unrecognized icon falls back to. */
+export const SOURCE_FALLBACK_KEY = "ylw";
+
+/** How a study type is written in prose ("Set 60 pins to unassigned"). */
+export const TYPE_LABELS: Record<PinType, string> = {
+  TMC: "TMC",
+  ATR: "ATR",
+  OTHER: "OTHER",
+  SOURCE: "unassigned",
 };
 
 const newId = (): string =>
@@ -137,6 +169,10 @@ export function newPin(
     speedRequest: false,
     otherColorKey: defaultOtherKey,
     otherSuffix: "",
+    sourceName: "",
+    sourceColorKey: "",
+    sourceFolder: [],
+    description: "",
   };
 }
 
@@ -146,7 +182,10 @@ export function newPin(
  * to the new type (an ATR pin left named "asd-1" would still export that way);
  * the duration / count-type / suffix fields are cleared for the same reason.
  * `otherColorKey` survives — it is only a color preference, and OTHER needs
- * a valid key whenever the pin comes back to that type.
+ * a valid key whenever the pin comes back to that type. So does everything the
+ * pin was uploaded with (name, color, folder, description): that is where the
+ * pin came from, which no amount of classifying changes — a client's pin keeps
+ * the client's name until somebody deliberately types a new one.
  */
 export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin {
   return {
@@ -169,6 +208,10 @@ export function withClientId(pin: ServerPin): Pin {
     ...pin,
     otherSuffix: pin.otherSuffix ?? "",
     nameOverride: pin.nameOverride ?? "",
+    sourceName: pin.sourceName ?? "",
+    sourceColorKey: pin.sourceColorKey ?? "",
+    sourceFolder: pin.sourceFolder ?? [],
+    description: pin.description ?? "",
     id: newId(),
   };
 }
@@ -189,6 +232,7 @@ export function pushpinUrl(key: string): string {
 }
 
 export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
+  if (pin.type === "SOURCE") return pushpinUrl(pin.sourceColorKey || SOURCE_FALLBACK_KEY);
   if (pin.type === "OTHER") return pushpinUrl(pin.otherColorKey || defaultOtherKey);
   if (pin.type === "TMC") return pushpinUrl("ylw");
   return pushpinUrl(pin.speedRequest ? "grn" : "red");
@@ -198,6 +242,10 @@ export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
 export function pinAccentHex(pin: Pin, presets: OtherPreset[], defaultOtherKey: string): string {
   if (pin.type === "TMC") return TYPE_ACCENTS.TMC;
   if (pin.type === "ATR") return pin.speedRequest ? "#3db87a" : "#e05555";
+  if (pin.type === "SOURCE") {
+    // Match the marker on the map, so the card and the pin read as one thing.
+    return presets.find((p) => p.key === pin.sourceColorKey)?.hex ?? TYPE_ACCENTS.SOURCE;
+  }
   const key = pin.otherColorKey || defaultOtherKey;
   return presets.find((p) => p.key === key)?.hex ?? TYPE_ACCENTS.OTHER;
 }

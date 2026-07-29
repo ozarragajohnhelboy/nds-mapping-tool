@@ -2,6 +2,10 @@
 
 Rules (unchanged from v3, plus the v4 name override):
 - A non-blank name_override is used verbatim and short-circuits every rule below.
+- A pin from a client's file keeps that file's name (source_name) in place of
+  the "<prefix>-NNN" stem, whatever study type it is given. Assigning a type
+  must not rename somebody else's location out from under them; the study
+  settings below still append to it, and typing a name replaces it outright.
 - Prefix is the pin's custom label if set, otherwise its type (TMC/ATR/OTHER).
 - A zero-padded counter (-001, -002, …) is always appended, numbered within
   the pin's type group in list order.
@@ -38,7 +42,7 @@ def normalize_atr_duration(raw: str) -> str:
 
 def build_names(pins: list[Pin]) -> list[str]:
     """Final KML names for every pin, numbered within each type group."""
-    counters = {"TMC": 0, "ATR": 0, "OTHER": 0}
+    counters = {"TMC": 0, "ATR": 0, "OTHER": 0, "SOURCE": 0}
     names: list[str] = []
     for pin in pins:
         counters[pin.type] += 1
@@ -57,8 +61,16 @@ def _name_for(p: Pin, n: int) -> str:
     if override:
         return override
 
+    # An unclassified pin is still the client's — no prefix, no counter, no
+    # study fields; it exports under the name it was uploaded with.
+    stem = p.source_name.strip()
+    if p.type == "SOURCE":
+        return stem or p.orig_name
+
     prefix = p.label.strip() or p.type
-    name = f"{prefix}-{pad(n)}"
+    # A client's name stands in for the whole "<prefix>-NNN" stem, so a pin they
+    # named keeps that name once it is classified.
+    name = stem or f"{prefix}-{pad(n)}"
 
     if p.type == "TMC":
         duration = p.tmc_duration.strip()
@@ -69,8 +81,12 @@ def _name_for(p: Pin, n: int) -> str:
         return name
 
     if p.type == "OTHER":
-        suffix = p.other_suffix.strip().lstrip("-") or pad(n)
-        return f"{prefix}-{suffix}"
+        suffix = p.other_suffix.strip().lstrip("-")
+        # A client's name takes a suffix only when one was actually typed —
+        # "Bon Air St-001" would be the app numbering it never asked for.
+        if stem:
+            return f"{stem}-{suffix}" if suffix else stem
+        return f"{prefix}-{suffix or pad(n)}"
 
     # ATR
     duration = normalize_atr_duration(p.atr_duration_custom)

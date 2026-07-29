@@ -2,11 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
 import { pinAccentHex } from "../types";
-import { IconPin, IconX } from "./icons";
+import { IconChevronRight, IconPin, IconX } from "./icons";
 
 interface Props {
   pin: Pin;
   name: string;
+  /** The name this pin would carry under the app's own naming, offered as a
+   *  one-click alternative to the name it was uploaded with. */
+  appName: string;
   region: RegionInfo | null;
   presets: OtherPreset[];
   defaultOtherKey: string;
@@ -32,6 +35,7 @@ interface Props {
 export function PinCard({
   pin,
   name,
+  appName,
   region,
   presets,
   defaultOtherKey,
@@ -50,6 +54,20 @@ export function PinCard({
   onFocusMap,
 }: Props) {
   const accent = pinAccentHex(pin, presets, defaultOtherKey);
+
+  // A classified pin from a client's file keeps their name, so the app's own
+  // "TMC-001" has to be offered rather than imposed. The swap is written as a
+  // name override — the same thing typing it would do — so it is undone by the
+  // button changing to read the client's name again.
+  // What is actually in the export-name box while it is being edited. Null when
+  // nobody is editing, so the field goes back to tracking the pin's live name.
+  const [draft, setDraft] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsId = `pin-details-${pin.id}`;
+
+  const keepsUploadedName = Boolean(pin.sourceName) && pin.type !== "SOURCE";
+  const renamed = Boolean(pin.nameOverride.trim());
+  const swapTo = renamed ? pin.sourceName : appName;
 
   // Which half of the coordinate readout just changed, so dragging the marker on
   // the map lights up latitude for vertical movement and longitude for
@@ -82,7 +100,7 @@ export function PinCard({
     <div
       className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""} ${
         reordering ? "is-reordering" : ""
-      } ${selected ? "is-selected" : ""}`}
+      } ${selected ? "is-selected" : ""} ${detailsOpen ? "is-expanded" : ""}`}
       style={{ borderLeftColor: accent, ...dragStyle }}
       data-pin-id={pin.id}
       title="Drag to reorder · click to focus this pin on the map"
@@ -136,10 +154,24 @@ export function PinCard({
           aria-label="Pin study type"
           onChange={(event) => onTypeChange(event.target.value as PinType)}
         >
+          {/* Always offered, so classifying a pin by mistake is one click to
+              undo: back to unassigned restores the name it was uploaded with. */}
+          <option value="SOURCE">— unassigned —</option>
           <option value="TMC">TMC</option>
           <option value="ATR">ATR</option>
           <option value="OTHER">OTHER</option>
         </select>
+        <button
+          type="button"
+          className="pin-details-toggle"
+          aria-expanded={detailsOpen}
+          aria-controls={detailsId}
+          aria-label={detailsOpen ? `Hide details for ${name}` : `Show details for ${name}`}
+          onClick={() => setDetailsOpen((open) => !open)}
+          title={detailsOpen ? "Hide pin details" : "Show pin details"}
+        >
+          <IconChevronRight size={13} />
+        </button>
         <button
           className="icon-btn icon-btn-danger"
           title="Remove this pin"
@@ -150,7 +182,8 @@ export function PinCard({
         </button>
       </div>
 
-      <div className="pin-card-body">
+      {detailsOpen && (
+        <div id={detailsId} className="pin-card-body">
         {pin.type === "TMC" && (
           <div className="extra-grid">
             <div className="extra-field">
@@ -251,8 +284,42 @@ export function PinCard({
           </div>
         )}
 
+        {/* What the uploaded file said about this location. Read-only: it is
+            the client's note and their folder, and both go back out as they
+            came in. Shown for classified pins too, so an analyst can still see
+            where a pin will be filed after they have retyped it. */}
+        {(pin.sourceFolder.length > 0 || pin.description) && (
+          <div className="pin-source-meta">
+            {pin.sourceFolder.length > 0 && (
+              <div title="Folder this pin keeps in the exported file">
+                📁 {pin.sourceFolder.join(" › ")}
+              </div>
+            )}
+            {pin.description && <div title="Note from the uploaded file">{pin.description}</div>}
+          </div>
+        )}
+
         <div className="extra-field name-field-group">
-          <label htmlFor={`export-name-${pin.id}`}>Export name</label>
+          <div className="name-field-label">
+            <label htmlFor={`export-name-${pin.id}`}>Export name</label>
+            {keepsUploadedName && swapTo && swapTo !== name && (
+              <button
+                type="button"
+                className="name-swap-btn"
+                title={
+                  renamed
+                    ? "Put back the name this pin was uploaded with"
+                    : "Use the app's automatic name instead of the uploaded one"
+                }
+                onClick={() => {
+                  onPatch({ nameOverride: renamed ? "" : appName });
+                  onCommitName();
+                }}
+              >
+                {swapTo}
+              </button>
+            )}
+          </div>
           <div className="name-field">
             <IconPin size={14} />
             <input
@@ -262,14 +329,24 @@ export function PinCard({
               // Pre-filled with the live auto-name until the user edits it. While
               // no override is set the value tracks the fields above; the first
               // edit captures the shown text as the override and freezes it.
-              // Clearing the field returns to the automatic name.
-              value={pin.nameOverride || name}
+              // Clearing the field returns to the automatic name — but only once
+              // editing is over, hence the draft: an empty box has no override to
+              // show, and refilling it from the automatic name mid-edit would
+              // make the last character impossible to delete.
+              value={draft ?? (pin.nameOverride || name)}
               aria-label={`Export name for ${pin.origName}`}
               title="Editing the -NNN number moves this pin to that position in the list"
-              onChange={(event) => onPatch({ nameOverride: event.target.value })}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                onPatch({ nameOverride: event.target.value });
+              }}
               // Move the pin to the typed number's slot once editing settles (on
-              // blur, so the row doesn't jump around while you type).
-              onBlur={onCommitName}
+              // blur, so the row doesn't jump around while you type), and hand the
+              // field back to the automatic name if it was left empty.
+              onBlur={() => {
+                setDraft(null);
+                onCommitName();
+              }}
               // Enter is the other way to say "done" — commit without having to
               // click away first.
               onKeyDown={(event) => {
@@ -278,7 +355,8 @@ export function PinCard({
             />
           </div>
         </div>
-      </div>
+        </div>
+      )}
     </div>
   );
 }

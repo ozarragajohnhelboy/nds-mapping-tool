@@ -11,7 +11,14 @@ import {
   seedSeqs,
 } from "./pinOrder";
 import type { AppConfig, CurrentUser, LatLon, MapPolygon, PendingPlace, Pin, PinType } from "./types";
-import { newPin, newPolygon, retypePin, withClientId, withPolygonClientId } from "./types";
+import {
+  newPin,
+  newPolygon,
+  retypePin,
+  TYPE_LABELS,
+  withClientId,
+  withPolygonClientId,
+} from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { MapCanvas } from "./components/MapCanvas";
 import { PinPanel } from "./components/PinPanel";
@@ -664,10 +671,11 @@ export default function App() {
     const count = targetIds.size;
     if (count === 0) return;
     const plural = count !== 1 ? "s" : "";
+    const label = TYPE_LABELS[type];
     setConfirm({
-      title: `Set ${count} selected pin${plural} to ${type}?`,
-      message: `Set the ${count} selected pin${plural} to ${type}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
-      confirmLabel: `Set to ${type}`,
+      title: `Set ${count} selected pin${plural} to ${label}?`,
+      message: `Set the ${count} selected pin${plural} to ${label}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
+      confirmLabel: `Set to ${label}`,
       onConfirm: () => {
         setPins((prev) => {
           // Like a single type change: append the retyped pins to the end of the
@@ -691,7 +699,7 @@ export default function App() {
           return commitNumbers(mapped);
         });
         setSelectedPinIds(new Set());
-        toast("success", `${count} pin${plural} set to ${type}.`);
+        toast("success", `${count} pin${plural} set to ${label}.`);
       },
     });
   };
@@ -1174,6 +1182,12 @@ export default function App() {
                   </button>
                 </div>
                 <div className="legend-chips" aria-label="Pin counts by study type">
+                  {/* Only worth a chip once a file has brought some in. */}
+                  {counts.SOURCE > 0 && (
+                    <span className="chip">
+                      <i className="dot dot-source" /> Unassigned <b>{counts.SOURCE}</b>
+                    </span>
+                  )}
                   <span className={`chip ${counts.TMC ? "" : "chip-muted"}`}>
                     <i className="dot dot-tmc" /> TMC <b>{counts.TMC}</b>
                   </span>

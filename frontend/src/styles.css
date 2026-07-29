@@ -630,7 +630,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .loaded-label { position: absolute; top: 8px; right: 8px; padding: 2px 6px; border-radius: 999px; background: var(--green); color: #fff; font: var(--fs-micro) var(--mono); letter-spacing: 0.08em; }
 
 .field-group + .field-group { margin-top: 14px; }
-.field-group > label, .extra-field > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.field-group > label, .extra-field > label, .name-field-label > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .bulk-row, .filename-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .btn-generate { width: 100%; min-height: 44px; margin-top: 16px; }
 .mini-input, .mini-select { min-height: 36px; padding-block: 7px; font-size: var(--fs-sm); }
@@ -659,7 +659,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .map-view-toggle button:hover { color: var(--ink); }
 .map-view-toggle button.is-active { background: var(--surface); color: var(--pine-800); box-shadow: 0 1px 4px rgba(10, 37, 34, 0.14); }
 .map-view-toggle button:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
-.legend-chips { display: flex; gap: 7px; }
+/* Wraps because an upload adds a fifth "Unassigned" chip to the row. */
+.legend-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
 .chip { display: inline-flex; min-height: 29px; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--ink-soft); font: var(--fs-xs) var(--mono); transition: opacity 180ms, transform 180ms var(--ease-out); }
 .chip b { color: var(--ink); font-weight: 500; }
 .chip-muted { opacity: 0.46; }
@@ -667,6 +668,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .dot-tmc { background: #f0c800; }
 .dot-atr { background: #de5757; }
 .dot-other { background: #8e55b4; }
+/* Pins uploaded from a client's file that nobody has classified yet. */
+.dot-source { background: #8a93a6; }
 /* Drawn/imported study-area polygons — matches the map's amber outline. */
 .dot-area { background: #e7ad4a; }
 
@@ -678,8 +681,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .map-overlay-card strong { color: var(--ink); font-size: var(--fs-lg); }
 .map-overlay-error { border-top: 3px solid var(--red); }
 .map-overlay-error > svg { color: var(--red); }
-.map-empty-state > svg { color: var(--pine-700); }
-.map-empty-state ol { margin: 2px 0 0 18px; color: var(--ink-soft); font-size: var(--fs-md); line-height: 1.85; text-align: left; }
+.map-empty-state { position: absolute; z-index: 40; top: 22px; right: 28px; display: inline-flex; min-height: 34px; align-items: center; gap: 7px; padding: 8px 11px; border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 8px; background: rgba(14, 23, 48, 0.82); color: rgba(248, 251, 255, 0.94); font-size: var(--fs-sm); font-weight: 800; line-height: 1; pointer-events: none; box-shadow: 0 10px 28px rgba(14, 23, 48, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.16); backdrop-filter: blur(8px); }
+.map-empty-state svg { color: var(--amber-400); }
 
 /* Street View owns the whole map area while it is open. Every floating control
    the app draws on top of the map steps aside — the search card in particular
@@ -726,6 +729,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
   box-shadow: inset 0 0 0 1px var(--amber-500), var(--shadow-sm) !important;
 }
 .map-container .gm-svpc:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 3px; }
+.pin-map-label { text-shadow: -1px -1px 0 rgba(0, 0, 0, 0.72), 1px -1px 0 rgba(0, 0, 0, 0.72), -1px 1px 0 rgba(0, 0, 0, 0.72), 1px 1px 0 rgba(0, 0, 0, 0.72), 0 2px 4px rgba(0, 0, 0, 0.55); white-space: nowrap; }
 
 .pin-reopen { position: absolute; z-index: 50; top: 14px; right: 14px; display: inline-flex; min-height: 38px; align-items: center; gap: 8px; padding: 9px 14px; border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 12px; background: var(--pine-900); color: #fff; font-size: var(--fs-sm); font-weight: 700; box-shadow: 0 10px 30px rgba(10, 37, 34, 0.22); cursor: pointer; transition: transform 180ms var(--ease-out), background-color 180ms; animation: reveal-down 0.3s var(--ease-out) both; }
 .pin-reopen:hover { transform: translate3d(0, -2px, 0); background: var(--pine-700); }
@@ -938,12 +942,17 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 
 .pin-card.is-selected { border-color: var(--amber-500); box-shadow: 0 0 0 1px rgba(231, 173, 74, 0.5), var(--shadow-sm); }
 .pin-card-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 12px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+.pin-card:not(.is-expanded) .pin-card-head { border-bottom: 0; }
 .pin-select { display: inline-flex; flex: 0 0 auto; align-items: center; cursor: pointer; }
 .pin-select input { width: 16px; height: 16px; min-height: 16px; margin: 0; accent-color: var(--amber-500); cursor: pointer; }
 .pin-card-title { min-width: 0; flex: 1; }
 .pin-name { overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .pin-origin { overflow: hidden; margin-top: 2px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .coord-text { min-height: 19px; margin-top: 2px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); }
+/* Read-only provenance from the uploaded file: the folder the pin keeps in the
+   export, and the client's own note about the location. */
+.pin-source-meta { display: grid; gap: 2px; overflow: hidden; color: var(--ink-faint); font: var(--fs-micro) var(--mono); }
+.pin-source-meta > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Each half of the readout highlights on its own while the marker is dragged on
    the map, so it is visible which axis is moving: vertical movement lights the
    latitude, horizontal the longitude, diagonal both. The fixed line-height keeps
@@ -951,6 +960,10 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .coord-part { display: inline-block; line-height: 18px; transition: color 150ms ease-out, font-size 150ms var(--ease-out); }
 .coord-part.is-moving { color: var(--amber-400); font-size: var(--fs-sm); font-weight: 700; }
 .tag-select { width: 92px; min-height: 33px; padding: 5px 24px 5px 8px; font-size: var(--fs-xs); }
+.pin-details-toggle { display: inline-grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--ink-faint); cursor: pointer; transition: transform 160ms var(--ease-out), border-color 160ms, background-color 160ms, color 160ms; }
+.pin-details-toggle:hover { transform: translate3d(0, -1px, 0); border-color: var(--pine-100); background: var(--pine-100); color: var(--pine-800); }
+.pin-details-toggle svg { transform: rotate(90deg); transition: transform 160ms var(--ease-out); }
+.pin-details-toggle[aria-expanded="true"] svg { transform: rotate(-90deg); }
 .pin-card .icon-btn { width: 30px; height: 30px; border-color: transparent; background: transparent; }
 .pin-card .pin-focus-btn { color: var(--pine-700); }
 .pin-card .pin-focus-btn:hover { border-color: var(--pine-100); background: var(--pine-100); }
@@ -967,6 +980,12 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 /* Export-name field — the pin's final KMZ name, styled as a first-class text
    input with a leading pin glyph so it reads as the card's primary control. */
 .name-field-group { margin-top: 12px; }
+/* The label row, with the one-click swap between the name a client's file gave
+   this pin and the app's own automatic name sitting opposite it. */
+.name-field-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.name-swap-btn { max-width: 60%; overflow: hidden; margin-bottom: 6px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
+.name-swap-btn:hover { border-color: var(--amber-500); color: var(--ink); background: var(--surface); }
+.name-swap-btn:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
 .name-field { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 160ms; }
 .name-field:hover { border-color: #a7b5b0; }
 .name-field:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }

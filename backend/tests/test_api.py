@@ -64,7 +64,11 @@ def test_parse_endpoint_roundtrip(client, sample_input_kmz):
     body = response.json()
     assert len(body["pins"]) == 13
     assert body["pins"][0]["origName"] == "TMC-001"
-    assert body["pins"][0]["type"] == "TMC"
+    # Not the app's own file, so it arrives unclassified with its own name,
+    # color and folder intact for an analyst to work from.
+    assert body["pins"][0]["type"] == "SOURCE"
+    assert body["pins"][0]["sourceColorKey"] == "ylw"
+    assert body["pins"][0]["sourceFolder"][-1] == "TMC"
 
 
 def test_parse_rejects_garbage(client):

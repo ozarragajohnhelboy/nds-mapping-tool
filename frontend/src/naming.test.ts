@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildNames, countByType, normalizeAtrDuration } from "./naming";
+import {
+  buildAppNames,
+  buildNames,
+  countByType,
+  normalizeAtrDuration,
+  visibleSeq,
+} from "./naming";
 import { newPin } from "./types";
 import type { Pin, PinType } from "./types";
 
@@ -198,17 +204,97 @@ describe("buildNames — name override", () => {
   });
 });
 
+describe("pins uploaded from a client's file", () => {
+  const client = (overrides: Partial<Pin> & { type: PinType }): Pin =>
+    pin({ origName: "W 9th St", sourceName: "W 9th St", ...overrides });
+
+  it("keep the name they were uploaded with — no prefix, no number", () => {
+    expect(nameOf(client({ type: "SOURCE" }))).toBe("W 9th St");
+  });
+
+  it("keep it when they are classified, whatever the study type", () => {
+    for (const type of ["TMC", "ATR", "OTHER"] as PinType[]) {
+      expect(nameOf(client({ type }))).toBe("W 9th St");
+    }
+  });
+
+  it("still take the study settings onto the kept name", () => {
+    expect(nameOf(client({ type: "TMC", tmcDuration: "6HR", persons: 2 }))).toBe(
+      "W 9th St 6HR (2 PERSON)",
+    );
+    expect(nameOf(client({ type: "ATR", atrDurationCustom: "48" }))).toBe(
+      "W 9th St 48-HR VOLUME",
+    );
+    expect(nameOf(client({ type: "OTHER", otherSuffix: "212" }))).toBe("W 9th St-212");
+  });
+
+  it("takes a typed name over the client's", () => {
+    expect(nameOf(client({ type: "TMC", nameOverride: "TMC-001" }))).toBe("TMC-001");
+  });
+
+  it("offers the app's own name as the alternative", () => {
+    const pins = [
+      client({ type: "TMC", tmcDuration: "6HR" }),
+      client({ type: "TMC", sourceName: "Bon Air St" }),
+      pin({ type: "TMC" }),
+    ];
+    expect(buildNames(pins)).toEqual(["W 9th St 6HR", "Bon Air St", "TMC-003"]);
+    expect(buildAppNames(pins)).toEqual(["TMC-001 6HR", "TMC-002", "TMC-003"]);
+  });
+
+  it("ignore the study fields while still unassigned", () => {
+    const p = client({
+      type: "SOURCE",
+      sourceName: "Bon Air St",
+      label: "RED",
+      tmcDuration: "6HR",
+      persons: 4,
+    });
+    expect(nameOf(p)).toBe("Bon Air St");
+  });
+
+  it("number independently of the app's own pins", () => {
+    const pins = [
+      client({ type: "SOURCE", sourceName: "A" }),
+      pin({ type: "TMC" }),
+      client({ type: "SOURCE", sourceName: "B" }),
+      pin({ type: "TMC" }),
+    ];
+    expect(buildNames(pins)).toEqual(["A", "TMC-001", "B", "TMC-002"]);
+  });
+});
+
+describe("visibleSeq", () => {
+  it("reads no number out of a client's street name", () => {
+    for (const type of ["SOURCE", "TMC"] as PinType[]) {
+      const p = pin({ type, sourceName: "Route-66" });
+      expect(visibleSeq(p, nameOf(p))).toBeNull();
+    }
+  });
+
+  it("reads the number an analyst typed over it", () => {
+    const p = pin({ type: "SOURCE", sourceName: "Route-66", nameOverride: "TMC-007" });
+    expect(visibleSeq(p, nameOf(p))).toBe(7);
+  });
+
+  it("reads a classified pin's own number", () => {
+    const p = pin({ type: "TMC" });
+    expect(visibleSeq(p, nameOf(p))).toBe(1);
+  });
+});
+
 describe("countByType", () => {
   it("counts each type", () => {
     const pins = [
       pin({ type: "TMC" }),
       pin({ type: "TMC" }),
       pin({ type: "OTHER" }),
+      pin({ type: "SOURCE" }),
     ];
-    expect(countByType(pins)).toEqual({ TMC: 2, ATR: 0, OTHER: 1 });
+    expect(countByType(pins)).toEqual({ TMC: 2, ATR: 0, OTHER: 1, SOURCE: 1 });
   });
 
   it("returns all zeroes for an empty list", () => {
-    expect(countByType([])).toEqual({ TMC: 0, ATR: 0, OTHER: 0 });
+    expect(countByType([])).toEqual({ TMC: 0, ATR: 0, OTHER: 0, SOURCE: 0 });
   });
 });

@@ -1,15 +1,16 @@
 """File parsing: KMZ / KML uploads and CSV bulk-import rows.
 
-Preserves the v3 macro's external-file behavior while supporting app projects:
-- Every <Placemark> containing a <Point> becomes a pin (lines and folder
-  structure are ignored); document order is preserved.
+- Every <Placemark> containing a <Point> becomes a pin (lines are ignored);
+  document order is preserved.
 - Every <Polygon> outer boundary is carried through as a display-only overlay
   so uploaded study areas remain visible on the map.
 - Names come from the placemark's <name>, defaulting to "Pin".
 - App-generated files restore complete editor state from KML ExtendedData;
   older app exports are recovered from their stable ids, styles, and names.
-- Unrecognized third-party files still start as default TMC pins so analysts
-  can retag them from scratch, matching the original macro.
+- Anything else is a client's own file, and comes in as SOURCE pins: the
+  placemark keeps its name, its pushpin color, its <description> and the folder
+  it sat in, so an untouched import exports as the document it arrived as. An
+  analyst assigns the study type (and with it the app's naming) per pin.
 - CSV rows are (Street, City, State); a header row is skipped when detected.
 """
 from __future__ import annotations
@@ -35,6 +36,15 @@ _OTHER_STYLE_RE = re.compile(
     r"^#otherPin-(ylw|blue|grn|red|purple|pink|ltblu|wht)$",
     re.IGNORECASE,
 )
+# Google Earth's stock icons name their color in the file name
+# (".../pushpin/red-pushpin.png"). Reading that token back is what lets an
+# imported pin keep the color the client gave it; an icon we can't place leaves
+# the key blank and the pin falls back to the app's default marker.
+_ICON_COLOR_RE = re.compile(
+    r"/(ylw|yellow|blue|blu|grn|green|red|purple|pink|ltblu|wht|white)[-_]",
+    re.IGNORECASE,
+)
+_ICON_COLOR_ALIASES = {"yellow": "ylw", "blu": "blue", "green": "grn", "white": "wht"}
 
 
 class ParseError(ValueError):
@@ -51,6 +61,82 @@ def _first_child_text(elem: Any, name: str) -> str | None:
         if _local(child.tag) == name:
             return child.text
     return None
+
+
+def _direct_child_text(elem: Any, name: str) -> str | None:
+    """Text of a direct child only.
+
+    Needed wherever a container can hold elements of the same name deeper down:
+    a <Folder> with no <name> of its own must not borrow the first placemark's.
+    """
+    for child in elem:
+        if _local(child.tag) == name:
+            return child.text
+    return None
+
+
+def _icon_color_key(href: str) -> str:
+    """Stock pushpin color key in an icon URL ('red-pushpin.png' -> 'red')."""
+    match = _ICON_COLOR_RE.search(href)
+    if not match:
+        return ""
+    token = match.group(1).lower()
+    return _ICON_COLOR_ALIASES.get(token, token)
+
+
+def _style_icons(root: Any) -> dict[str, str]:
+    """Icon href of every <Style> id, with <StyleMap> ids resolved to their own.
+
+    Google Earth almost never points a placemark straight at a <Style>: it
+    writes a <StyleMap> pairing a normal and a highlight style and references
+    that. Following the 'normal' pair is what makes the client's colors legible.
+    """
+    icons: dict[str, str] = {}
+    style_maps: dict[str, str] = {}
+    for elem in root.iter():
+        style_id = elem.attrib.get("id", "")
+        if not style_id:
+            continue
+        tag = _local(elem.tag)
+        if tag == "Style":
+            icon = next(
+                (e for e in elem.iter() if _local(e.tag) == "IconStyle"), None
+            )
+            href = (_first_child_text(icon, "href") or "").strip() if icon is not None else ""
+            if href:
+                icons[style_id] = href
+        elif tag == "StyleMap":
+            for pair in elem.iter():
+                if _local(pair.tag) != "Pair":
+                    continue
+                if (_direct_child_text(pair, "key") or "").strip() == "normal":
+                    target = (_direct_child_text(pair, "styleUrl") or "").strip()
+                    if target:
+                        style_maps[style_id] = target.lstrip("#")
+
+    for map_id, target in style_maps.items():
+        # A map can point at another map. Walking the chain (and refusing to
+        # revisit an id) keeps a self-referential file from spinning.
+        seen = {map_id}
+        while target in style_maps and target not in seen:
+            seen.add(target)
+            target = style_maps[target]
+        if target in icons:
+            icons[map_id] = icons[target]
+    return icons
+
+
+def _placemark_icon_href(placemark: Any, icons: dict[str, str]) -> str:
+    """The icon this placemark actually draws with — inline style or shared id."""
+    inline = next(
+        (e for e in placemark.iter() if _local(e.tag) == "IconStyle"), None
+    )
+    if inline is not None:
+        href = _first_child_text(inline, "href") or ""
+        if href.strip():
+            return href.strip()
+    style_url = (_direct_child_text(placemark, "styleUrl") or "").strip()
+    return icons.get(style_url.lstrip("#"), "")
 
 
 def _metadata_pin(
@@ -72,6 +158,11 @@ def _metadata_pin(
             payload["lat"] = lat
             payload["lon"] = lon
             payload.setdefault("origName", fallback_name)
+            # An export from before source names were stored still carries the
+            # client's name on the placemark. Reading it back as one keeps the
+            # promise that classifying a client's pin never renames it.
+            if payload.get("type") == "SOURCE" and "sourceName" not in payload:
+                payload["sourceName"] = fallback_name
             return Pin.model_validate(payload)
         except (json.JSONDecodeError, ValidationError, TypeError):
             return None
@@ -159,6 +250,92 @@ def _polygon_rings(placemark: Any, name: str) -> list[MapPolygon]:
     return polygons
 
 
+def _read_placemark(
+    placemark: Any,
+    *,
+    folder: list[str],
+    icons: dict[str, str],
+    pins: list[Pin],
+    polygons: list[MapPolygon],
+) -> int:
+    """Append this placemark's pin and polygons. Returns points skipped (0 or 1)."""
+    raw_name = (_direct_child_text(placemark, "name") or "").strip()
+    polygons.extend(_polygon_rings(placemark, raw_name))
+    point = next((el for el in placemark.iter() if _local(el.tag) == "Point"), None)
+    if point is None:
+        return 0  # polygon/line placemarks are not pins
+
+    coords_text = _first_child_text(point, "coordinates") or ""
+    parts = coords_text.strip().split(",")
+    try:
+        lon, lat = float(parts[0]), float(parts[1])
+    except (IndexError, ValueError):
+        return 1
+    if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+        return 1
+
+    name = raw_name or "Pin"
+    pin = _metadata_pin(
+        placemark,
+        lat=lat,
+        lon=lon,
+        fallback_name=name,
+    ) or _legacy_app_pin(
+        placemark,
+        lat=lat,
+        lon=lon,
+        name=name,
+    )
+    if pin is None:
+        # Somebody else's file: keep what the client gave us and let an analyst
+        # classify it in the app.
+        pin = Pin(
+            lat=lat,
+            lon=lon,
+            orig_name=name,
+            type="SOURCE",
+            source_name=name,
+            source_color_key=_icon_color_key(_placemark_icon_href(placemark, icons)),
+            source_folder=list(folder),
+            description=(_direct_child_text(placemark, "description") or "").strip(),
+        )
+    pins.append(pin)
+    return 0
+
+
+def _collect(
+    container: Any,
+    *,
+    folder: list[str],
+    icons: dict[str, str],
+    pins: list[Pin],
+    polygons: list[MapPolygon],
+) -> int:
+    """Walk direct children in document order, carrying the folder path down."""
+    skipped = 0
+    for child in container:
+        tag = _local(child.tag)
+        if tag == "Placemark":
+            skipped += _read_placemark(
+                child, folder=folder, icons=icons, pins=pins, polygons=polygons
+            )
+        elif tag == "Folder":
+            child_name = (_direct_child_text(child, "name") or "").strip()
+            # An unnamed folder adds no level a reader could see, so its pins
+            # are filed against whatever folder encloses it.
+            path = folder + [child_name] if child_name else folder
+            skipped += _collect(
+                child, folder=path, icons=icons, pins=pins, polygons=polygons
+            )
+        elif tag == "Document":
+            # A <Document> is the file, not a folder inside it — its name is the
+            # file's own and would only add a level nobody drew.
+            skipped += _collect(
+                child, folder=folder, icons=icons, pins=pins, polygons=polygons
+            )
+    return skipped
+
+
 def parse_kml_text(text: str) -> tuple[list[Pin], list[MapPolygon], int]:
     """Parse Point placemarks (restoring app state) and Polygon overlays."""
     try:
@@ -168,40 +345,13 @@ def parse_kml_text(text: str) -> tuple[list[Pin], list[MapPolygon], int]:
 
     pins: list[Pin] = []
     polygons: list[MapPolygon] = []
-    skipped = 0
-    for placemark in root.iter():
-        if _local(placemark.tag) != "Placemark":
-            continue
-        raw_name = (_first_child_text(placemark, "name") or "").strip()
-        polygons.extend(_polygon_rings(placemark, raw_name))
-        point = next(
-            (el for el in placemark.iter() if _local(el.tag) == "Point"), None
-        )
-        if point is None:
-            continue  # polygon/line placemarks are not pins
-        coords_text = _first_child_text(point, "coordinates") or ""
-        parts = coords_text.strip().split(",")
-        try:
-            lon, lat = float(parts[0]), float(parts[1])
-        except (IndexError, ValueError):
-            skipped += 1
-            continue
-        if not (-180 <= lon <= 180 and -90 <= lat <= 90):
-            skipped += 1
-            continue
-        name = raw_name or "Pin"
-        pin = _metadata_pin(
-            placemark,
-            lat=lat,
-            lon=lon,
-            fallback_name=name,
-        ) or _legacy_app_pin(
-            placemark,
-            lat=lat,
-            lon=lon,
-            name=name,
-        )
-        pins.append(pin or Pin(lat=lat, lon=lon, orig_name=name))
+    skipped = _collect(
+        root,
+        folder=[],
+        icons=_style_icons(root),
+        pins=pins,
+        polygons=polygons,
+    )
     return pins, polygons, skipped
 
 

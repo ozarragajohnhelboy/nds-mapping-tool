@@ -11,13 +11,20 @@
  * displaces shift to close the gap, rather than two pins wearing one number.
  */
 import type { Pin, PinType } from "./types";
-import { buildNames, seqInName, withSeqInName } from "./naming";
+import { buildNames, visibleSeq, withSeqInName } from "./naming";
 
-const TYPES: PinType[] = ["TMC", "ATR", "OTHER"];
+const TYPES: PinType[] = ["TMC", "ATR", "OTHER", "SOURCE"];
+
+const zeroPerType = (): Record<PinType, number> => ({
+  TMC: 0,
+  ATR: 0,
+  OTHER: 0,
+  SOURCE: 0,
+});
 
 /** A pin's sort key: its visible sequence number, falling back to its seq. */
 function orderKey(pin: Pin, name: string): number {
-  return seqInName(name) ?? pin.seq ?? 0;
+  return visibleSeq(pin, name) ?? pin.seq ?? 0;
 }
 
 /**
@@ -27,14 +34,14 @@ function orderKey(pin: Pin, name: string): number {
  */
 export function sortWithinTypes(pins: Pin[]): Pin[] {
   const names = buildNames(pins);
-  const slots: Record<PinType, number[]> = { TMC: [], ATR: [], OTHER: [] };
+  const slots: Record<PinType, number[]> = { TMC: [], ATR: [], OTHER: [], SOURCE: [] };
   pins.forEach((_, i) => slots[pins[i].type].push(i));
   for (const t of TYPES) {
     slots[t].sort(
       (a, b) => orderKey(pins[a], names[a]) - orderKey(pins[b], names[b]) || a - b,
     );
   }
-  const cursor: Record<PinType, number> = { TMC: 0, ATR: 0, OTHER: 0 };
+  const cursor = zeroPerType();
   return pins.map((p) => pins[slots[p.type][cursor[p.type]++]]);
 }
 
@@ -44,7 +51,7 @@ export function sortWithinTypes(pins: Pin[]): Pin[] {
  * the manual order becomes the numbering, and when a whole list is (re)seeded.
  */
 export function renumberByOrder(pins: Pin[]): Pin[] {
-  const counters: Record<PinType, number> = { TMC: 0, ATR: 0, OTHER: 0 };
+  const counters = zeroPerType();
   return pins.map((p) => {
     const seq = (counters[p.type] += 1);
     const nameOverride = p.nameOverride.trim()
@@ -61,10 +68,10 @@ export function renumberByOrder(pins: Pin[]): Pin[] {
  */
 export function seedSeqs(pins: Pin[]): Pin[] {
   const names = buildNames(pins);
-  const counters: Record<PinType, number> = { TMC: 0, ATR: 0, OTHER: 0 };
+  const counters = zeroPerType();
   return pins.map((p, i) => {
     const fallback = (counters[p.type] += 1);
-    return { ...p, seq: seqInName(names[i]) ?? fallback };
+    return { ...p, seq: visibleSeq(p, names[i]) ?? fallback };
   });
 }
 
@@ -82,7 +89,7 @@ export function nextSeq(pins: Pin[], type: PinType): number {
 export function commitNumbers(pins: Pin[]): Pin[] {
   const names = buildNames(pins);
   const synced = pins.map((p, i) => {
-    const n = seqInName(names[i]);
+    const n = visibleSeq(p, names[i]);
     return n != null && n !== p.seq ? { ...p, seq: n } : p;
   });
   return sortWithinTypes(synced);
@@ -101,7 +108,7 @@ export function commitNumbers(pins: Pin[]): Pin[] {
 export function applyTypedNumber(pins: Pin[], id: string): Pin[] {
   const index = pins.findIndex((p) => p.id === id);
   if (index < 0) return pins;
-  const typed = seqInName(buildNames(pins)[index]);
+  const typed = visibleSeq(pins[index], buildNames(pins)[index]);
   if (typed == null || typed === pins[index].seq) return pins;
 
   // Only the slots this type occupies take part, so TMC/ATR/OTHER stay

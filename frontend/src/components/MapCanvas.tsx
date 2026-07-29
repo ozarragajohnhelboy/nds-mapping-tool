@@ -69,6 +69,23 @@ const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.
 const POLYGON_SELECTED_STROKE = "#e2574c";
 
+function pinMarkerIcon(pin: Pin, defaultOtherKey: string): google.maps.Icon {
+  return {
+    url: pinIconUrl(pin, defaultOtherKey),
+    labelOrigin: new google.maps.Point(82, 24),
+  };
+}
+
+function pinMarkerLabel(name: string): google.maps.MarkerLabel {
+  return {
+    text: name,
+    color: "#ffffff",
+    fontSize: "14px",
+    fontWeight: "700",
+    className: "pin-map-label",
+  };
+}
+
 const googleMapType = (view: "roadmap" | "satellite"): google.maps.MapTypeId =>
   view === "satellite"
     ? google.maps.MapTypeId.HYBRID
@@ -307,7 +324,8 @@ export function MapCanvas({
           position: { lat: pin.lat, lng: pin.lon },
           map,
           draggable: true,
-          icon: pinIconUrl(pin, defaultOtherKey),
+          icon: pinMarkerIcon(pin, defaultOtherKey),
+          label: pinMarkerLabel(currentName),
           title: currentName,
           opacity: 0,
         });
@@ -333,7 +351,8 @@ export function MapCanvas({
         marker.addListener("click", () => clickRef.current(pin.id));
         markers.set(pin.id, marker);
       } else {
-        existing.setIcon(pinIconUrl(pin, defaultOtherKey));
+        existing.setIcon(pinMarkerIcon(pin, defaultOtherKey));
+        existing.setLabel(pinMarkerLabel(currentName));
         existing.setTitle(currentName);
         const position = existing.getPosition();
         if (
@@ -975,16 +994,9 @@ export function MapCanvas({
       )}
 
       {mapsStatus === "ready" && pins.length === 0 && !streetViewOpen && (
-        <div className="map-overlay map-overlay-passive">
-          <div className="map-overlay-card map-empty-state">
-            <IconPin size={22} />
-            <strong>No pins yet</strong>
-            <ol>
-              <li>Search an address up top and add a pin, or</li>
-              <li>drop a KMZ / KML / CSV in the sidebar, then</li>
-              <li>tag pins &amp; export your KMZ.</li>
-            </ol>
-          </div>
+        <div className="map-empty-state" aria-live="polite">
+          <IconPin size={13} />
+          <span>No pins yet</span>
         </div>
       )}
     </div>

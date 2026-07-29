@@ -87,6 +87,9 @@ export function SettingsPanel({
             <option value="TMC">TMC</option>
             <option value="ATR">ATR</option>
             <option value="OTHER">OTHER</option>
+            {/* The way back out of a bulk change applied to the wrong pins:
+                unassigned restores the names they were uploaded with. */}
+            <option value="SOURCE">— unassigned —</option>
           </select>
           <button
             className="btn btn-primary"
