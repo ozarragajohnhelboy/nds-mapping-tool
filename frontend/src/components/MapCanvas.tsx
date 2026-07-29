@@ -37,6 +37,10 @@ interface Props {
   onPolygonChange: (id: string, ring: LatLon[]) => void;
   /** Delete a whole polygon (right-click its body, or its last removable vertex). */
   onPolygonRemove: (id: string) => void;
+  /** The area picked out for deletion, drawn highlighted. */
+  selectedPolygonId: string | null;
+  /** A click picked an area (or landed on empty map, clearing the pick). */
+  onPolygonSelect: (id: string | null) => void;
   /**
    * Street View opened or closed. The panorama takes over the map div and puts
    * its own back button top-left, so the app's floating map chrome has to step
@@ -62,6 +66,8 @@ const PIN_FOCUS_ZOOM = 18;
 // as native to Google Earth's yellow squares, but translucent and unclickable.
 const POLYGON_STROKE = "#e7ad4a";
 const POLYGON_FILL = "#f2c56f";
+// The area currently picked for deletion, in the app's danger red.
+const POLYGON_SELECTED_STROKE = "#e2574c";
 
 const googleMapType = (view: "roadmap" | "satellite"): google.maps.MapTypeId =>
   view === "satellite"
@@ -112,6 +118,8 @@ export function MapCanvas({
   onPolygonAdd,
   onPolygonChange,
   onPolygonRemove,
+  selectedPolygonId,
+  onPolygonSelect,
   onStreetViewChange,
   streetViewDrawMode,
   streetViewDraft,
@@ -165,6 +173,8 @@ export function MapCanvas({
   polygonChangeRef.current = onPolygonChange;
   const polygonRemoveRef = useRef(onPolygonRemove);
   polygonRemoveRef.current = onPolygonRemove;
+  const polygonSelectRef = useRef(onPolygonSelect);
+  polygonSelectRef.current = onPolygonSelect;
   const streetViewChangeRef = useRef(onStreetViewChange);
   streetViewChangeRef.current = onStreetViewChange;
   const streetViewPointRef = useRef(onStreetViewPoint);
@@ -423,6 +433,25 @@ export function MapCanvas({
         polygonRemoveRef.current(id);
       }
     });
+    // Left-clicking an area's fill picks it out (highlighted here, named on the
+    // toolbar's delete button) so one area can be removed without touching the
+    // others. Vertex and edge clicks belong to Google's editing handles.
+    overlay.addListener("click", (event: google.maps.PolyMouseEvent) => {
+      if (event.vertex == null && event.edge == null) polygonSelectRef.current(id);
+    });
+  }
+
+  // A picked area reads as picked: heavier stroke, denser fill, and lifted above
+  // its neighbours so an overlapping one can't hide which is about to go.
+  function applyPolygonStyle(overlay: google.maps.Polygon, selected: boolean) {
+    overlay.setOptions({
+      strokeColor: selected ? POLYGON_SELECTED_STROKE : POLYGON_STROKE,
+      strokeOpacity: selected ? 1 : 0.9,
+      strokeWeight: selected ? 4 : 2,
+      fillColor: selected ? POLYGON_SELECTED_STROKE : POLYGON_FILL,
+      fillOpacity: selected ? 0.32 : 0.18,
+      zIndex: selected ? 2 : 1,
+    });
   }
 
   // Reconcile editable polygon overlays with the polygons array. Like the marker
@@ -447,13 +476,8 @@ export function MapCanvas({
           // Non-clickable while placing/drawing so a click inside an area falls
           // through to the map instead of being swallowed by the polygon.
           clickable: !dropMode && !drawMode,
-          strokeColor: POLYGON_STROKE,
-          strokeOpacity: 0.9,
-          strokeWeight: 2,
-          fillColor: POLYGON_FILL,
-          fillOpacity: 0.18,
-          zIndex: 1,
         });
+        applyPolygonStyle(overlay, polygon.id === selectedPolygonId);
         attachPolygonListeners(polygon.id, overlay);
         overlays.set(polygon.id, overlay);
       } else if (!ringsEqual(readRing(existing), polygon.ring)) {
@@ -490,6 +514,25 @@ export function MapCanvas({
     syncPolygons();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [polygons, mapsStatus]);
+
+  // Repaint the overlays whenever the pick moves — the previously picked area
+  // has to drop back to the normal styling as the new one takes it on.
+  useEffect(() => {
+    polygonOverlaysRef.current.forEach((overlay, id) =>
+      applyPolygonStyle(overlay, id === selectedPolygonId),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPolygonId, polygons, mapsStatus]);
+
+  // Clicking bare map clears the pick, the same way clicking off a selection
+  // does anywhere else. Only bound while something is picked, and never in the
+  // click-driven modes, whose own listeners own the map click.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !selectedPolygonId || dropMode || drawMode) return;
+    const listener = map.addListener("click", () => polygonSelectRef.current(null));
+    return () => listener.remove();
+  }, [selectedPolygonId, dropMode, drawMode, mapsStatus]);
 
   // Placing a pin or tracing a new area must be able to click "through" existing
   // areas, so their fills stop intercepting clicks while either mode is active.

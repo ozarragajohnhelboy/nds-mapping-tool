@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { AppConfig, Pin, PinType, RegionInfo } from "../types";
@@ -23,7 +23,8 @@ interface Props {
   onTypeChange: (id: string, type: PinType) => void;
   onDeletePin: (id: string) => void;
   onMovePin: (fromIndex: number, toIndex: number) => void;
-  onCommitNumbers: () => void;
+  /** An export-name edit settled: adopt its typed number, moving the pin there. */
+  onCommitNumbers: (id: string) => void;
   onPinHover: (id: string | null) => void;
   onPinFocus: (id: string) => void;
   onHighlightDone: () => void;
@@ -75,6 +76,8 @@ const DROP_MIN_MS = 330;
 const DROP_MAX_MS = 550;
 /** The curve neighbours use to slide out of the way, also from react-beautiful-dnd. */
 const SHIFT_TRANSITION = "transform 200ms cubic-bezier(0.2, 0, 0, 1)";
+/** Length of the .is-renumbered pulse in styles.css. */
+const RENUMBER_PULSE_MS = 620;
 
 /** Distance-scaled drop duration, clamped to the reference min/max. */
 function dropDuration(distance: number): number {
@@ -173,6 +176,78 @@ export function PinPanel({
   const pointerYRef = useRef(0);
   const autoScrollRef = useRef<number | null>(null);
 
+  /** Where every card is drawn right now, by pin id — the "First" of a FLIP. */
+  const captureTops = useCallback((): Map<string, number> => {
+    const tops = new Map<string, number>();
+    listRef.current?.querySelectorAll<HTMLElement>("[data-pin-id]").forEach((el) => {
+      tops.set(el.dataset.pinId!, el.getBoundingClientRect().top);
+    });
+    return tops;
+  }, []);
+
+  /**
+   * The "Invert and Play" half of a FLIP, run once React has laid the reordered
+   * cards out in their real slots: each card is put back where it was drawn with
+   * no transition, then released to slide to where it now belongs. Without it a
+   * reorder is instantaneous and reads as the numbers randomly swapping around.
+   *
+   * Cards that slid also pulse, and so does `pulseId` — the card the change
+   * started from, which may have been renumbered without moving at all.
+   */
+  const playFlip = useCallback((firstTops: Map<string, number>, pulseId?: string) => {
+    const list = listRef.current;
+    if (!list) return;
+    list.querySelectorAll<HTMLElement>("[data-pin-id]").forEach((el) => {
+      const id = el.dataset.pinId!;
+      const first = firstTops.get(id);
+      if (first === undefined) return;
+      const delta = first - el.getBoundingClientRect().top;
+      const slid = Math.abs(delta) >= 0.5;
+      if (slid) {
+        const ms = dropDuration(delta);
+        el.style.transition = "none";
+        el.style.transform = `translateY(${delta}px)`;
+        el.getBoundingClientRect(); // force reflow before un-inverting
+        el.style.transition = `transform ${ms}ms ${DROP_EASE}`;
+        el.style.transform = "";
+        window.setTimeout(() => {
+          el.style.transition = "";
+        }, ms);
+      }
+      if (!slid && id !== pulseId) return;
+      // Removed and re-added across a reflow so a card renumbered twice in quick
+      // succession restarts the pulse instead of ignoring the second one.
+      el.classList.remove("is-renumbered");
+      el.getBoundingClientRect();
+      el.classList.add("is-renumbered");
+      window.setTimeout(() => el.classList.remove("is-renumbered"), RENUMBER_PULSE_MS);
+    });
+  }, []);
+
+  // An export-name edit reorders the list from outside the drag machinery, so it
+  // runs the same FLIP: measure as the field is committed, then slide the cards
+  // once the new order has been laid out. A layout effect rather than a frame
+  // callback, so the cards are inverted before the browser paints the new order
+  // — otherwise the reorder flashes into place and the slide starts from there.
+  const nameFlipRef = useRef<{ tops: Map<string, number>; id: string } | null>(null);
+
+  const commitName = (id: string) => {
+    nameFlipRef.current = { tops: captureTops(), id };
+    onCommitNumbers(id);
+    // An edit that changes no numbers re-renders nothing, so the layout effect
+    // below never runs; drop the measurement rather than leave it to fire on
+    // some later, unrelated change. Timers run after React has flushed this
+    // handler's update, so a real reorder has already consumed it by now.
+    window.setTimeout(() => (nameFlipRef.current = null), 0);
+  };
+
+  useLayoutEffect(() => {
+    const pending = nameFlipRef.current;
+    if (!pending) return;
+    nameFlipRef.current = null;
+    playFlip(pending.tops, pending.id);
+  }, [pins, playFlip]);
+
   const stopAutoScroll = useCallback(() => {
     if (autoScrollRef.current !== null) {
       cancelAnimationFrame(autoScrollRef.current);
@@ -253,41 +328,17 @@ export function PinPanel({
       });
 
       // FLIP: record where every card is drawn right now, reorder the underlying
-      // array, then once React has laid the cards out in their real final slots,
-      // invert each one back to its "First" position and let it transition to
-      // zero. The cards have mostly slid there already during the drag, so this
+      // array, then let playFlip slide each card from there into its real final
+      // slot. The cards have mostly slid there already during the drag, so this
       // is what absorbs the reflow when renumbering changes a card's height.
-      const firstTops = new Map<string, number>();
-      if (list) {
-        list.querySelectorAll<HTMLElement>("[data-pin-id]").forEach((el) => {
-          firstTops.set(el.dataset.pinId!, el.getBoundingClientRect().top);
-        });
-      }
+      const firstTops = captureTops();
       if (to !== info.from) onMovePinRef.current(info.from, to);
       setDragId(null);
       setScrollShift(0);
-      requestAnimationFrame(() => {
-        const settled = listRef.current;
-        if (!settled) return;
-        settled.querySelectorAll<HTMLElement>("[data-pin-id]").forEach((el) => {
-          const first = firstTops.get(el.dataset.pinId!);
-          if (first === undefined) return;
-          const delta = first - el.getBoundingClientRect().top;
-          if (Math.abs(delta) < 0.5) return;
-          const ms = dropDuration(delta);
-          el.style.transition = "none";
-          el.style.transform = `translateY(${delta}px)`;
-          el.getBoundingClientRect(); // force reflow before un-inverting
-          el.style.transition = `transform ${ms}ms ${DROP_EASE}`;
-          el.style.transform = "";
-          window.setTimeout(() => {
-            el.style.transition = "";
-          }, ms);
-        });
-      });
+      requestAnimationFrame(() => playFlip(firstTops));
       window.setTimeout(() => (suppressClickRef.current = false), 0);
     },
-    [handleMove, stopAutoScroll],
+    [captureTops, handleMove, playFlip, stopAutoScroll],
   );
 
   // Fly the dropped preview into its slot, then unmount it. The flight is driven
@@ -450,7 +501,7 @@ export function PinPanel({
             onPatch={(patch) => onPatchPin(pin.id, patch)}
             onTypeChange={(type) => onTypeChange(pin.id, type)}
             onDelete={() => onDeletePin(pin.id)}
-            onCommitName={onCommitNumbers}
+            onCommitName={() => commitName(pin.id)}
             onDragPointerDown={(event) => beginDrag(pin.id, event)}
             // The pointer sweeps across neighbours mid-drag; ignore the hover
             // they report or it would strobe markers on the map.

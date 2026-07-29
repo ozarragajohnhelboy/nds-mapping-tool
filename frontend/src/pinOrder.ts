@@ -4,8 +4,11 @@
  * The list is kept sorted by each pin's visible "-NNN" number, but a manual
  * drag overrides that: dragging reorders the pins and rewrites their numbers so
  * the drag order becomes the numbering. Numbers are owned per pin (`Pin.seq`),
- * so editing one pin's number re-sorts only that pin and can leave a gap — the
- * others keep the numbers they already had.
+ * so a delete or an import can leave gaps in the run.
+ *
+ * Typing a number into a pin's export name is the same gesture as dragging it
+ * there (see applyTypedNumber): the pin moves to that slot and the pins it
+ * displaces shift to close the gap, rather than two pins wearing one number.
  */
 import type { Pin, PinType } from "./types";
 import { buildNames, seqInName, withSeqInName } from "./naming";
@@ -73,7 +76,8 @@ export function nextSeq(pins: Pin[], type: PinType): number {
 
 /**
  * Sync every pin's seq to its current visible number, then sort within types.
- * Called when an export-name edit is committed so the typed number takes effect.
+ * Used after a study-type change (single or bulk), where pins arrive in a new
+ * group carrying their own numbers and have to be sorted back into place.
  */
 export function commitNumbers(pins: Pin[]): Pin[] {
   const names = buildNames(pins);
@@ -82,6 +86,41 @@ export function commitNumbers(pins: Pin[]): Pin[] {
     return n != null && n !== p.seq ? { ...p, seq: n } : p;
   });
   return sortWithinTypes(synced);
+}
+
+/**
+ * Commit the number typed into one pin's export name as a *move*: the pin takes
+ * that slot within its type group and everything it displaces shifts up or down
+ * to close the gap it left, exactly as dragging it there would. The list is then
+ * renumbered in order, so numbering TMC-001 as 003 leaves 001/002/003 rather
+ * than two pins claiming 003.
+ *
+ * Editing anything else about the name — or retyping the number a pin already
+ * has — leaves the order (and any gaps in the numbering) untouched.
+ */
+export function applyTypedNumber(pins: Pin[], id: string): Pin[] {
+  const index = pins.findIndex((p) => p.id === id);
+  if (index < 0) return pins;
+  const typed = seqInName(buildNames(pins)[index]);
+  if (typed == null || typed === pins[index].seq) return pins;
+
+  // Only the slots this type occupies take part, so TMC/ATR/OTHER stay
+  // interleaved exactly as they were and the move is felt within one group.
+  const slots: number[] = [];
+  pins.forEach((p, i) => {
+    if (p.type === pins[index].type) slots.push(i);
+  });
+  const from = slots.indexOf(index);
+  const to = Math.max(0, Math.min(typed - 1, slots.length - 1));
+  // Already in the slot it asked for: nothing moves, but the run still
+  // renumbers so the typed number is the one the pin ends up wearing.
+  if (to === from) return renumberByOrder(pins);
+
+  const order = slots.slice();
+  order.splice(to, 0, ...order.splice(from, 1));
+  const next = [...pins];
+  slots.forEach((slot, k) => (next[slot] = pins[order[k]]));
+  return renumberByOrder(next);
 }
 
 /**

@@ -265,10 +265,16 @@ export function PinCard({
               // Clearing the field returns to the automatic name.
               value={pin.nameOverride || name}
               aria-label={`Export name for ${pin.origName}`}
+              title="Editing the -NNN number moves this pin to that position in the list"
               onChange={(event) => onPatch({ nameOverride: event.target.value })}
-              // Adopt the typed number and re-sort the list once editing settles
-              // (on blur, so the row doesn't jump around while you type).
+              // Move the pin to the typed number's slot once editing settles (on
+              // blur, so the row doesn't jump around while you type).
               onBlur={onCommitName}
+              // Enter is the other way to say "done" — commit without having to
+              // click away first.
+              onKeyDown={(event) => {
+                if (event.key === "Enter") event.currentTarget.blur();
+              }}
             />
           </div>
         </div>
