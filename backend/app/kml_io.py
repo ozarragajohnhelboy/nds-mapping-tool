@@ -161,7 +161,7 @@ def _metadata_pin(
             # An export from before source names were stored still carries the
             # client's name on the placemark. Reading it back as one keeps the
             # promise that classifying a client's pin never renames it.
-            if payload.get("type") == "SOURCE" and not payload.get("sourceName"):
+            if payload.get("type") == "SOURCE" and "sourceName" not in payload:
                 payload["sourceName"] = fallback_name
             return Pin.model_validate(payload)
         except (json.JSONDecodeError, ValidationError, TypeError):
