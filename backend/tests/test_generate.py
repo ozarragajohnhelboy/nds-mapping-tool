@@ -161,12 +161,89 @@ def test_uploaded_polygons_are_preserved_on_export():
         LatLon(lat=40.6, lon=-73.9),
     ]
     polygons = [MapPolygon(name="Study Area", ring=ring)]
-    kml = build_kml([Pin(lat=40.6, lon=-73.9)], polygons)
+    # Pin well clear of the ring, so the area belongs to no pin in particular.
+    kml = build_kml([Pin(lat=41.6, lon=-72.9)], polygons)
     assert '<Style id="mapPoly">' in kml
     assert "<Folder><name>Polygons</name>" in kml
-    assert "<name>Study Area</name>" in kml
     # exactly the one uploaded polygon — nothing auto-generated for the pin
     assert kml.count("<Polygon>") == 1
+
+
+SQUARE = [
+    LatLon(lat=40.0, lon=-74.0),
+    LatLon(lat=40.0, lon=-73.0),
+    LatLon(lat=41.0, lon=-73.0),
+    LatLon(lat=41.0, lon=-74.0),
+]
+
+
+def drawn(name: str = "Area 1", ring: list[LatLon] | None = None) -> MapPolygon:
+    """An area as the frontend sends it on generate."""
+    return MapPolygon(name=name, ring=ring or SQUARE)
+
+
+def test_every_exported_area_is_named_untitled_polygon():
+    """The app's own "Area N" labels are for its list, not for Google Earth."""
+    kml = build_kml([Pin(lat=40.6, lon=-73.9)], [drawn("Area 1"), drawn("Area 2")])
+    assert kml.count("<name>Untitled Polygon</name>") == 2
+    assert "Area 1" not in kml and "Area 2" not in kml
+
+
+def test_polygon_around_a_pin_is_filed_directly_under_that_pin():
+    """Google Earth should list the area against the pin it was drawn around."""
+    kml = build_kml([Pin(lat=40.5, lon=-73.5, type="TMC")], [drawn()])
+    assert (
+        '<Placemark id="tmc-pin-001"' in kml
+        and kml.index('<Placemark id="tmc-pin-001"') < kml.index("<Polygon>")
+    )
+    # Inside the TMC folder, not the trailing catch-all one.
+    assert "<Folder><name>Polygons</name>" not in kml
+    assert kml.index("<Folder><name>TMC</name>") < kml.index("<Polygon>")
+    assert kml.index("<Polygon>") < kml.index("</Folder>")
+
+
+def test_polygon_follows_its_own_pin_when_others_are_in_the_list():
+    pins = [
+        Pin(lat=10.0, lon=10.0, type="TMC"),  # outside
+        Pin(lat=40.5, lon=-73.5, type="TMC"),  # inside the square
+        Pin(lat=20.0, lon=20.0, type="TMC"),  # outside
+    ]
+    kml = build_kml(pins, [drawn()])
+    assert kml.index('<Placemark id="tmc-pin-002"') < kml.index("<Polygon>")
+    assert kml.index("<Polygon>") < kml.index('<Placemark id="tmc-pin-003"')
+
+
+def test_polygon_covering_several_pins_is_filed_under_the_first():
+    pins = [Pin(lat=40.5, lon=-73.5, type="TMC"), Pin(lat=40.6, lon=-73.6, type="TMC")]
+    kml = build_kml(pins, [drawn()])
+    assert kml.count("<Polygon>") == 1
+    assert kml.index('<Placemark id="tmc-pin-001"') < kml.index("<Polygon>")
+    assert kml.index("<Polygon>") < kml.index('<Placemark id="tmc-pin-002"')
+
+
+def test_a_polygon_around_an_atr_pin_is_filed_in_the_atr_folder():
+    kml = build_kml([Pin(lat=40.5, lon=-73.5, type="ATR")], [drawn()])
+    assert kml.index("<Folder><name>ATR</name>") < kml.index("<Polygon>")
+    assert "<Folder><name>Polygons</name>" not in kml
+
+
+def test_an_area_with_no_pin_inside_it_falls_back_to_the_polygons_folder():
+    kml = build_kml([Pin(lat=10.0, lon=10.0)], [drawn()])
+    assert kml.index("<Folder><name>Polygons</name>") < kml.index("<Polygon>")
+
+
+def test_nested_and_loose_polygons_both_survive_a_round_trip():
+    elsewhere = drawn(
+        "Area 2",
+        [LatLon(lat=10.0, lon=10.0), LatLon(lat=10.0, lon=11.0), LatLon(lat=11.0, lon=11.0)],
+    )
+    kml = build_kml([Pin(lat=40.5, lon=-73.5)], [drawn(), elsewhere])
+    assert "<Folder><name>Polygons</name>" in kml  # the loose one still lands here
+    _pins, restored, skipped = parse_kml_text(kml)
+    assert skipped == 0
+    # Rings survive intact; the names do not — both come back as exported.
+    assert [p.name for p in restored] == ["Untitled Polygon"] * 2
+    assert [(p.lat, p.lon) for p in restored[0].ring] == [(p.lat, p.lon) for p in SQUARE]
 
 
 def test_uploaded_polygons_roundtrip_through_export():

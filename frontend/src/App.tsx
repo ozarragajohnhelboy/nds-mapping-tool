@@ -4,6 +4,7 @@ import { loadGoogleMaps } from "./maps";
 import { buildNames, countByType } from "./naming";
 import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
 import {
+  applyTypedNumber,
   commitNumbers,
   movePin,
   nextSeq,
@@ -144,6 +145,9 @@ export default function App() {
   const [pins, setPins] = useState<Pin[]>([]);
   // Read-only study-area overlays parsed from an uploaded KMZ/KML.
   const [polygons, setPolygons] = useState<MapPolygon[]>([]);
+  // The area picked out by clicking it on the map — the one the delete button
+  // acts on. Null when nothing is picked, which is also what disables it.
+  const [selectedPolygonId, setSelectedPolygonId] = useState<string | null>(null);
   const [region, setRegion] = useState("");
   const [fileName, setFileName] = useState("");
 
@@ -291,16 +295,17 @@ export default function App() {
   // search pick). Drop and draw are mutually exclusive — turning one on clears
   // the other so the map only ever has one click behaviour bound.
   useEffect(() => {
-    if (!dropMode && !drawMode) return;
+    if (!dropMode && !drawMode && !selectedPolygonId) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setDropMode(false);
         setDrawMode(false);
+        setSelectedPolygonId(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dropMode, drawMode]);
+  }, [dropMode, drawMode, selectedPolygonId]);
 
   // Esc also backs out of Street View, so there is always a way home from the
   // panorama even if its own back button is obscured.
@@ -315,13 +320,17 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [streetViewOpen]);
 
+  // Areas stop taking clicks while placing or drawing, so a selection made
+  // before either mode would be stranded — drop it as the mode comes on.
   const toggleDropMode = () => {
     setDropMode((on) => !on);
     setDrawMode(false);
+    setSelectedPolygonId(null);
   };
   const toggleDrawMode = () => {
     setDrawMode((on) => !on);
     setDropMode(false);
+    setSelectedPolygonId(null);
   };
 
   const knownTemplates = useMemo(() => {
@@ -351,6 +360,14 @@ export default function App() {
       return changed ? next : prev;
     });
   }, [pins]);
+
+  // Same for the picked area: a delete, an import or a clear-all leaves the
+  // selection pointing at an area that no longer exists.
+  useEffect(() => {
+    setSelectedPolygonId((prev) =>
+      prev && !polygons.some((p) => p.id === prev) ? null : prev,
+    );
+  }, [polygons]);
 
   if (!config) {
     return (
@@ -423,10 +440,11 @@ export default function App() {
     setPins((prev) => movePin(prev, fromIndex, toIndex));
   };
 
-  // Commit an export-name edit: adopt the typed "-NNN" as the pin's number and
-  // re-sort the list by number (leaving gaps where a number was skipped).
-  const commitPinNumbers = () => {
-    setPins((prev) => commitNumbers(prev));
+  // Commit an export-name edit: the typed "-NNN" is treated as the slot the pin
+  // should occupy, so it moves there and the pins it displaces shift along to
+  // close the gap — the same outcome as dragging the card to that position.
+  const commitPinNumbers = (id: string) => {
+    setPins((prev) => applyTypedNumber(prev, id));
   };
 
   // Pan + zoom the map to a single pin (with an arrival pulse), so a freshly
@@ -500,20 +518,16 @@ export default function App() {
     setPolygons((prev) => prev.filter((p) => p.id !== id));
   };
 
-  const clearPolygons = () => {
-    if (polygons.length === 0) return;
-    const plural = polygons.length !== 1 ? "s" : "";
-    setConfirm({
-      title: `Clear ${polygons.length} area${plural}?`,
-      message: `Remove all ${polygons.length} drawn/imported area${plural} from the map? This can't be undone.`,
-      confirmLabel: "Clear areas",
-      danger: true,
-      onConfirm: () => {
-        setPolygons([]);
-        setDrawMode(false);
-        toast("info", `Cleared ${polygons.length} area${plural}.`);
-      },
-    });
+  // Areas are deleted one at a time: click one on the map to pick it out, then
+  // remove just that one. Right-clicking an area's fill does the same thing
+  // without the round trip through the toolbar.
+  const selectedPolygon = polygons.find((p) => p.id === selectedPolygonId) ?? null;
+
+  const deleteSelectedPolygon = () => {
+    if (!selectedPolygon) return;
+    const { id, name } = selectedPolygon;
+    removePolygon(id);
+    toast("info", `Deleted ${name}.`);
   };
 
   /**
@@ -1075,7 +1089,7 @@ export default function App() {
                   {streetViewOpen
                     ? "Pin this spot"
                     : dropMode
-                      ? "Click map to place"
+                      ? "Click map to pin"
                       : "Drop pin"}
                 </button>
                 <button
@@ -1103,15 +1117,20 @@ export default function App() {
                       ? "Click map to draw"
                       : "Draw polygon"}
                 </button>
-                {polygons.length > 0 && (
+                {polygons.length > 0 && !streetViewOpen && (
                   <button
                     type="button"
                     className="btn btn-sm map-drop-toggle"
-                    title="Remove every drawn/imported area"
-                    onClick={clearPolygons}
+                    disabled={!selectedPolygon}
+                    title={
+                      selectedPolygon
+                        ? `Remove ${selectedPolygon.name} from the map`
+                        : "Click a polygon on the map to pick it, then delete it here"
+                    }
+                    onClick={deleteSelectedPolygon}
                   >
                     <IconTrash size={14} />
-                    Clear areas
+                    {selectedPolygon ? `Delete ${selectedPolygon.name}` : "Delete polygon"}
                   </button>
                 )}
                 <div className="map-view-toggle" role="group" aria-label="Map view">
@@ -1198,6 +1217,8 @@ export default function App() {
               onPolygonAdd={addPolygon}
               onPolygonChange={updatePolygon}
               onPolygonRemove={removePolygon}
+              selectedPolygonId={selectedPolygonId}
+              onPolygonSelect={setSelectedPolygonId}
               onStreetViewChange={(open) => {
                 setStreetViewOpen(open);
                 // Neither map mode can fire behind the panorama, so entering

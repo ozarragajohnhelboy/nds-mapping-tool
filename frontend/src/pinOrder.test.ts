@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { buildNames } from "./naming";
-import { commitNumbers, movePin, nextSeq, renumberByOrder, seedSeqs } from "./pinOrder";
+import {
+  applyTypedNumber,
+  commitNumbers,
+  movePin,
+  nextSeq,
+  renumberByOrder,
+  seedSeqs,
+} from "./pinOrder";
 import { newPin } from "./types";
 import type { Pin, PinType } from "./types";
 
@@ -12,7 +19,7 @@ function pin(overrides: Partial<Pin> & { type?: PinType } = {}): Pin {
 
 const namesOf = (pins: Pin[]) => buildNames(pins);
 
-describe("commitNumbers — auto-sort by the typed number", () => {
+describe("commitNumbers — re-sort by number after a type change", () => {
   it("moves an edited pin to its numeric slot, keeping the others' numbers (gap allowed)", () => {
     // TMC-001, TMC-002, TMC-003 with the first renamed to TMC-004.
     const pins = [
@@ -46,6 +53,71 @@ describe("commitNumbers — auto-sort by the typed number", () => {
       pin({ type: "TMC", seq: 2 }),
     ];
     expect(namesOf(commitNumbers(pins))).toEqual(["Main & 5th", "TMC-002"]);
+  });
+});
+
+describe("applyTypedNumber — a typed number moves the pin to that slot", () => {
+  it("moves a pin down the list, shifting the ones it passed up a number", () => {
+    // TMC-001 renamed to TMC-003: it lands third, and 003/002 become 002/001.
+    const a = pin({ type: "TMC", seq: 1, nameOverride: "TMC-003" });
+    const b = pin({ type: "TMC", seq: 2 });
+    const c = pin({ type: "TMC", seq: 3 });
+    const result = applyTypedNumber([a, b, c], a.id);
+    expect(result.map((p) => p.id)).toEqual([b.id, c.id, a.id]);
+    expect(namesOf(result)).toEqual(["TMC-001", "TMC-002", "TMC-003"]);
+  });
+
+  it("moves a pin up the list, shifting the ones it displaced down a number", () => {
+    // TMC-003 renamed to TMC-001: it lands first, and 001/002 become 002/003.
+    const a = pin({ type: "TMC", seq: 1 });
+    const b = pin({ type: "TMC", seq: 2 });
+    const c = pin({ type: "TMC", seq: 3, nameOverride: "TMC-001" });
+    const result = applyTypedNumber([a, b, c], c.id);
+    expect(result.map((p) => p.id)).toEqual([c.id, a.id, b.id]);
+    expect(namesOf(result)).toEqual(["TMC-001", "TMC-002", "TMC-003"]);
+  });
+
+  it("shuffles only within the edited pin's own type group", () => {
+    const a = pin({ type: "TMC", seq: 1, nameOverride: "TMC-002" });
+    const x = pin({ type: "ATR", seq: 1 });
+    const b = pin({ type: "TMC", seq: 2 });
+    const result = applyTypedNumber([a, x, b], a.id);
+    // The two TMC slots (0 and 2) swap occupants; the ATR slot (1) is untouched.
+    expect(result.map((p) => p.id)).toEqual([b.id, x.id, a.id]);
+    expect(namesOf(result)).toEqual(["TMC-001", "ATR-001", "TMC-002"]);
+  });
+
+  it("clamps a number past the end of the group to the last slot", () => {
+    const a = pin({ type: "TMC", seq: 1, nameOverride: "TMC-099" });
+    const b = pin({ type: "TMC", seq: 2 });
+    const result = applyTypedNumber([a, b], a.id);
+    expect(result.map((p) => p.id)).toEqual([b.id, a.id]);
+    expect(namesOf(result)).toEqual(["TMC-001", "TMC-002"]);
+  });
+
+  it("keeps the rest of the typed name, renumbering only the '-NNN'", () => {
+    const a = pin({ type: "TMC", seq: 1, nameOverride: "MAIN & 5TH-002 6HR" });
+    const b = pin({ type: "TMC", seq: 2 });
+    const result = applyTypedNumber([a, b], a.id);
+    expect(namesOf(result)).toEqual(["TMC-001", "MAIN & 5TH-002 6HR"]);
+  });
+
+  it("closes the numbering gap when the typed number is the slot already held", () => {
+    // 001, 005 — typing 002 on the second pin leaves it second and compacts.
+    const a = pin({ type: "TMC", seq: 1 });
+    const b = pin({ type: "TMC", seq: 5, nameOverride: "TMC-002" });
+    const result = applyTypedNumber([a, b], b.id);
+    expect(result.map((p) => p.id)).toEqual([a.id, b.id]);
+    expect(namesOf(result)).toEqual(["TMC-001", "TMC-002"]);
+  });
+
+  it("leaves the list untouched for an unchanged number or a numberless name", () => {
+    const a = pin({ type: "TMC", seq: 1, nameOverride: "Main & 5th" });
+    const b = pin({ type: "TMC", seq: 2, nameOverride: "TMC-002 6HR" });
+    const pins = [a, b];
+    expect(applyTypedNumber(pins, a.id)).toBe(pins);
+    expect(applyTypedNumber(pins, b.id)).toBe(pins);
+    expect(applyTypedNumber(pins, "gone")).toBe(pins);
   });
 });
 
