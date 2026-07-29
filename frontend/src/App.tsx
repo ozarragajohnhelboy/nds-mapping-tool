@@ -1125,12 +1125,12 @@ export default function App() {
                     title={
                       selectedPolygon
                         ? `Remove ${selectedPolygon.name} from the map`
-                        : "Click an area on the map to pick it, then delete it here"
+                        : "Click a polygon on the map to pick it, then delete it here"
                     }
                     onClick={deleteSelectedPolygon}
                   >
                     <IconTrash size={14} />
-                    {selectedPolygon ? `Delete ${selectedPolygon.name}` : "Delete area"}
+                    {selectedPolygon ? `Delete ${selectedPolygon.name}` : "Delete polygon"}
                   </button>
                 )}
                 <div className="map-view-toggle" role="group" aria-label="Map view">
