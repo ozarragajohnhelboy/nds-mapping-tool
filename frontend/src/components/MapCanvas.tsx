@@ -975,16 +975,9 @@ export function MapCanvas({
       )}
 
       {mapsStatus === "ready" && pins.length === 0 && !streetViewOpen && (
-        <div className="map-overlay map-overlay-passive">
-          <div className="map-overlay-card map-empty-state">
-            <IconPin size={22} />
-            <strong>No pins yet</strong>
-            <ol>
-              <li>Search an address up top and add a pin, or</li>
-              <li>drop a KMZ / KML / CSV in the sidebar, then</li>
-              <li>tag pins &amp; export your KMZ.</li>
-            </ol>
-          </div>
+        <div className="map-empty-state" aria-live="polite">
+          <IconPin size={13} />
+          <span>No pins yet</span>
         </div>
       )}
     </div>
