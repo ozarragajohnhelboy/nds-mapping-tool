@@ -69,6 +69,23 @@ const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.
 const POLYGON_SELECTED_STROKE = "#e2574c";
 
+function pinMarkerIcon(pin: Pin, defaultOtherKey: string): google.maps.Icon {
+  return {
+    url: pinIconUrl(pin, defaultOtherKey),
+    labelOrigin: new google.maps.Point(82, 24),
+  };
+}
+
+function pinMarkerLabel(name: string): google.maps.MarkerLabel {
+  return {
+    text: name,
+    color: "#ffffff",
+    fontSize: "14px",
+    fontWeight: "700",
+    className: "pin-map-label",
+  };
+}
+
 const googleMapType = (view: "roadmap" | "satellite"): google.maps.MapTypeId =>
   view === "satellite"
     ? google.maps.MapTypeId.HYBRID
@@ -307,7 +324,8 @@ export function MapCanvas({
           position: { lat: pin.lat, lng: pin.lon },
           map,
           draggable: true,
-          icon: pinIconUrl(pin, defaultOtherKey),
+          icon: pinMarkerIcon(pin, defaultOtherKey),
+          label: pinMarkerLabel(currentName),
           title: currentName,
           opacity: 0,
         });
@@ -333,7 +351,8 @@ export function MapCanvas({
         marker.addListener("click", () => clickRef.current(pin.id));
         markers.set(pin.id, marker);
       } else {
-        existing.setIcon(pinIconUrl(pin, defaultOtherKey));
+        existing.setIcon(pinMarkerIcon(pin, defaultOtherKey));
+        existing.setLabel(pinMarkerLabel(currentName));
         existing.setTitle(currentName);
         const position = existing.getPosition();
         if (
