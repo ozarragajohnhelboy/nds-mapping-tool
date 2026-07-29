@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
 import { pinAccentHex } from "../types";
-import { IconPin, IconX } from "./icons";
+import { IconChevronRight, IconPin, IconX } from "./icons";
 
 interface Props {
   pin: Pin;
@@ -62,6 +62,8 @@ export function PinCard({
   // What is actually in the export-name box while it is being edited. Null when
   // nobody is editing, so the field goes back to tracking the pin's live name.
   const [draft, setDraft] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsId = `pin-details-${pin.id}`;
 
   const keepsUploadedName = Boolean(pin.sourceName) && pin.type !== "SOURCE";
   const renamed = Boolean(pin.nameOverride.trim());
@@ -98,7 +100,7 @@ export function PinCard({
     <div
       className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""} ${
         reordering ? "is-reordering" : ""
-      } ${selected ? "is-selected" : ""}`}
+      } ${selected ? "is-selected" : ""} ${detailsOpen ? "is-expanded" : ""}`}
       style={{ borderLeftColor: accent, ...dragStyle }}
       data-pin-id={pin.id}
       title="Drag to reorder · click to focus this pin on the map"
@@ -160,6 +162,17 @@ export function PinCard({
           <option value="OTHER">OTHER</option>
         </select>
         <button
+          type="button"
+          className="pin-details-toggle"
+          aria-expanded={detailsOpen}
+          aria-controls={detailsId}
+          aria-label={detailsOpen ? `Hide details for ${name}` : `Show details for ${name}`}
+          onClick={() => setDetailsOpen((open) => !open)}
+          title={detailsOpen ? "Hide pin details" : "Show pin details"}
+        >
+          <IconChevronRight size={13} />
+        </button>
+        <button
           className="icon-btn icon-btn-danger"
           title="Remove this pin"
           aria-label={`Remove pin ${name}`}
@@ -169,7 +182,8 @@ export function PinCard({
         </button>
       </div>
 
-      <div className="pin-card-body">
+      {detailsOpen && (
+        <div id={detailsId} className="pin-card-body">
         {pin.type === "TMC" && (
           <div className="extra-grid">
             <div className="extra-field">
@@ -341,7 +355,8 @@ export function PinCard({
             />
           </div>
         </div>
-      </div>
+        </div>
+      )}
     </div>
   );
 }

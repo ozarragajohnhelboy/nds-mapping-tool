@@ -68,20 +68,31 @@ function show(pin: Pin, overrides: Partial<CardProps> = {}) {
   };
 }
 
+async function openDetails() {
+  await userEvent.click(screen.getByRole("button", { name: /show details/i }));
+}
+
 describe("PinCard — a pin uploaded from a client's file", () => {
-  it("shows the client's own name as the export name", () => {
+  it("starts compact and opens the client's own export name from details", async () => {
     show(uploaded());
+    expect(screen.queryByLabelText("Export name for W 9th St")).not.toBeInTheDocument();
+
+    await openDetails();
     expect(screen.getByLabelText("Export name for W 9th St")).toHaveValue("W 9th St");
   });
 
-  it("shows the folder it will be exported into and the client's note", () => {
+  it("shows the folder it will be exported into and the client's note", async () => {
     show(uploaded({ description: "Speed humps" }));
+    await openDetails();
+
     expect(screen.getByText("📁 North Points")).toBeInTheDocument();
     expect(screen.getByText("Speed humps")).toBeInTheDocument();
   });
 
-  it("offers no study settings until it has a study type", () => {
+  it("offers no study settings until it has a study type", async () => {
     show(uploaded());
+    await openDetails();
+
     expect(screen.queryByLabelText("Duration")).not.toBeInTheDocument();
     expect(screen.queryByText("Count type")).not.toBeInTheDocument();
     expect(screen.queryByText("Pin color")).not.toBeInTheDocument();
@@ -101,13 +112,17 @@ describe("PinCard — a pin uploaded from a client's file", () => {
     expect(onTypeChange).toHaveBeenCalledWith("SOURCE");
   });
 
-  it("keeps showing the uploaded folder once classified, since that is where it exports", () => {
+  it("keeps showing the uploaded folder once classified, since that is where it exports", async () => {
     show(uploaded({ type: "TMC" }));
+    await openDetails();
+
     expect(screen.getByText("📁 North Points")).toBeInTheDocument();
   });
 
-  it("keeps the client's name after being classified", () => {
+  it("keeps the client's name after being classified", async () => {
     show(uploaded({ type: "TMC" }));
+    await openDetails();
+
     expect(screen.getByLabelText("Export name for W 9th St")).toHaveValue("W 9th St");
   });
 
@@ -119,6 +134,7 @@ describe("PinCard — a pin uploaded from a client's file", () => {
   it("swaps to the app's automatic name on request, and back again", async () => {
     const onPatch = vi.fn();
     const { update } = show(uploaded({ type: "TMC" }), { onPatch });
+    await openDetails();
 
     const toAppName = screen.getByTitle(SWAP_TO_APP);
     expect(toAppName).toHaveTextContent("TMC-001");
@@ -137,6 +153,8 @@ describe("PinCard — a pin uploaded from a client's file", () => {
   it("lets the export name be emptied and retyped", async () => {
     const onPatch = vi.fn();
     show(uploaded({ type: "TMC" }), { onPatch });
+    await openDetails();
+
     const field = screen.getByLabelText("Export name for W 9th St");
 
     // The box used to refill itself from the pin's name the moment it went
@@ -153,6 +171,8 @@ describe("PinCard — a pin uploaded from a client's file", () => {
   it("goes back to the automatic name when left empty", async () => {
     const onCommitName = vi.fn();
     show(uploaded({ type: "TMC" }), { onCommitName });
+    await openDetails();
+
     const field = screen.getByLabelText("Export name for W 9th St");
 
     await userEvent.clear(field);
@@ -161,8 +181,10 @@ describe("PinCard — a pin uploaded from a client's file", () => {
     expect(onCommitName).toHaveBeenCalled();
   });
 
-  it("offers no swap on a pin the app created itself", () => {
+  it("offers no swap on a pin the app created itself", async () => {
     show({ ...newPin(1, 2, "Dropped pin", "purple"), type: "TMC" });
+    await openDetails();
+
     expect(screen.queryByTitle(SWAP_TO_APP)).not.toBeInTheDocument();
     expect(screen.queryByTitle(SWAP_TO_CLIENT)).not.toBeInTheDocument();
   });

@@ -941,6 +941,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 
 .pin-card.is-selected { border-color: var(--amber-500); box-shadow: 0 0 0 1px rgba(231, 173, 74, 0.5), var(--shadow-sm); }
 .pin-card-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 12px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+.pin-card:not(.is-expanded) .pin-card-head { border-bottom: 0; }
 .pin-select { display: inline-flex; flex: 0 0 auto; align-items: center; cursor: pointer; }
 .pin-select input { width: 16px; height: 16px; min-height: 16px; margin: 0; accent-color: var(--amber-500); cursor: pointer; }
 .pin-card-title { min-width: 0; flex: 1; }
@@ -958,6 +959,10 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .coord-part { display: inline-block; line-height: 18px; transition: color 150ms ease-out, font-size 150ms var(--ease-out); }
 .coord-part.is-moving { color: var(--amber-400); font-size: var(--fs-sm); font-weight: 700; }
 .tag-select { width: 92px; min-height: 33px; padding: 5px 24px 5px 8px; font-size: var(--fs-xs); }
+.pin-details-toggle { display: inline-grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--ink-faint); cursor: pointer; transition: transform 160ms var(--ease-out), border-color 160ms, background-color 160ms, color 160ms; }
+.pin-details-toggle:hover { transform: translate3d(0, -1px, 0); border-color: var(--pine-100); background: var(--pine-100); color: var(--pine-800); }
+.pin-details-toggle svg { transform: rotate(90deg); transition: transform 160ms var(--ease-out); }
+.pin-details-toggle[aria-expanded="true"] svg { transform: rotate(-90deg); }
 .pin-card .icon-btn { width: 30px; height: 30px; border-color: transparent; background: transparent; }
 .pin-card .pin-focus-btn { color: var(--pine-700); }
 .pin-card .pin-focus-btn:hover { border-color: var(--pine-100); background: var(--pine-100); }
