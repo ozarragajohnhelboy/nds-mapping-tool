@@ -203,6 +203,11 @@ export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin
   };
 }
 
+export function preferAppNameForClassifiedImport(pin: Pin, appName: string): Pin {
+  if (pin.type === "SOURCE" || !pin.sourceName.trim()) return pin;
+  return { ...pin, nameOverride: appName };
+}
+
 export function withClientId(pin: ServerPin): Pin {
   return {
     ...pin,

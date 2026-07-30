@@ -4,6 +4,7 @@ import {
   newPin,
   pinAccentHex,
   pinIconUrl,
+  preferAppNameForClassifiedImport,
   pushpinUrl,
   retypePin,
   withClientId,
@@ -192,6 +193,27 @@ describe("unclassified (SOURCE) pins", () => {
     expect(pinIconUrl(classified, "blue")).toBe(pushpinUrl("ylw"));
 
     expect(retypePin(classified, "SOURCE", "blue")).toMatchObject(uploaded);
+  });
+
+  it("defaults classified imports to the app name while keeping the source name available", () => {
+    const classified = retypePin(
+      base({ type: "SOURCE", sourceName: "N Brunnell Pkwy" }),
+      "TMC",
+      "blue",
+    );
+
+    expect(preferAppNameForClassifiedImport(classified, "TMC-004")).toMatchObject({
+      sourceName: "N Brunnell Pkwy",
+      nameOverride: "TMC-004",
+    });
+  });
+
+  it("does not rename unassigned or app-created pins", () => {
+    const unassigned = base({ type: "SOURCE", sourceName: "N Brunnell Pkwy" });
+    const dropped = base({ type: "TMC", sourceName: "" });
+
+    expect(preferAppNameForClassifiedImport(unassigned, "TMC-004")).toBe(unassigned);
+    expect(preferAppNameForClassifiedImport(dropped, "TMC-004")).toBe(dropped);
   });
 });
 
