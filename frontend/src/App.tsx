@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
 import { loadGoogleMaps } from "./maps";
-import { buildNames, countByType } from "./naming";
+import { buildAppNames, buildNames, countByType } from "./naming";
 import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
 import {
   applyTypedNumber,
@@ -14,6 +14,7 @@ import type { AppConfig, CurrentUser, LatLon, MapPolygon, PendingPlace, Pin, Pin
 import {
   newPin,
   newPolygon,
+  preferAppNameForClassifiedImport,
   retypePin,
   TYPE_LABELS,
   withClientId,
@@ -425,8 +426,12 @@ export default function App() {
   const changePinType = (id: string, type: PinType) => {
     setPins((prev) => {
       const seq = nextSeq(prev.filter((p) => p.id !== id), type);
-      const mapped = prev.map((p) =>
+      const retyped = prev.map((p) =>
         p.id === id ? { ...retypePin(p, type, config.defaultOtherKey), seq } : p,
+      );
+      const appNames = buildAppNames(retyped);
+      const mapped = retyped.map((p, index) =>
+        p.id === id ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
       );
       return commitNumbers(mapped);
     });
@@ -685,7 +690,7 @@ export default function App() {
               p.type === type && !targetIds.has(p.id) ? Math.max(m, p.seq ?? 0) : m,
             0,
           );
-          const mapped = prev.map((p) => {
+          const retyped = prev.map((p) => {
             if (!targetIds.has(p.id)) return p;
             counter += 1;
             return {
@@ -696,6 +701,10 @@ export default function App() {
               ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
             };
           });
+          const appNames = buildAppNames(retyped);
+          const mapped = retyped.map((p, index) =>
+            targetIds.has(p.id) ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
+          );
           return commitNumbers(mapped);
         });
         setSelectedPinIds(new Set());
