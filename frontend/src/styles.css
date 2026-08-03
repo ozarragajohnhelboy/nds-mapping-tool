@@ -829,6 +829,63 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .map-drop-toggle.is-active { border-color: transparent; background: var(--pine-800); color: #fff; }
 .map-drop-toggle.is-active:hover:not(:disabled) { background: var(--pine-700); }
 .map-drop-toggle > svg { flex: 0 0 auto; }
+/* Deletes the map's current pick, and is greyed out until there is one (.btn's
+   own :disabled styling). Reads as destructive only once it can actually act. */
+.map-delete-toggle:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
+/* A pin's export name follows the project's filename template and can run long
+   — cap the label so naming a big pick never squeezes the rest of the toolbar.
+   The button's title carries the whole name. */
+.map-delete-label { overflow: hidden; max-width: 20ch; text-overflow: ellipsis; }
+
+/* The tool menu: one trigger over a popover of tools, so the row keeps its
+   width as tools are added. The trigger is a .map-drop-toggle and so carries
+   the armed styling the flat buttons used to. */
+.map-tools { position: relative; }
+.map-tools-trigger { gap: 7px; }
+.map-tools-caret { margin-left: -1px; opacity: 0.6; transition: rotate 180ms var(--ease-out); }
+.map-tools-trigger[aria-expanded="true"] .map-tools-caret { rotate: 180deg; }
+
+.map-tools-menu {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 6px);
+  left: 0;
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  max-width: min(300px, calc(100vw - 32px));
+  flex-direction: column;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  animation: reveal-up 0.16s var(--ease-out) both;
+}
+
+.map-tools-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 3px);
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.map-tools-item:hover:not(:disabled), .map-tools-item:focus-visible { background: var(--surface-soft); }
+.map-tools-item:focus-visible { outline: 2px solid var(--amber-500); outline-offset: -2px; }
+.map-tools-item:disabled { cursor: not-allowed; opacity: 0.45; }
+.map-tools-item-icon { display: flex; flex: 0 0 auto; margin-top: 2px; color: var(--ink-faint); }
+.map-tools-item.is-active .map-tools-item-icon, .map-tools-item-check { color: var(--amber-500); }
+.map-tools-item-check { flex: 0 0 auto; margin-top: 2px; }
+.map-tools-item-text { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: 2px; }
+.map-tools-item strong { font-size: var(--fs-sm); font-weight: 600; }
+.map-tools-item small { color: var(--ink-faint); font-size: var(--fs-xs); line-height: 1.45; }
 
 .map-drop-hint {
   position: absolute;
@@ -859,6 +916,9 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 }
 .map-drop-hint > svg { flex: 0 0 auto; color: var(--pine-700); }
 .map-drop-hint kbd { padding: 2px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-soft); color: var(--ink-soft); font: 600 var(--fs-xs) var(--mono); }
+/* Export names are short by design, but a long filename template could still
+   push the pill wide — cap the name rather than the sentence around it. */
+.map-hint-name { display: inline-block; overflow: hidden; max-width: 22ch; font-weight: 700; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
 
 /* Both bottom hints centre on the map area, but the pin drawer sits over the
    map's right edge — centring on the full width slides them underneath it.
@@ -1106,6 +1166,8 @@ html[data-theme="dark"] .map-overlay-card { border-color: rgba(255, 255, 255, 0.
 html[data-theme="dark"] .pin-panel { background: rgba(20, 29, 56, 0.98); }
 html[data-theme="dark"] .pin-card:hover { border-color: #4a5b95; }
 html[data-theme="dark"] .name-field > svg { color: var(--amber-400); }
+html[data-theme="dark"] .map-tools-item.is-active .map-tools-item-icon,
+html[data-theme="dark"] .map-tools-item-check { color: var(--amber-400); }
 html[data-theme="dark"] .name-field:hover { border-color: #4a5b95; }
 html[data-theme="dark"] .success-message { border-color: rgba(85, 199, 146, 0.3); color: #72d9aa; }
 html[data-theme="dark"] .btn-outline-danger { border-color: rgba(216, 84, 84, 0.45); }
@@ -1216,6 +1278,9 @@ select {
   .map-shell { border-radius: var(--radius-md); }
   .map-toolbar { align-items: flex-start; padding: 12px 13px; }
   .map-toolbar-actions { align-items: flex-end; flex-direction: column; gap: 6px; }
+  /* The actions stack to the right edge here, so the menu hangs off the trigger's
+     right — anchored left it would run past the viewport. */
+  .map-tools-menu { right: 0; left: auto; }
   .legend-chips { gap: 4px; }
   .chip { min-height: 27px; padding: 4px 7px; font-size: 11px; }
   .chip { color: transparent; gap: 4px; font-size: 0; }

@@ -45,8 +45,12 @@ interface Props {
   onPolygonRemove: (id: string) => void;
   /** The area picked out for deletion, drawn highlighted. */
   selectedPolygonId: string | null;
-  /** A click picked an area (or landed on empty map, clearing the pick). */
+  /** A click picked an area out. */
   onPolygonSelect: (id: string | null) => void;
+  /** The pin picked out for deletion, red-bordered on the map. */
+  selectedPinId: string | null;
+  /** A click landed on bare map, so whatever was picked is no longer. */
+  onSelectionClear: () => void;
   /**
    * Street View opened or closed. The panorama takes over the map div and puts
    * its own back button top-left, so the app's floating map chrome has to step
@@ -74,6 +78,113 @@ const POLYGON_STROKE = "#e7ad4a";
 const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.
 const POLYGON_SELECTED_STROKE = "#e2574c";
+
+// How far the picked pin's red border stands out from the pushpin, in pixels.
+const SELECTED_PIN_BORDER_PX = 3;
+// Pixels at or below this alpha are treated as outside the pushpin. The stock
+// pushpins are anti-aliased and carry a faint shadow; taking everything with any
+// alpha at all would trace the shadow instead of the pin.
+const PUSHPIN_ALPHA_CUTOFF = 128;
+// Stamps per turn when growing the silhouette. 24 is more than enough for a 3px
+// border — the gaps between stamps are well under a pixel.
+const BORDER_STAMPS = 24;
+
+/**
+ * A built outline: the image, plus where the pushpin's own anchor ended up in
+ * it. Growing the silhouette grows the canvas, so that point moves by the border
+ * width and the border would sit low and left if it were not carried through.
+ */
+interface PinBorder {
+  url: string;
+  anchorX: number;
+  anchorY: number;
+}
+
+/**
+ * Built outlines, keyed by the pushpin they came from. Each pin type has its own
+ * stock PNG and there are only a handful, so this fills once and never again.
+ */
+const pinBorderCache = new Map<string, PinBorder | null>();
+
+/**
+ * Draw a red border that follows a pushpin's own outline.
+ *
+ * There is no way to stroke a marker's PNG through the Maps API, so the border
+ * is built from the image itself: threshold its alpha into a solid red
+ * silhouette, then stamp that silhouette around a small circle. The union of the
+ * stamps is the silhouette grown by the stamp radius — an outline that traces
+ * the pin exactly, rather than a shape sitting near it. The real pushpin is then
+ * drawn over the top by its own marker, leaving only the border showing.
+ *
+ * Returns a data URL, or null if the pixels can't be read (a cross-origin
+ * refusal on the stock pushpin host) — in which case the pin simply goes
+ * unmarked rather than wearing something misaligned.
+ */
+function buildPinBorder(image: HTMLImageElement): PinBorder | null {
+  const b = SELECTED_PIN_BORDER_PX;
+  const w = image.naturalWidth;
+  const h = image.naturalHeight;
+  if (!w || !h) return null;
+
+  const stamp = document.createElement("canvas");
+  stamp.width = w;
+  stamp.height = h;
+  const stampCtx = stamp.getContext("2d", { willReadFrequently: true });
+  if (!stampCtx) return null;
+  stampCtx.drawImage(image, 0, 0);
+
+  try {
+    const pixels = stampCtx.getImageData(0, 0, w, h);
+    const { data } = pixels;
+    const red = parseInt(POLYGON_SELECTED_STROKE.slice(1), 16);
+    for (let i = 0; i < data.length; i += 4) {
+      const solid = data[i + 3] > PUSHPIN_ALPHA_CUTOFF;
+      data[i] = (red >> 16) & 0xff;
+      data[i + 1] = (red >> 8) & 0xff;
+      data[i + 2] = red & 0xff;
+      data[i + 3] = solid ? 255 : 0;
+    }
+    stampCtx.putImageData(pixels, 0, 0);
+  } catch {
+    // Tainted canvas: the border can't be traced from pixels we may not read.
+    return null;
+  }
+
+  const out = document.createElement("canvas");
+  out.width = w + b * 2;
+  out.height = h + b * 2;
+  const ctx = out.getContext("2d");
+  if (!ctx) return null;
+  for (let i = 0; i < BORDER_STAMPS; i++) {
+    const angle = (i / BORDER_STAMPS) * Math.PI * 2;
+    ctx.drawImage(stamp, b + Math.cos(angle) * b, b + Math.sin(angle) * b);
+  }
+  // A marker anchors an icon at its bottom centre unless told otherwise, which
+  // is what the pins themselves do — so the border's anchor is that same point,
+  // moved by the border it grew on the left and the bottom.
+  return { url: out.toDataURL("image/png"), anchorX: w / 2 + b, anchorY: h + b };
+}
+
+/** The border for a pushpin URL, built once and cached. */
+function pinBorderFor(iconUrl: string): Promise<PinBorder | null> {
+  const cached = pinBorderCache.get(iconUrl);
+  if (cached !== undefined) return Promise.resolve(cached);
+  return new Promise((resolve) => {
+    const image = new Image();
+    // Required before the canvas will hand back the pixels the border is traced
+    // from; the stock pushpin host serves them cross-origin.
+    image.crossOrigin = "anonymous";
+    image.onload = () => {
+      const border = buildPinBorder(image);
+      pinBorderCache.set(iconUrl, border);
+      resolve(border);
+    };
+    // A failed load is not cached: a transient network blip should not cost the
+    // border for the rest of the session.
+    image.onerror = () => resolve(null);
+    image.src = iconUrl;
+  });
+}
 
 // Where the name chip hangs off the pushpin. The API centres the label on this
 // point, and .pin-map-label nudges the chip back by half its own width, which
@@ -160,6 +271,8 @@ export function MapCanvas({
   onPolygonRemove,
   selectedPolygonId,
   onPolygonSelect,
+  selectedPinId,
+  onSelectionClear,
   onStreetViewChange,
   streetViewDrawMode,
   streetViewDraft,
@@ -183,6 +296,9 @@ export function MapCanvas({
   const focusAnimationRef = useRef<number | null>(null);
   const pulseAnimationRef = useRef<number | null>(null);
   const pulseCircleRef = useRef<google.maps.Circle | null>(null);
+  // The border drawn behind the picked pin. One marker, moved about, rather than
+  // one created and destroyed per selection.
+  const selectionBorderRef = useRef<google.maps.Marker | null>(null);
   const pulseDelayRef = useRef<number | null>(null);
   const markerRevealAnimationRef = useRef<number | null>(null);
   const previousPanelOpenRef = useRef(false);
@@ -217,6 +333,8 @@ export function MapCanvas({
   polygonRemoveRef.current = onPolygonRemove;
   const polygonSelectRef = useRef(onPolygonSelect);
   polygonSelectRef.current = onPolygonSelect;
+  const selectionClearRef = useRef(onSelectionClear);
+  selectionClearRef.current = onSelectionClear;
   const streetViewChangeRef = useRef(onStreetViewChange);
   streetViewChangeRef.current = onStreetViewChange;
   const streetViewPointRef = useRef(onStreetViewPoint);
@@ -588,13 +706,57 @@ export function MapCanvas({
 
   // Clicking bare map clears the pick, the same way clicking off a selection
   // does anywhere else. Only bound while something is picked, and never in the
-  // click-driven modes, whose own listeners own the map click.
+  // click-driven modes, whose own listeners own the map click. Marker and
+  // polygon clicks are their own events and never reach this one.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !selectedPolygonId || dropMode || drawMode) return;
-    const listener = map.addListener("click", () => polygonSelectRef.current(null));
+    if (!map || (!selectedPolygonId && !selectedPinId) || dropMode || drawMode) return;
+    const listener = map.addListener("click", () => selectionClearRef.current());
     return () => listener.remove();
-  }, [selectedPolygonId, dropMode, drawMode, mapsStatus]);
+  }, [selectedPolygonId, selectedPinId, dropMode, drawMode, mapsStatus]);
+
+  // A picked pin wears a red border, the same red the picked area wears so both
+  // read as one state. It is a marker of its own, sat behind the pin: the pin's
+  // own icon carries its study colour and must not be disturbed, and the border
+  // only has to peek out from behind it.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const border = (selectionBorderRef.current ??= new google.maps.Marker({
+      clickable: false,
+      // Below every pin: markers left on their default ordering get a zIndex
+      // derived from latitude, which is never negative, so this stays behind
+      // them all and shows only as an outline around the pushpin.
+      zIndex: -1,
+    }));
+    const pin = selectedPinId ? pins.find((p) => p.id === selectedPinId) : undefined;
+    const position = selectedPinId
+      ? markersRef.current.get(selectedPinId)?.getPosition()
+      : null;
+    if (!pin || !position) {
+      border.setMap(null);
+      return;
+    }
+    // The border is cached after the first pick of a given pushpin colour, so
+    // this settles in the same frame from then on; only the first one waits on
+    // the image loading.
+    let stale = false;
+    void pinBorderFor(pinIconUrl(pin, defaultOtherKey)).then((built) => {
+      if (stale || !built) return;
+      border.setIcon({
+        url: built.url,
+        anchor: new google.maps.Point(built.anchorX, built.anchorY),
+      });
+      border.setPosition(position);
+      border.setMap(map);
+    });
+    return () => {
+      stale = true;
+    };
+    // `pins` keeps the border under a marker being dragged: each drag frame
+    // writes the new position back to app state, which lands here as a fresh
+    // run. It also covers a pin being retyped into a different pushpin colour.
+  }, [selectedPinId, pins, defaultOtherKey, mapsStatus]);
 
   // Placing a pin or tracing a new area must be able to click "through" existing
   // areas, so their fills stop intercepting clicks while either mode is active.
@@ -1001,6 +1163,7 @@ export function MapCanvas({
     if (pulseAnimationRef.current !== null) window.cancelAnimationFrame(pulseAnimationRef.current);
     if (pulseDelayRef.current !== null) window.clearTimeout(pulseDelayRef.current);
     pulseCircleRef.current?.setMap(null);
+    selectionBorderRef.current?.setMap(null);
     polygonOverlaysRef.current.forEach((overlay) => {
       google.maps.event.clearInstanceListeners(overlay);
       overlay.setMap(null);

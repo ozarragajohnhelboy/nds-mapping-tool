@@ -22,6 +22,7 @@ import {
 } from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { MapCanvas } from "./components/MapCanvas";
+import { MapToolsMenu, type MapTool } from "./components/MapToolsMenu";
 import { PinPanel } from "./components/PinPanel";
 import { SearchPanel } from "./components/SearchPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -92,6 +93,21 @@ const errText = (err: unknown): string =>
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Whether a keystroke landed in something the user is typing into. Backspace
+ * belongs to the field in that case, not to the map's delete shortcut.
+ */
+export const isTextEntry = (target: EventTarget | null): boolean => {
+  const element = target as HTMLElement | null;
+  if (!element || typeof element.tagName !== "string") return false;
+  return (
+    element.isContentEditable ||
+    element.tagName === "INPUT" ||
+    element.tagName === "TEXTAREA" ||
+    element.tagName === "SELECT"
+  );
+};
+
 function geocodeAddress(
   geocoder: google.maps.Geocoder,
   address: string,
@@ -153,9 +169,11 @@ export default function App() {
   const [pins, setPins] = useState<Pin[]>([]);
   // Read-only study-area overlays parsed from an uploaded KMZ/KML.
   const [polygons, setPolygons] = useState<MapPolygon[]>([]);
-  // The area picked out by clicking it on the map — the one the delete button
-  // acts on. Null when nothing is picked, which is also what disables it.
+  // What is picked out on the map, and so what Delete/Backspace acts on. A pin
+  // and an area are never picked at once — clicking either drops the other — so
+  // the key never has to guess which one was meant.
   const [selectedPolygonId, setSelectedPolygonId] = useState<string | null>(null);
+  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [region, setRegion] = useState("");
   const [fileName, setFileName] = useState("");
 
@@ -197,6 +215,9 @@ export default function App() {
 
   const mapInstanceRef = useRef<google.maps.Map | null>(null);
   const geocoderRef = useRef<google.maps.Geocoder | null>(null);
+  // Removes whatever the map has picked. Filled in below, once the pin and
+  // polygon helpers it needs exist.
+  const deleteSelectionRef = useRef<() => void>(() => {});
   const locationsSectionRef = useRef<HTMLDivElement>(null);
   const exportSectionRef = useRef<HTMLDivElement>(null);
   const [mapTick, setMapTick] = useState(0);
@@ -300,20 +321,42 @@ export default function App() {
   }, [pins.length]);
 
   // Esc leaves click-to-place or draw-polygon mode (parity with cancelling a
-  // search pick). Drop and draw are mutually exclusive — turning one on clears
-  // the other so the map only ever has one click behaviour bound.
+  // search pick) and drops whatever is picked. Drop and draw are mutually
+  // exclusive — turning one on clears the other so the map only ever has one
+  // click behaviour bound.
   useEffect(() => {
-    if (!dropMode && !drawMode && !selectedPolygonId) return;
+    if (!dropMode && !drawMode && !selectedPolygonId && !selectedPinId) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setDropMode(false);
         setDrawMode(false);
         setSelectedPolygonId(null);
+        setSelectedPinId(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dropMode, drawMode, selectedPolygonId]);
+  }, [dropMode, drawMode, selectedPolygonId, selectedPinId]);
+
+  // Delete/Backspace removes what is picked on the map — the same gesture in
+  // both directions, so nothing needs a button of its own. The work itself sits
+  // further down the component, reached through a ref so this can stay above the
+  // early return that guards on config.
+  //
+  // Text entry always wins: the pin drawer is full of name and label fields, and
+  // Backspace there must edit the text, not delete the pin behind it. A dialog
+  // takes the key for the same reason.
+  useEffect(() => {
+    if (confirm || (!selectedPolygonId && !selectedPinId)) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      if (isTextEntry(event.target)) return;
+      event.preventDefault();
+      deleteSelectionRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirm, selectedPolygonId, selectedPinId]);
 
   // Esc also backs out of Street View, so there is always a way home from the
   // panorama even if its own back button is obscured.
@@ -328,17 +371,33 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [streetViewOpen]);
 
-  // Areas stop taking clicks while placing or drawing, so a selection made
-  // before either mode would be stranded — drop it as the mode comes on.
+  const clearMapSelection = () => {
+    setSelectedPolygonId(null);
+    setSelectedPinId(null);
+  };
+
+  // Picking one drops the other, so Delete is never ambiguous.
+  const selectPolygon = (id: string | null) => {
+    setSelectedPolygonId(id);
+    if (id) setSelectedPinId(null);
+  };
+  const selectPin = (id: string | null) => {
+    setSelectedPinId(id);
+    if (id) setSelectedPolygonId(null);
+  };
+
+  // Areas stop taking clicks while placing or drawing, so a pick made before
+  // either mode would be stranded — drop it as the mode comes on, pin included,
+  // so Delete can't act on something the map is no longer showing as picked.
   const toggleDropMode = () => {
     setDropMode((on) => !on);
     setDrawMode(false);
-    setSelectedPolygonId(null);
+    clearMapSelection();
   };
   const toggleDrawMode = () => {
     setDrawMode((on) => !on);
     setDropMode(false);
-    setSelectedPolygonId(null);
+    clearMapSelection();
   };
 
   const knownTemplates = useMemo(() => {
@@ -376,6 +435,11 @@ export default function App() {
       prev && !polygons.some((p) => p.id === prev) ? null : prev,
     );
   }, [polygons]);
+
+  // And for the picked pin, which its own Delete press is the usual way to lose.
+  useEffect(() => {
+    setSelectedPinId((prev) => (prev && !pins.some((p) => p.id === prev) ? null : prev));
+  }, [pins]);
 
   if (!config) {
     return (
@@ -530,10 +594,17 @@ export default function App() {
     setPolygons((prev) => prev.filter((p) => p.id !== id));
   };
 
-  // Areas are deleted one at a time: click one on the map to pick it out, then
-  // remove just that one. Right-clicking an area's fill does the same thing
-  // without the round trip through the toolbar.
+  // Areas and pins are deleted one at a time: click one on the map to pick it
+  // out, then press Delete. Right-clicking an area's fill removes it outright,
+  // without the pick step.
   const selectedPolygon = polygons.find((p) => p.id === selectedPolygonId) ?? null;
+  const selectedPin = pins.find((p) => p.id === selectedPinId) ?? null;
+  // What the delete control names. A pin's export name ("TMC-001") identifies it
+  // far more compactly than its address would, and areas already have a short
+  // label of their own. Null is the whole "nothing is picked" signal.
+  const mapSelectionLabel = selectedPin
+    ? names[pins.findIndex((p) => p.id === selectedPin.id)]
+    : (selectedPolygon?.name ?? null);
 
   const deleteSelectedPolygon = () => {
     if (!selectedPolygon) return;
@@ -541,6 +612,14 @@ export default function App() {
     removePolygon(id);
     toast("info", `Deleted ${name}.`);
   };
+
+  // The one delete path: the toolbar button and the Delete key both come here,
+  // so the two can never drift apart on what "the selection" means.
+  const deleteMapSelection = () => {
+    if (selectedPin) deletePin(selectedPin.id);
+    else deleteSelectedPolygon();
+  };
+  deleteSelectionRef.current = deleteMapSelection;
 
   /**
    * Tracing an area from inside Street View. Each click is projected from the
@@ -886,6 +965,47 @@ export default function App() {
     }
   }
 
+  // ── Map tools ───────────────────────────────────────────────────────
+  // Everything the toolbar's tool menu offers. Adding a tool later — draw path,
+  // add camera — is one more entry here; the menu renders whatever it is given.
+  //
+  // Street View reshapes the first two rather than adding rows: placing stops
+  // being a mode there (no map clicks reach through the panorama, so it becomes
+  // a one-shot "pin where you're standing"), and drawing traces the ground in
+  // the imagery instead of the map.
+  const mapTools: MapTool[] = [
+    {
+      id: "drop-pin",
+      label: streetViewOpen ? "Pin this spot" : "Drop pin",
+      activeLabel: "Click map to pin",
+      description: streetViewOpen
+        ? "Drop a pin at the spot you're standing in"
+        : dropMode
+          ? "Click the map to place a pin — press Esc to stop"
+          : "Click points on the map to place pins",
+      icon: <IconPin size={14} />,
+      active: streetViewOpen ? undefined : dropMode,
+      disabled: mapsStatus !== "ready",
+      onSelect: streetViewOpen ? dropPinAtStreetView : toggleDropMode,
+    },
+    {
+      id: "draw-polygon",
+      label: streetViewOpen ? "Trace area" : "Draw polygon",
+      activeLabel: streetViewOpen ? "Click ground points" : "Click map to draw",
+      description: streetViewOpen
+        ? streetViewDraw
+          ? "Click ground points in the imagery — drag to look around between corners"
+          : "Trace an area by clicking points on the ground in Street View"
+        : drawMode
+          ? "Click to add corners, right-click to finish — press Esc to stop"
+          : "Draw a study-area polygon on the map",
+      icon: <IconPolygon size={14} />,
+      active: streetViewOpen ? streetViewDraw : drawMode,
+      disabled: mapsStatus !== "ready",
+      onSelect: streetViewOpen ? toggleStreetViewDraw : toggleDrawMode,
+    },
+  ];
+
   return (
     <div className={`app ${sidebarIsCollapsed ? "sidebar-collapsed" : ""}`}>
       <header className="app-header">
@@ -1086,68 +1206,26 @@ export default function App() {
                 </div>
               </div>
               <div className="map-toolbar-actions">
-                {/* In Street View this stops being a mode and becomes a single
-                    action — there are no map clicks to arm behind the panorama. */}
-                <button
-                  type="button"
-                  className={`btn btn-sm map-drop-toggle ${dropMode ? "is-active" : ""}`}
-                  aria-pressed={streetViewOpen ? undefined : dropMode}
-                  disabled={mapsStatus !== "ready"}
-                  title={
-                    streetViewOpen
-                      ? "Drop a pin at the spot you're standing in"
-                      : dropMode
-                        ? "Click the map to place a pin — press Esc to stop"
-                        : "Click points on the map to place pins"
-                  }
-                  onClick={streetViewOpen ? dropPinAtStreetView : toggleDropMode}
-                >
-                  <IconPin size={14} />
-                  {streetViewOpen
-                    ? "Pin this spot"
-                    : dropMode
-                      ? "Click map to pin"
-                      : "Drop pin"}
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm map-drop-toggle ${drawMode || streetViewDraw ? "is-active" : ""}`}
-                  aria-pressed={streetViewOpen ? streetViewDraw : drawMode}
-                  disabled={mapsStatus !== "ready"}
-                  title={
-                    streetViewOpen
-                      ? streetViewDraw
-                        ? "Click ground points in the imagery — drag to look around between corners"
-                        : "Trace an area by clicking points on the ground in Street View"
-                      : drawMode
-                        ? "Click to add corners, right-click to finish — press Esc to stop"
-                        : "Draw a study-area polygon on the map"
-                  }
-                  onClick={streetViewOpen ? toggleStreetViewDraw : toggleDrawMode}
-                >
-                  <IconPolygon size={14} />
-                  {streetViewOpen
-                    ? streetViewDraw
-                      ? "Click ground points"
-                      : "Trace area"
-                    : drawMode
-                      ? "Click map to draw"
-                      : "Draw polygon"}
-                </button>
-                {polygons.length > 0 && !streetViewOpen && (
+                <MapToolsMenu tools={mapTools} />
+                {/* Deletes whatever the map has picked — pin or area — and sits
+                    greyed out until something is. The Delete key does the same
+                    thing, so this is the discoverable half of one gesture. */}
+                {!streetViewOpen && (
                   <button
                     type="button"
-                    className="btn btn-sm map-drop-toggle"
-                    disabled={!selectedPolygon}
+                    className="btn btn-sm map-drop-toggle map-delete-toggle"
+                    disabled={!mapSelectionLabel}
                     title={
-                      selectedPolygon
-                        ? `Remove ${selectedPolygon.name} from the map`
-                        : "Click a polygon on the map to pick it, then delete it here"
+                      mapSelectionLabel
+                        ? `Remove ${mapSelectionLabel} from the map — or press Delete`
+                        : "Click a pin or an area on the map to pick it, then delete it here"
                     }
-                    onClick={deleteSelectedPolygon}
+                    onClick={deleteMapSelection}
                   >
                     <IconTrash size={14} />
-                    {selectedPolygon ? `Delete ${selectedPolygon.name}` : "Delete polygon"}
+                    <span className="map-delete-label">
+                      {mapSelectionLabel ? `Delete ${mapSelectionLabel}` : "Delete"}
+                    </span>
                   </button>
                 )}
                 <div className="map-view-toggle" role="group" aria-label="Map view">
@@ -1236,13 +1314,16 @@ export default function App() {
               onMarkerClick={(id) => {
                 setPanelOpen(true);
                 setHighlightId(id);
+                selectPin(id);
               }}
               onPolygonAdd={addPolygon}
               onDrawFinish={() => setDrawMode(false)}
               onPolygonChange={updatePolygon}
               onPolygonRemove={removePolygon}
               selectedPolygonId={selectedPolygonId}
-              onPolygonSelect={setSelectedPolygonId}
+              onPolygonSelect={selectPolygon}
+              selectedPinId={selectedPinId}
+              onSelectionClear={clearMapSelection}
               onStreetViewChange={(open) => {
                 setStreetViewOpen(open);
                 // Neither map mode can fire behind the panorama, so entering
@@ -1284,6 +1365,19 @@ export default function App() {
                 <IconPolygon size={14} />
                 <span>Click corners, right-click to finish · drag edges to reshape</span>
                 <kbd>Esc</kbd>
+              </div>
+            )}
+
+            {/* What is picked, and the key that removes it — the shortcut has
+                nowhere else to announce itself. Stands down while a mode is
+                armed so the two pills never land on top of each other. */}
+            {mapSelectionLabel && !dropMode && !drawMode && (
+              <div className="map-drop-hint" role="status">
+                {selectedPin ? <IconPin size={14} /> : <IconPolygon size={14} />}
+                <span>
+                  <b className="map-hint-name">{mapSelectionLabel}</b> selected · press{" "}
+                  <kbd>Del</kbd> to remove
+                </span>
               </div>
             )}
 

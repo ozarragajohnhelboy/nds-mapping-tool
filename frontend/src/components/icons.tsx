@@ -120,6 +120,23 @@ export const IconChevronLeft = (p: IconProps) =>
 export const IconChevronRight = (p: IconProps) =>
   base(<path d="m9 18 6-6-6-6" />, p);
 
+export const IconChevronDown = (p: IconProps) =>
+  base(<path d="m6 9 6 6 6-6" />, p);
+
+/** The map-tools menu trigger — a crosshair reads as "act on the map". */
+export const IconTarget = (p: IconProps) =>
+  base(
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="2.5" />
+      <path d="M12 2v3" />
+      <path d="M12 19v3" />
+      <path d="M2 12h3" />
+      <path d="M19 12h3" />
+    </>,
+    p,
+  );
+
 export const IconLock = (p: IconProps) =>
   base(
     <>
