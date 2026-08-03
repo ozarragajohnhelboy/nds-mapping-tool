@@ -544,7 +544,8 @@ export default function App() {
   // A click in drop mode adds a pin immediately at that point. The name starts
   // as a coordinate fallback and is upgraded to the reverse-geocoded address
   // once it resolves — but only if the user hasn't renamed the pin meanwhile.
-  // Drop mode stays on so several pins can be placed in a row.
+  // Placing one pin ends drop mode; the map's onMapClick does the disarming,
+  // since Street View's "pin this spot" shares this and is not a mode at all.
   const dropPinAt = (lat: number, lon: number) => {
     if (mapsStatus !== "ready") return;
     const fallback = `Dropped pin (${lat.toFixed(5)}, ${lon.toFixed(5)})`;
@@ -982,7 +983,7 @@ export default function App() {
         ? "Drop a pin at the spot you're standing in"
         : dropMode
           ? "Click the map to place a pin — press Esc to stop"
-          : "Click points on the map to place pins",
+          : "Click a point on the map to place a pin",
       icon: <IconPin size={14} />,
       active: streetViewOpen ? undefined : dropMode,
       disabled: mapsStatus !== "ready",
@@ -1308,7 +1309,13 @@ export default function App() {
               focusPinId={focusPinId}
               focusPinSignal={focusPinSignal}
               onMapReady={handleMapReady}
-              onMapClick={dropPinAt}
+              onMapClick={(lat, lon) => {
+                dropPinAt(lat, lon);
+                // One pin per arming, the same bargain Draw polygon makes: the
+                // click that places a pin also disarms the mode, so the next
+                // click on the map can't quietly add one you didn't mean.
+                setDropMode(false);
+              }}
               onMarkerDragState={setDraggingPinId}
               onMarkerDragged={(id, lat, lon) => patchPin(id, { lat, lon })}
               onMarkerClick={(id) => {
