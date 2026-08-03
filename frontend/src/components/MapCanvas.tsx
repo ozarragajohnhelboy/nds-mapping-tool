@@ -81,6 +81,26 @@ const POLYGON_SELECTED_STROKE = "#e2574c";
 
 // How far the picked pin's red border stands out from the pushpin, in pixels.
 const SELECTED_PIN_BORDER_PX = 3;
+
+/**
+ * Stacking for the pins that are singled out, and for the border that has to sit
+ * behind one of them.
+ *
+ * These are explicit because Google's implicit ordering cannot be reasoned
+ * against: a marker left on the default gets a zIndex derived from its latitude,
+ * which is a large *negative* number anywhere north of the equator. A border
+ * parked at -1 to be "below everything" therefore lands in front of the very pin
+ * it outlines, and the pushpin vanishes behind a red silhouette. Everything that
+ * has to stack in a known order is given a number from here instead, all of them
+ * above MAX_ZINDEX so they clear every default-ordered marker.
+ *
+ * A function, not constants: this module is imported long before the Maps API
+ * script has run, and MAX_ZINDEX does not exist until it has.
+ */
+const markerZ = () => {
+  const max = google.maps.Marker.MAX_ZINDEX;
+  return { border: max, selected: max + 1, hovered: max + 2, dragged: max + 3 };
+};
 // Pixels at or below this alpha are treated as outside the pushpin. The stock
 // pushpins are anti-aliased and carry a faint shadow; taking everything with any
 // alpha at all would trace the shadow instead of the pin.
@@ -335,6 +355,12 @@ export function MapCanvas({
   polygonSelectRef.current = onPolygonSelect;
   const selectionClearRef = useRef(onSelectionClear);
   selectionClearRef.current = onSelectionClear;
+  // Read by applyMarkerStacking(), which marker listeners call — they are bound
+  // once and would otherwise close over the first render's values.
+  const hoveredPinIdRef = useRef(hoveredPinId);
+  hoveredPinIdRef.current = hoveredPinId;
+  const selectedPinIdRef = useRef(selectedPinId);
+  selectedPinIdRef.current = selectedPinId;
   const streetViewChangeRef = useRef(onStreetViewChange);
   streetViewChangeRef.current = onStreetViewChange;
   const streetViewPointRef = useRef(onStreetViewPoint);
@@ -443,6 +469,30 @@ export function MapCanvas({
   }
 
   /**
+   * The one place that decides how markers stack, so no two features can leave
+   * each other's ordering behind. A pin being dragged sits above the hovered
+   * one, which sits above the picked one, which sits above its own border and
+   * the rest of the set. Everything else goes back to Google's own ordering.
+   *
+   * Called from an effect and from the end of a drag — a drag ends without
+   * necessarily changing state, so the effect alone would not always re-run.
+   */
+  function applyMarkerStacking() {
+    if (mapsStatus !== "ready") return;
+    const z = markerZ();
+    for (const [id, marker] of markersRef.current) {
+      const hovered = id === hoveredPinIdRef.current;
+      // Only on a change: re-setting BOUNCE restarts the bounce, and this now
+      // runs on every drag frame as well as on hover.
+      const bounce = hovered ? google.maps.Animation.BOUNCE : null;
+      if (marker.getAnimation() !== bounce) marker.setAnimation(bounce);
+      if (hovered) marker.setZIndex(z.hovered);
+      else if (id === selectedPinIdRef.current) marker.setZIndex(z.selected);
+      else marker.setZIndex(undefined);
+    }
+  }
+
+  /**
    * Reconcile markers with the pins array. Markers are created/removed only
    * when pins appear/disappear; field edits just refresh the icon in place so
    * dragging and panning are never disrupted (same approach as the v3 macro).
@@ -478,7 +528,7 @@ export function MapCanvas({
         });
         newMarkers.push(marker);
         marker.addListener("dragstart", () => {
-          marker.setZIndex(google.maps.Marker.MAX_ZINDEX + 2);
+          marker.setZIndex(markerZ().dragged);
           dragStateRef.current(pin.id);
         });
         // Report position continuously, not only on release, so the coordinate
@@ -492,7 +542,10 @@ export function MapCanvas({
         marker.addListener("dragend", () => {
           const position = marker.getPosition();
           if (position) dragRef.current(pin.id, position.lat(), position.lng());
-          marker.setZIndex(undefined);
+          // Not setZIndex(undefined): a picked pin has to keep its place above
+          // its own border, and dropping it back on Google's ordering would put
+          // the border in front.
+          applyMarkerStacking();
           dragStateRef.current(null);
         });
         marker.addListener("click", () => clickRef.current(pin.id));
@@ -724,10 +777,9 @@ export function MapCanvas({
     if (!map) return;
     const border = (selectionBorderRef.current ??= new google.maps.Marker({
       clickable: false,
-      // Below every pin: markers left on their default ordering get a zIndex
-      // derived from latitude, which is never negative, so this stays behind
-      // them all and shows only as an outline around the pushpin.
-      zIndex: -1,
+      // Directly below the pin it outlines — see markerZ() for why this is a
+      // number and not "behind everything".
+      zIndex: markerZ().border,
     }));
     const pin = selectedPinId ? pins.find((p) => p.id === selectedPinId) : undefined;
     const position = selectedPinId
@@ -1036,12 +1088,9 @@ export function MapCanvas({
   // Keep the map and location editor visually connected. Only the hovered
   // marker animates, which keeps the effect clear even with a large pin set.
   useEffect(() => {
-    for (const [id, marker] of markersRef.current) {
-      const active = id === hoveredPinId;
-      marker.setAnimation(active ? google.maps.Animation.BOUNCE : null);
-      marker.setZIndex(active ? google.maps.Marker.MAX_ZINDEX + 1 : undefined);
-    }
-  }, [hoveredPinId, mapsStatus]);
+    applyMarkerStacking();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hoveredPinId, selectedPinId, pins, mapsStatus]);
 
   // Repeated clicks on the same card are supported through focusPinSignal.
   // Pan and zoom together with an eased camera move instead of jumping.
