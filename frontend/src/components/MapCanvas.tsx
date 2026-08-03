@@ -19,7 +19,7 @@ interface Props {
   mapView: "roadmap" | "satellite";
   /** Click-to-place mode: a map click drops a pin at that point. */
   dropMode: boolean;
-  /** Draw-polygon mode: click vertices, double-click (or close the ring) to finish. */
+  /** Draw-polygon mode: click vertices, right-click (or double-click) to finish. */
   drawMode: boolean;
   sidebarCollapsed: boolean;
   panelOpen: boolean;
@@ -33,6 +33,12 @@ interface Props {
   onMarkerClick: (id: string) => void;
   /** A newly drawn polygon boundary is ready to become a stored area. */
   onPolygonAdd: (ring: LatLon[]) => void;
+  /**
+   * A traced ring was closed off (or abandoned). Draw mode is a one-area arming
+   * step, so the parent turns it back off here rather than leaving the map
+   * primed to start another polygon on the next click.
+   */
+  onDrawFinish: () => void;
   /** An existing polygon's boundary changed (vertex dragged/inserted/removed). */
   onPolygonChange: (id: string, ring: LatLon[]) => void;
   /** Delete a whole polygon (right-click its body, or its last removable vertex). */
@@ -69,20 +75,36 @@ const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.
 const POLYGON_SELECTED_STROKE = "#e2574c";
 
+// Where the name chip hangs off the pushpin. The API centres the label on this
+// point, and .pin-map-label nudges the chip back by half its own width, which
+// turns this into a left edge — so a long name and a short one start the same
+// distance clear of the 64px pushpin instead of creeping over it.
+const LABEL_ORIGIN = { x: 54, y: 22 };
+
 function pinMarkerIcon(pin: Pin, defaultOtherKey: string): google.maps.Icon {
   return {
     url: pinIconUrl(pin, defaultOtherKey),
-    labelOrigin: new google.maps.Point(82, 24),
+    labelOrigin: new google.maps.Point(LABEL_ORIGIN.x, LABEL_ORIGIN.y),
   };
 }
 
-function pinMarkerLabel(name: string): google.maps.MarkerLabel {
+/**
+ * Whether a label sits on a dark backdrop. This follows the *basemap*, not the
+ * workspace theme: the map has its own light/dark switch, and satellite
+ * imagery is dark whichever way that switch is set.
+ */
+const labelOnDark = (mapTheme: "light" | "dark", mapView: "roadmap" | "satellite"): boolean =>
+  mapTheme === "dark" || mapView === "satellite";
+
+function pinMarkerLabel(name: string, onDark: boolean): google.maps.MarkerLabel {
   return {
     text: name,
-    color: "#ffffff",
-    fontSize: "14px",
+    // Set here rather than in CSS because the API writes the label colour as an
+    // inline style, which would win over the stylesheet.
+    color: onDark ? "#ffffff" : "#16231f",
+    fontSize: "13px",
     fontWeight: "700",
-    className: "pin-map-label",
+    className: onDark ? "pin-map-label pin-map-label--dark" : "pin-map-label",
   };
 }
 
@@ -133,6 +155,7 @@ export function MapCanvas({
   onMarkerDragged,
   onMarkerClick,
   onPolygonAdd,
+  onDrawFinish,
   onPolygonChange,
   onPolygonRemove,
   selectedPolygonId,
@@ -186,6 +209,8 @@ export function MapCanvas({
   mapClickRef.current = onMapClick;
   const polygonAddRef = useRef(onPolygonAdd);
   polygonAddRef.current = onPolygonAdd;
+  const drawFinishRef = useRef(onDrawFinish);
+  drawFinishRef.current = onDrawFinish;
   const polygonChangeRef = useRef(onPolygonChange);
   polygonChangeRef.current = onPolygonChange;
   const polygonRemoveRef = useRef(onPolygonRemove);
@@ -273,10 +298,13 @@ export function MapCanvas({
     return () => window.clearTimeout(timer);
   }, [sidebarCollapsed, mapsStatus]);
 
+  // How far to bias the camera so a focused pin lands clear of the pin drawer
+  // rather than behind it. The two numbers mirror `.pin-panel`'s width and
+  // max-width in styles.css — keep them in step if that panel is resized.
   const drawerShift = (): number => {
     const width = containerRef.current?.getBoundingClientRect().width ?? 0;
     if (width < 700) return 0;
-    return Math.min(420, width * 0.96) / 2;
+    return Math.min(330, width * 0.96) / 2;
   };
 
   function fitAllPins(currentPins: Pin[]) {
@@ -308,6 +336,7 @@ export function MapCanvas({
     const seen = new Set<string>();
     const newMarkers: google.maps.Marker[] = [];
     const currentNames = buildNames(pins);
+    const onDark = labelOnDark(mapTheme, mapView);
 
     if (markerRevealAnimationRef.current !== null) {
       window.cancelAnimationFrame(markerRevealAnimationRef.current);
@@ -325,7 +354,7 @@ export function MapCanvas({
           map,
           draggable: true,
           icon: pinMarkerIcon(pin, defaultOtherKey),
-          label: pinMarkerLabel(currentName),
+          label: pinMarkerLabel(currentName, onDark),
           title: currentName,
           opacity: 0,
         });
@@ -352,7 +381,7 @@ export function MapCanvas({
         markers.set(pin.id, marker);
       } else {
         existing.setIcon(pinMarkerIcon(pin, defaultOtherKey));
-        existing.setLabel(pinMarkerLabel(currentName));
+        existing.setLabel(pinMarkerLabel(currentName, onDark));
         existing.setTitle(currentName);
         const position = existing.getPosition();
         if (
@@ -410,6 +439,20 @@ export function MapCanvas({
     syncMarkers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pins, mapsStatus]);
+
+  // Name chips are themed off the basemap, and syncMarkers() only reruns when
+  // the pins change — so switching the map's theme or view has to repaint the
+  // labels itself, or they keep the previous backdrop's colours.
+  useEffect(() => {
+    const markers = markersRef.current;
+    if (markers.size === 0) return;
+    const names = buildNames(pins);
+    const onDark = labelOnDark(mapTheme, mapView);
+    for (const [index, pin] of pins.entries()) {
+      markers.get(pin.id)?.setLabel(pinMarkerLabel(names[index], onDark));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapTheme, mapView, mapsStatus]);
 
   // Read a Google polygon's current boundary back into the app's LatLon shape.
   function readRing(overlay: google.maps.Polygon): LatLon[] {
@@ -614,6 +657,8 @@ export function MapCanvas({
   // Close the traced ring into a stored polygon. A double-click finishes by way
   // of two same-spot clicks, so any trailing near-duplicate corners it left are
   // stripped first. Fewer than three corners is not a polygon — just discarded.
+  // Either way the gesture ends the drawing session: the parent disarms the
+  // mode so the click after a finish can't quietly start a second area.
   function finishDraft() {
     const ring = draftRef.current.slice();
     const same = (a: LatLon, b: LatLon) =>
@@ -623,12 +668,15 @@ export function MapCanvas({
     }
     clearDraft();
     if (ring.length >= 3) polygonAddRef.current(ring);
+    drawFinishRef.current();
   }
 
   // Draw-polygon mode (QGIS-style, hand-rolled): left-click drops a corner, the
   // cursor trails a rubber-band edge, and right-click / Enter / double-click
-  // closes the ring. Several areas can be traced in a row; Esc (handled by the
-  // parent) flips the mode off, and the cleanup here abandons a half-drawn ring.
+  // closes the ring. One area per arming — finishing drops out of the mode, so
+  // tracing another means pressing the toolbar button again. Esc (handled by the
+  // parent) flips the mode off too, and the cleanup here abandons a half-drawn
+  // ring.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || mapsStatus !== "ready" || !drawMode) return;

@@ -1120,7 +1120,7 @@ export default function App() {
                         ? "Click ground points in the imagery — drag to look around between corners"
                         : "Trace an area by clicking points on the ground in Street View"
                       : drawMode
-                        ? "Click to add corners, double-click to finish — press Esc to stop"
+                        ? "Click to add corners, right-click to finish — press Esc to stop"
                         : "Draw a study-area polygon on the map"
                   }
                   onClick={streetViewOpen ? toggleStreetViewDraw : toggleDrawMode}
@@ -1238,6 +1238,7 @@ export default function App() {
                 setHighlightId(id);
               }}
               onPolygonAdd={addPolygon}
+              onDrawFinish={() => setDrawMode(false)}
               onPolygonChange={updatePolygon}
               onPolygonRemove={removePolygon}
               selectedPolygonId={selectedPolygonId}
@@ -1281,7 +1282,7 @@ export default function App() {
             {drawMode && (
               <div className="map-drop-hint" role="status">
                 <IconPolygon size={14} />
-                <span>Click corners, double-click to finish · drag edges to reshape</span>
+                <span>Click corners, right-click to finish · drag edges to reshape</span>
                 <kbd>Esc</kbd>
               </div>
             )}

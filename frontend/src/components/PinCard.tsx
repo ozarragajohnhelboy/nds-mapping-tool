@@ -284,21 +284,6 @@ export function PinCard({
           </div>
         )}
 
-        {/* What the uploaded file said about this location. Read-only: it is
-            the client's note and their folder, and both go back out as they
-            came in. Shown for classified pins too, so an analyst can still see
-            where a pin will be filed after they have retyped it. */}
-        {(pin.sourceFolder.length > 0 || pin.description) && (
-          <div className="pin-source-meta">
-            {pin.sourceFolder.length > 0 && (
-              <div title="Folder this pin keeps in the exported file">
-                📁 {pin.sourceFolder.join(" › ")}
-              </div>
-            )}
-            {pin.description && <div title="Note from the uploaded file">{pin.description}</div>}
-          </div>
-        )}
-
         <div className="extra-field name-field-group">
           <div className="name-field-label">
             <label htmlFor={`export-name-${pin.id}`}>Export name</label>
@@ -355,6 +340,27 @@ export function PinCard({
             />
           </div>
         </div>
+
+        {/* What the uploaded file said about this location. Read-only: it is
+            the client's note and their folder, and both go back out as they
+            came in. Shown for classified pins too, so an analyst can still see
+            where a pin will be filed after they have retyped it.
+            Kept last, under the export name, for two reasons: the folder is the
+            other half of what that field decides — this pin leaves as TMC-001,
+            filed under North Points — and a read-only block sitting between the
+            editable fields read as a stray line hanging off whichever input
+            happened to precede it. */}
+        {(pin.sourceFolder.length > 0 || pin.description) && (
+          <div className="pin-source-meta">
+            <span className="pin-source-meta-label">From the uploaded file</span>
+            {pin.sourceFolder.length > 0 && (
+              <div title="Folder this pin keeps in the exported file">
+                📁 {pin.sourceFolder.join(" › ")}
+              </div>
+            )}
+            {pin.description && <div title="Note from the uploaded file">{pin.description}</div>}
+          </div>
+        )}
         </div>
       )}
     </div>
