@@ -1667,38 +1667,6 @@ export default function App() {
                     Dark
                   </button>
                 </div>
-                <div className="legend-chips" aria-label="What's on the map">
-                  {/* Only worth a chip once a file has brought some in. */}
-                  {counts.SOURCE > 0 && (
-                    <span className="chip">
-                      <i className="dot dot-source" /> Unassigned <b>{counts.SOURCE}</b>
-                    </span>
-                  )}
-                  <span className={`chip ${counts.TMC ? "" : "chip-muted"}`}>
-                    <i className="dot dot-tmc" /> TMC <b>{counts.TMC}</b>
-                  </span>
-                  <span className={`chip ${counts.ATR ? "" : "chip-muted"}`}>
-                    <i className="dot dot-atr" /> ATR <b>{counts.ATR}</b>
-                  </span>
-                  <span className={`chip ${counts.OTHER ? "" : "chip-muted"}`}>
-                    <i className="dot dot-other" /> Other <b>{counts.OTHER}</b>
-                  </span>
-                  <span className={`chip ${polygons.length ? "" : "chip-muted"}`}>
-                    <i className="dot dot-area" /> Areas <b>{polygons.length}</b>
-                  </span>
-                  {/* Only worth a chip once there are some to count — most
-                      projects have none, and an always-on zero is just noise. */}
-                  {paths.length > 0 && (
-                    <span className="chip">
-                      <i className="dot dot-path" /> Paths <b>{paths.length}</b>
-                    </span>
-                  )}
-                  {cameras.length > 0 && (
-                    <span className="chip">
-                      <i className="dot dot-camera" /> Cameras <b>{cameras.length}</b>
-                    </span>
-                  )}
-                </div>
               </div>
             </div>
 
@@ -1798,6 +1766,41 @@ export default function App() {
               getMap={getMap}
               onAddPlace={addPlace}
             />
+
+            {/* A tally of what the map is showing, read against the map itself
+                rather than from the toolbar above it. */}
+            <div className="legend-chips" aria-label="What's on the map">
+              {/* Only worth a chip once a file has brought some in. */}
+              {counts.SOURCE > 0 && (
+                <span className="chip">
+                  <i className="dot dot-source" /> Unassigned <b>{counts.SOURCE}</b>
+                </span>
+              )}
+              <span className={`chip ${counts.TMC ? "" : "chip-muted"}`}>
+                <i className="dot dot-tmc" /> TMC <b>{counts.TMC}</b>
+              </span>
+              <span className={`chip ${counts.ATR ? "" : "chip-muted"}`}>
+                <i className="dot dot-atr" /> ATR <b>{counts.ATR}</b>
+              </span>
+              <span className={`chip ${counts.OTHER ? "" : "chip-muted"}`}>
+                <i className="dot dot-other" /> Other <b>{counts.OTHER}</b>
+              </span>
+              <span className={`chip ${polygons.length ? "" : "chip-muted"}`}>
+                <i className="dot dot-area" /> Areas <b>{polygons.length}</b>
+              </span>
+              {/* Only worth a chip once there are some to count — most projects
+                  have none, and an always-on zero is just noise. */}
+              {paths.length > 0 && (
+                <span className="chip">
+                  <i className="dot dot-path" /> Paths <b>{paths.length}</b>
+                </span>
+              )}
+              {cameras.length > 0 && (
+                <span className="chip">
+                  <i className="dot dot-camera" /> Cameras <b>{cameras.length}</b>
+                </span>
+              )}
+            </div>
 
             {dropMode && (
               <div className="map-drop-hint" role="status">

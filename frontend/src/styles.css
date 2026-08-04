@@ -659,11 +659,41 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .map-view-toggle button:hover { color: var(--ink); }
 .map-view-toggle button.is-active { background: var(--surface); color: var(--pine-800); box-shadow: 0 1px 4px rgba(10, 37, 34, 0.14); }
 .map-view-toggle button:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
-/* Wraps because an upload adds a fifth "Unassigned" chip to the row. */
-.legend-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 7px; }
-.chip { display: inline-flex; min-height: 29px; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--ink-soft); font: var(--fs-xs) var(--mono); transition: opacity 180ms, transform 180ms var(--ease-out); }
+/* The tally floats over the map's bottom-right corner, where it reads against
+   what it is counting. Held clear of Google's own furniture along that edge —
+   the zoom buttons to its right, the attribution strip below, the pegman in the
+   far corner — since none of them may be covered. The left inset is what keeps
+   the pegman clear: on a narrow map the row runs out of width and wraps upward
+   instead of reaching into that corner. Right-aligned, so every line of a
+   wrapped row still hangs off the same corner. */
+.legend-chips {
+  position: absolute;
+  z-index: 45;
+  right: 80px;
+  bottom: 30px;
+  left: 80px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+  transition: right 360ms var(--ease-out);
+  /* Counts only — never swallow a click or a drag meant for the map beneath,
+     the same bargain .map-drop-hint makes. */
+  pointer-events: none;
+}
+
+/* The drawer covers the map's right edge, taking Google's zoom buttons with it —
+   so the chips step past the drawer entirely rather than dodging the buttons,
+   travelling at the drawer's own pace. */
+.map-area:has(.pin-panel.is-open) .legend-chips { right: calc(var(--drawer-w) + 14px); }
+
+/* Opaque and lifted, unlike the toolbar these used to sit in: satellite imagery
+   underneath would otherwise read straight through the chip. */
+.chip { display: inline-flex; min-height: 29px; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font: var(--fs-xs) var(--mono); box-shadow: var(--shadow-sm); transition: opacity 180ms, transform 180ms var(--ease-out); }
 .chip b { color: var(--ink); font-weight: 500; }
-.chip-muted { opacity: 0.46; }
+/* Enough fade to read as "none of these", but not so much that the chip goes
+   illegible over dark tiles the way the toolbar's 0.46 would. */
+.chip-muted { opacity: 0.72; }
 .dot { width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1); }
 .dot-tmc { background: #f0c800; }
 .dot-atr { background: #de5757; }
@@ -695,6 +725,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
    sat directly over the panorama's back button, trapping you in the panorama. */
 .map-area.is-street-view .map-search,
 .map-area.is-street-view .map-drop-hint,
+.map-area.is-street-view .legend-chips,
 .map-area.is-street-view .pin-reopen { display: none; }
 
 /* Aiming mark for placing a corner at the centre of the view. Never intercepts
