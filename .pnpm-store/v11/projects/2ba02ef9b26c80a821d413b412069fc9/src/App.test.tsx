@@ -1,0 +1,222 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import App, { isTextEntry } from "./App";
+import type { AppConfig, ServerPin } from "./types";
+
+vi.mock("./api", () => ({
+  fetchConfig: vi.fn(),
+  fetchCurrentUser: vi.fn(async () => null),
+  parseFile: vi.fn(),
+  parseCsvFile: vi.fn(),
+  generateKmz: vi.fn(),
+  postUsage: vi.fn(),
+}));
+
+// The map itself needs the live Google Maps API, which these tests do not have.
+// Refusing to load leaves MapCanvas showing its "map unavailable" card, and the
+// rest of the app — the pin drawer, the toolbar, the undo history — carries on.
+vi.mock("./maps", () => ({
+  loadGoogleMaps: vi.fn(async () => {
+    throw new Error("no Google Maps in tests");
+  }),
+}));
+
+import { fetchConfig, parseFile } from "./api";
+
+const CONFIG: AppConfig = {
+  version: "4.0.0-test",
+  googleMapsApiKey: "test-key",
+  defaultRegion: "",
+  defaultFilenameTemplate: "Project_Locations",
+  defaultOtherKey: "blue",
+  otherPinPresets: [{ key: "blue", label: "Blue", hex: "#4a7fe7" }],
+  regions: [
+    {
+      key: "ne",
+      label: "Northeast",
+      atrSubtypes: ["Class"],
+      filenameTemplate: "NE_Locations",
+      hideAtrDuration: false,
+      allowSpeedToggle: true,
+    },
+  ],
+};
+
+const serverPin = (origName: string): ServerPin => ({
+  lat: 40,
+  lon: -74,
+  origName,
+  type: "TMC",
+  label: "",
+  nameOverride: "",
+  persons: 1,
+  tmcDuration: "",
+  atrSubtypeSelect: "",
+  atrDurationCustom: "",
+  speedRequest: false,
+  otherColorKey: "blue",
+  otherSuffix: "",
+  sourceName: "",
+  sourceColorKey: "",
+  sourceFolder: [],
+  description: "",
+});
+
+const undoButton = () => screen.getByRole("button", { name: /^(Undo|Nothing to undo)/ });
+const redoButton = () => screen.getByRole("button", { name: /^(Redo|Nothing to redo)/ });
+const pinDrawer = () => screen.getByRole("complementary", { name: "Pin list" });
+const pinNames = () =>
+  Array.from(pinDrawer().querySelectorAll(".pin-name")).map((el) => el.textContent);
+
+/** Load two pins in through the upload panel, the one route into the app that
+ *  works without a live map. */
+async function importTwoPins(): Promise<void> {
+  vi.mocked(parseFile).mockResolvedValue({
+    pins: [serverPin("First Street"), serverPin("Second Street")],
+    polygons: [],
+    fileName: "study.kmz",
+    skipped: 0,
+  });
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  fireEvent.change(input, {
+    target: { files: [new File(["<kml/>"], "study.kmz", { type: "application/vnd.google-earth.kmz" })] },
+  });
+  // The upload panel's status line and the toast both say so.
+  await screen.findAllByText(/Loaded 2 pins from study.kmz/);
+}
+
+/**
+ * Undo is the map's single way back — a pin deleted, an import that landed on
+ * top of existing work, a bulk retype — so it is wired to the whole document
+ * rather than to any one action. These drive the real App to check that the
+ * wiring holds end to end: an edit, the step it records, and the state it goes
+ * back to.
+ */
+describe("undo and redo", () => {
+  beforeAll(() => {
+    // jsdom implements neither usefully, and App reads both on mount.
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    Element.prototype.scrollIntoView ??= () => {};
+  });
+
+  beforeEach(async () => {
+    vi.mocked(fetchConfig).mockResolvedValue(CONFIG);
+    render(<App />);
+    await screen.findByText("Build your KMZ");
+  });
+
+  it("has nothing to walk back on a fresh map", () => {
+    expect(undoButton()).toBeDisabled();
+    expect(redoButton()).toBeDisabled();
+  });
+
+  it("names the step it would reverse", async () => {
+    await importTwoPins();
+    expect(undoButton()).toHaveAccessibleName("Undo importing study.kmz");
+  });
+
+  it("brings back a deleted pin", async () => {
+    const user = userEvent.setup();
+    await importTwoPins();
+    expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+
+    await user.click(within(pinDrawer()).getByRole("button", { name: "Remove pin TMC-001" }));
+    expect(pinNames()).toEqual(["TMC-002"]);
+    expect(undoButton()).toHaveAccessibleName("Undo deleting TMC-001");
+
+    await user.click(undoButton());
+    await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+    expect(screen.getByText("Undid deleting TMC-001.")).toBeInTheDocument();
+  });
+
+  it("walks back and forward again on Ctrl+Z and Ctrl+Shift+Z", async () => {
+    const user = userEvent.setup();
+    await importTwoPins();
+    await user.click(within(pinDrawer()).getByRole("button", { name: "Remove pin TMC-002" }));
+    expect(pinNames()).toEqual(["TMC-001"]);
+
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+
+    fireEvent.keyDown(window, { key: "Z", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(pinNames()).toEqual(["TMC-001"]));
+  });
+
+  // The whole import is one step, so replacing a project by mistake costs one
+  // press to put back — not one per pin it brought in.
+  it("takes an import back in a single step", async () => {
+    const user = userEvent.setup();
+    await importTwoPins();
+
+    await user.click(undoButton());
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Pin list" })).toBeNull());
+    expect(undoButton()).toBeDisabled();
+    expect(redoButton()).toHaveAccessibleName("Redo importing study.kmz");
+  });
+
+  // A name field has an undo stack of its own; taking Ctrl+Z away from it to
+  // remove a pin somewhere else in the app would be startling.
+  it("leaves Ctrl+Z alone while a field has the focus", async () => {
+    const user = userEvent.setup();
+    await importTwoPins();
+    await user.click(within(pinDrawer()).getByRole("button", { name: "Remove pin TMC-001" }));
+    expect(pinNames()).toEqual(["TMC-002"]);
+
+    const field = screen.getByLabelText("Output filename");
+    field.focus();
+    fireEvent.keyDown(field, { key: "z", ctrlKey: true });
+    expect(pinNames()).toEqual(["TMC-002"]);
+  });
+});
+
+/**
+ * The map's Delete/Backspace shortcut is bound on the window, so it sees every
+ * keystroke in the app — including the ones meant for the pin drawer's name and
+ * label fields. This is the guard that keeps Backspace editing text there
+ * instead of deleting the pin behind it.
+ */
+describe("isTextEntry", () => {
+  const el = (html: string): HTMLElement => {
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    return host.firstElementChild as HTMLElement;
+  };
+
+  it("claims the key for the fields the pin drawer is built from", () => {
+    expect(isTextEntry(el('<input type="text" />'))).toBe(true);
+    expect(isTextEntry(el("<textarea></textarea>"))).toBe(true);
+    expect(isTextEntry(el("<select><option>a</option></select>"))).toBe(true);
+  });
+
+  it("claims the key inside a contenteditable region", () => {
+    const editable = el('<div contenteditable="true"></div>');
+    // jsdom does not implement isContentEditable off the attribute.
+    Object.defineProperty(editable, "isContentEditable", { value: true });
+    expect(isTextEntry(editable)).toBe(true);
+  });
+
+  it("leaves the key alone everywhere else", () => {
+    expect(isTextEntry(el("<div></div>"))).toBe(false);
+    expect(isTextEntry(el("<button></button>"))).toBe(false);
+    expect(isTextEntry(el("<span></span>"))).toBe(false);
+    expect(isTextEntry(document.body)).toBe(false);
+  });
+
+  // Keystrokes that reach the window with nothing focused report a null target,
+  // and window itself is what listens — neither is a field.
+  it("treats a missing or non-element target as fair game", () => {
+    expect(isTextEntry(null)).toBe(false);
+    expect(isTextEntry(window)).toBe(false);
+    expect(isTextEntry(document)).toBe(false);
+  });
+});

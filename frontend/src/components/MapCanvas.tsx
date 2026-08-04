@@ -910,7 +910,25 @@ export function MapCanvas({
       map.addListener("dblclick", () => finishDraft()),
     ];
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Enter") finishDraft();
+      // These are bound on the window, so they see keystrokes meant for the pin
+      // drawer's fields too — where Enter commits a name and Ctrl+Z is the
+      // field's own undo, neither of which is about the ring being traced.
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.("input, textarea, select, [contenteditable='true']")) return;
+      if (event.key === "Enter") {
+        finishDraft();
+        return;
+      }
+      // Ctrl+Z belongs to the ring being traced while there is one: the corner
+      // just placed is what the user means by "back one", not whatever the map
+      // was doing before the drawing started. The app's own undo stands down
+      // for the whole of draw mode so the two can't both fire.
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        if (draftRef.current.length === 0) return;
+        event.preventDefault();
+        draftRef.current.pop();
+        renderDraft();
+      }
     };
     window.addEventListener("keydown", onKey);
 

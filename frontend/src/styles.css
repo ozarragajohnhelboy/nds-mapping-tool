@@ -837,6 +837,18 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
    The button's title carries the whole name. */
 .map-delete-label { overflow: hidden; max-width: 20ch; text-overflow: ellipsis; }
 
+/* Undo and redo, joined into one control so the pair reads as a single way back
+   and forward rather than two unrelated buttons. Redo is icon-only: it is the
+   rarer half, and the arrow it carries is the mirror of undo's. */
+.map-history { display: inline-flex; }
+/* The halves share a border, so neither rounds the edge they meet on — and the
+   1px lift .btn takes on hover is dropped here, since half of a joined control
+   rising above the other reads as the seam coming apart. */
+.map-history .map-history-btn:hover:not(:disabled) { transform: none; }
+.map-history .map-history-btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.map-history .map-history-btn + .map-history-btn { margin-left: -1px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.map-history-redo { padding-right: 9px; padding-left: 9px; }
+
 /* The tool menu: one trigger over a popover of tools, so the row keeps its
    width as tools are added. The trigger is a .map-drop-toggle and so carries
    the armed styling the flat buttons used to. */

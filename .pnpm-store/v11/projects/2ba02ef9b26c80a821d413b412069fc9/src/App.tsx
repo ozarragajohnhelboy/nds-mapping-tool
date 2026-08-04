@@ -1,0 +1,1691 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
+import { useMapHistory, withPins, withPolygons } from "./history";
+import { loadGoogleMaps } from "./maps";
+import { buildAppNames, buildNames, countByType } from "./naming";
+import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
+import {
+  applyTypedNumber,
+  commitNumbers,
+  movePin,
+  nextSeq,
+  seedSeqs,
+} from "./pinOrder";
+import type { AppConfig, CurrentUser, LatLon, PendingPlace, Pin, PinType } from "./types";
+import {
+  newPin,
+  newPolygon,
+  preferAppNameForClassifiedImport,
+  retypePin,
+  TYPE_LABELS,
+  withClientId,
+  withPolygonClientId,
+} from "./types";
+import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
+import { MapCanvas } from "./components/MapCanvas";
+import { MapToolsMenu, type MapTool } from "./components/MapToolsMenu";
+import { PinPanel } from "./components/PinPanel";
+import { SearchPanel } from "./components/SearchPanel";
+import { SettingsPanel } from "./components/SettingsPanel";
+import { Toasts, type Toast, type ToastKind } from "./components/Toasts";
+import { UploadPanel } from "./components/UploadPanel";
+import {
+  IconAlert,
+  IconChevronLeft,
+  IconChevronRight,
+  IconDownload,
+  IconList,
+  IconLock,
+  IconMoon,
+  IconPin,
+  IconPolygon,
+  IconRotateCcw,
+  IconRotateCw,
+  IconSpinner,
+  IconTrash,
+  IconSun,
+  IconUser,
+} from "./components/icons";
+
+type MapsStatus = "loading" | "ready" | "error";
+type Theme = "light" | "dark";
+type MapView = "roadmap" | "satellite";
+
+const THEME_KEY = "mappingTool_theme";
+const MAP_THEME_KEY = "mappingTool_mapTheme";
+const MAP_VIEW_KEY = "mappingTool_mapView";
+const SIDEBAR_KEY = "mappingTool_sidebarCollapsed";
+
+const initialTheme = (): Theme => {
+  const saved = localStorage.getItem(THEME_KEY);
+  if (saved === "light" || saved === "dark") return saved;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+};
+
+// The map has its own light/dark switch — a dark workspace with a light map is
+// a normal thing to want. Until it is set for the first time it mirrors the
+// workspace theme, after which the two are independent.
+const initialMapTheme = (): Theme => {
+  const saved = localStorage.getItem(MAP_THEME_KEY);
+  if (saved === "light" || saved === "dark") return saved;
+  return initialTheme();
+};
+
+const initialMapView = (): MapView =>
+  localStorage.getItem(MAP_VIEW_KEY) === "satellite" ? "satellite" : "roadmap";
+
+const initialSidebarCollapsed = (): boolean =>
+  localStorage.getItem(SIDEBAR_KEY) === "true";
+
+interface UploadState {
+  loaded: boolean;
+  busy: boolean;
+  error: boolean;
+  message: string;
+}
+
+const IDLE_UPLOAD: UploadState = {
+  loaded: false,
+  busy: false,
+  error: false,
+  message: "No file selected. CSV format: Street, City, State.",
+};
+
+const errText = (err: unknown): string =>
+  err instanceof Error ? err.message : String(err);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Whether a keystroke landed in something the user is typing into. Backspace
+ * belongs to the field in that case, not to the map's delete shortcut.
+ */
+export const isTextEntry = (target: EventTarget | null): boolean => {
+  const element = target as HTMLElement | null;
+  if (!element || typeof element.tagName !== "string") return false;
+  return (
+    element.isContentEditable ||
+    element.tagName === "INPUT" ||
+    element.tagName === "TEXTAREA" ||
+    element.tagName === "SELECT"
+  );
+};
+
+function geocodeAddress(
+  geocoder: google.maps.Geocoder,
+  address: string,
+): Promise<{ ok: true; lat: number; lon: number; formatted: string } | { ok: false }> {
+  return new Promise((resolve) => {
+    geocoder.geocode({ address }, (results, status) => {
+      const first = results?.[0];
+      if (status === "OK" && first) {
+        resolve({
+          ok: true,
+          lat: first.geometry.location.lat(),
+          lon: first.geometry.location.lng(),
+          formatted: first.formatted_address ?? address,
+        });
+      } else {
+        resolve({ ok: false });
+      }
+    });
+  });
+}
+
+// Turn a clicked map point into a human name. Falls back to an empty string on
+// any miss, so the caller can substitute its own "Dropped pin (lat, lon)".
+function reverseGeocode(
+  geocoder: google.maps.Geocoder,
+  lat: number,
+  lon: number,
+): Promise<string> {
+  return new Promise((resolve) => {
+    geocoder.geocode({ location: { lat, lng: lon } }, (results, status) => {
+      const first = results?.[0];
+      resolve(status === "OK" && first ? (first.formatted_address ?? "") : "");
+    });
+  });
+}
+
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<Theme>(initialTheme);
+  const [mapTheme, setMapTheme] = useState<Theme>(initialMapTheme);
+  const [mapView, setMapView] = useState<MapView>(initialMapView);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(initialSidebarCollapsed);
+  const [desktopSidebarLayout, setDesktopSidebarLayout] = useState(
+    () => window.matchMedia("(min-width: 881px)").matches,
+  );
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [configError, setConfigError] = useState("");
+
+  // The pins, the areas and the region, held together as one document so that
+  // every edit to them is a step the undo control can walk back. Anything that
+  // changes them goes through `commit` (see history.ts) rather than a setter.
+  const { doc, commit, updateQuietly, undo, redo, undoLabel, redoLabel } = useMapHistory();
+  const { pins, polygons, region } = doc;
+  // What is picked out on the map, and so what Delete/Backspace acts on. A pin
+  // and an area are never picked at once — clicking either drops the other — so
+  // the key never has to guess which one was meant.
+  const [selectedPolygonId, setSelectedPolygonId] = useState<string | null>(null);
+  const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [fileName, setFileName] = useState("");
+
+  const [mapsStatus, setMapsStatus] = useState<MapsStatus>("loading");
+  const [mapsError, setMapsError] = useState("");
+  const [searchClearSignal, setSearchClearSignal] = useState(0);
+  // Click-to-place mode: while on, a map click drops a pin at that spot.
+  const [dropMode, setDropMode] = useState(false);
+  // Draw-polygon mode: while on, clicking the map traces a study-area boundary.
+  const [drawMode, setDrawMode] = useState(false);
+
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [highlightId, setHighlightId] = useState<string | null>(null);
+  const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
+  const [focusPinId, setFocusPinId] = useState<string | null>(null);
+  const [focusPinSignal, setFocusPinSignal] = useState(0);
+  const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
+  // Street View covers the whole map area, so the app's floating chrome (search
+  // card, hints, "show pins" chip) hides while it is up — otherwise it sits on
+  // top of the panorama's own back button.
+  const [streetViewOpen, setStreetViewOpen] = useState(false);
+  // Tracing an area from inside the panorama: the mode, and the corners placed
+  // so far. Held here (not in MapCanvas) so the hint bar can count them and the
+  // finish/undo controls have something to act on.
+  const [streetViewDraw, setStreetViewDraw] = useState(false);
+  const [streetViewDraft, setStreetViewDraft] = useState<LatLon[]>([]);
+  // Whether the pin drawer was open before a trace hid it, so it can be put back.
+  const panelBeforeTraceRef = useRef(false);
+  // Ids of pins ticked in the list; the bulk "set study" action applies to these.
+  const [selectedPinIds, setSelectedPinIds] = useState<Set<string>>(new Set());
+  const [uploadState, setUploadState] = useState<UploadState>(IDLE_UPLOAD);
+  const [generating, setGenerating] = useState(false);
+  const [successMessage, setSuccessMessage] = useState("");
+
+  const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  // undefined = the profile lookup is still running.
+  const [currentUser, setCurrentUser] = useState<CurrentUser | null | undefined>(undefined);
+
+  const mapInstanceRef = useRef<google.maps.Map | null>(null);
+  const geocoderRef = useRef<google.maps.Geocoder | null>(null);
+  // Removes whatever the map has picked. Filled in below, once the pin and
+  // polygon helpers it needs exist.
+  const deleteSelectionRef = useRef<() => void>(() => {});
+  // The same for Ctrl+Z / Ctrl+Shift+Z, which have to be bound above the early
+  // return below while the work they do lives with the rest of the handlers.
+  const undoShortcutRef = useRef<() => void>(() => {});
+  const redoShortcutRef = useRef<() => void>(() => {});
+  // Bumped as each marker drag begins, so the stream of positions one drag
+  // reports collapses into a single undo step and the next drag starts another.
+  const markerDragSeq = useRef(0);
+  const locationsSectionRef = useRef<HTMLDivElement>(null);
+  const exportSectionRef = useRef<HTMLDivElement>(null);
+  const [mapTick, setMapTick] = useState(0);
+  const toastSeq = useRef(0);
+  const sidebarIsCollapsed = sidebarCollapsed && desktopSidebarLayout;
+
+  const toast = useCallback((kind: ToastKind, text: string) => {
+    const id = ++toastSeq.current;
+    setToasts((prev) => [...prev, { id, kind, text }]);
+    window.setTimeout(
+      () => setToasts((prev) => prev.filter((t) => t.id !== id)),
+      5000,
+    );
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    localStorage.setItem(THEME_KEY, theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem(MAP_THEME_KEY, mapTheme);
+  }, [mapTheme]);
+
+  useEffect(() => {
+    localStorage.setItem(MAP_VIEW_KEY, mapView);
+  }, [mapView]);
+
+  useEffect(() => {
+    localStorage.setItem(SIDEBAR_KEY, String(sidebarCollapsed));
+  }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(min-width: 881px)");
+    const syncLayout = () => setDesktopSidebarLayout(media.matches);
+    media.addEventListener("change", syncLayout);
+    return () => media.removeEventListener("change", syncLayout);
+  }, []);
+
+  const openSidebarSection = (section: "locations" | "export") => {
+    setSidebarCollapsed(false);
+    window.setTimeout(() => {
+      const target = section === "locations" ? locationsSectionRef.current : exportSectionRef.current;
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 380);
+  };
+
+  // ── Boot: load config, then Google Maps ─────────────────────────────
+  useEffect(() => {
+    fetchConfig()
+      .then((cfg) => {
+        setConfig(cfg);
+        // Region starts unselected ("— choose —"); the user must pick one.
+        setFileName(cfg.defaultFilenameTemplate);
+      })
+      .catch((err) => setConfigError(errText(err)));
+  }, []);
+
+  useEffect(() => {
+    if (!config) return;
+    let cancelled = false;
+    const fail = (message: string) => {
+      if (!cancelled) {
+        setMapsStatus("error");
+        setMapsError(message);
+      }
+    };
+    loadGoogleMaps(config.googleMapsApiKey, fail)
+      .then(() => {
+        if (!cancelled) setMapsStatus("ready");
+      })
+      .catch((err) => fail(errText(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, [config]);
+
+  // The signed-in user's AD profile (AuthGate already proved who they are).
+  useEffect(() => {
+    let cancelled = false;
+    fetchCurrentUser().then((user) => {
+      if (!cancelled) setCurrentUser(user);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Usage ping once per browser session, under the signed-in AD name.
+  useEffect(() => {
+    if (!config || currentUser === undefined) return;
+    if (sessionStorage.getItem("mappingTool_usagePinged")) return;
+    sessionStorage.setItem("mappingTool_usagePinged", "1");
+    postUsage(currentUser?.displayName || currentUser?.samAccountName || null);
+  }, [config, currentUser]);
+
+  // The pin panel has nothing to show without pins.
+  useEffect(() => {
+    if (pins.length === 0) setPanelOpen(false);
+  }, [pins.length]);
+
+  // Esc leaves click-to-place or draw-polygon mode (parity with cancelling a
+  // search pick) and drops whatever is picked. Drop and draw are mutually
+  // exclusive — turning one on clears the other so the map only ever has one
+  // click behaviour bound.
+  useEffect(() => {
+    if (!dropMode && !drawMode && !selectedPolygonId && !selectedPinId) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setDropMode(false);
+        setDrawMode(false);
+        setSelectedPolygonId(null);
+        setSelectedPinId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dropMode, drawMode, selectedPolygonId, selectedPinId]);
+
+  // Delete/Backspace removes what is picked on the map — the same gesture in
+  // both directions, so nothing needs a button of its own. The work itself sits
+  // further down the component, reached through a ref so this can stay above the
+  // early return that guards on config.
+  //
+  // Text entry always wins: the pin drawer is full of name and label fields, and
+  // Backspace there must edit the text, not delete the pin behind it. A dialog
+  // takes the key for the same reason.
+  useEffect(() => {
+    if (confirm || (!selectedPolygonId && !selectedPinId)) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      if (isTextEntry(event.target)) return;
+      event.preventDefault();
+      deleteSelectionRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirm, selectedPolygonId, selectedPinId]);
+
+  // Ctrl+Z walks the map back a step, Ctrl+Shift+Z (or Ctrl+Y, for the Windows
+  // habit) forward again. Bound on the window, so the same guards the Delete
+  // shortcut needs apply:
+  //
+  // Text entry wins — a name field has its own undo stack, and taking Ctrl+Z
+  // away from it to remove a pin somewhere else would be startling. So does a
+  // dialog, which is a decision waiting to be answered rather than a map.
+  //
+  // Draw mode is left to MapCanvas: while a ring is being traced, Ctrl+Z takes
+  // back the last corner placed, which is what "undo" means in the middle of a
+  // gesture. The Street View trace is the same idea, handled below.
+  useEffect(() => {
+    if (confirm || drawMode) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      if (isTextEntry(event.target)) return;
+      event.preventDefault();
+      if (key === "y" || event.shiftKey) redoShortcutRef.current();
+      else undoShortcutRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirm, drawMode]);
+
+  // Esc also backs out of Street View, so there is always a way home from the
+  // panorama even if its own back button is obscured.
+  useEffect(() => {
+    if (!streetViewOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        mapInstanceRef.current?.getStreetView().setVisible(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [streetViewOpen]);
+
+  const clearMapSelection = () => {
+    setSelectedPolygonId(null);
+    setSelectedPinId(null);
+  };
+
+  // Picking one drops the other, so Delete is never ambiguous.
+  const selectPolygon = (id: string | null) => {
+    setSelectedPolygonId(id);
+    if (id) setSelectedPinId(null);
+  };
+  const selectPin = (id: string | null) => {
+    setSelectedPinId(id);
+    if (id) setSelectedPolygonId(null);
+  };
+
+  // Areas stop taking clicks while placing or drawing, so a pick made before
+  // either mode would be stranded — drop it as the mode comes on, pin included,
+  // so Delete can't act on something the map is no longer showing as picked.
+  const toggleDropMode = () => {
+    setDropMode((on) => !on);
+    setDrawMode(false);
+    clearMapSelection();
+  };
+  const toggleDrawMode = () => {
+    setDrawMode((on) => !on);
+    setDropMode(false);
+    clearMapSelection();
+  };
+
+  const knownTemplates = useMemo(() => {
+    if (!config) return new Set<string>();
+    return new Set([
+      config.defaultFilenameTemplate,
+      ...config.regions.map((r) => r.filenameTemplate),
+    ]);
+  }, [config]);
+
+  const getMap = useCallback(() => mapInstanceRef.current, []);
+  const handleMapReady = useCallback((map: google.maps.Map) => {
+    mapInstanceRef.current = map;
+    setMapTick((n) => n + 1);
+  }, []);
+
+  // Drop ids for pins that were deleted, cleared or replaced so the selection
+  // (and its count / "select all" state) never references a pin that is gone.
+  // Must sit above the early return below so the hook order stays stable.
+  useEffect(() => {
+    setSelectedPinIds((prev) => {
+      if (prev.size === 0) return prev;
+      const live = new Set(pins.map((p) => p.id));
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => (live.has(id) ? next.add(id) : (changed = true)));
+      return changed ? next : prev;
+    });
+  }, [pins]);
+
+  // Same for the picked area: a delete, an import or a clear-all leaves the
+  // selection pointing at an area that no longer exists.
+  useEffect(() => {
+    setSelectedPolygonId((prev) =>
+      prev && !polygons.some((p) => p.id === prev) ? null : prev,
+    );
+  }, [polygons]);
+
+  // And for the picked pin, which its own Delete press is the usual way to lose.
+  useEffect(() => {
+    setSelectedPinId((prev) => (prev && !pins.some((p) => p.id === prev) ? null : prev));
+  }, [pins]);
+
+  if (!config) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-card">
+          <div className="brand-mark brand-mark-lg">
+            <IconPin size={22} />
+          </div>
+          {configError ? (
+            <>
+              <IconAlert size={20} />
+              <strong>Backend unreachable</strong>
+              <p>{configError}</p>
+              <p className="hint">
+                Start the API (docker compose up, or uvicorn app.main:app) and reload.
+              </p>
+              <button className="btn btn-primary" onClick={() => location.reload()}>
+                Retry
+              </button>
+            </>
+          ) : (
+            <>
+              <IconSpinner size={20} />
+              <span>Loading configuration…</span>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const regionInfo = config.regions.find((r) => r.key === region) ?? null;
+  const counts = countByType(pins);
+  const names = buildNames(pins);
+  const userLabel = currentUser?.displayName || currentUser?.samAccountName || "";
+
+  // Live count of ticked pins (ignores any ids left over from a just-removed pin).
+  const selectedCount = pins.reduce((n, p) => (selectedPinIds.has(p.id) ? n + 1 : n), 0);
+
+  // ── Pin operations ──────────────────────────────────────────────────
+  // What a pin is called in the undo control ("Undo deleting TMC-001") — the
+  // same name the map and the list show it under.
+  const pinName = (id: string): string => {
+    const index = pins.findIndex((p) => p.id === id);
+    return index >= 0 ? names[index] : "pin";
+  };
+
+  // One field on one card. Keyed per pin *and* per field, so a name typed
+  // letter by letter is one undo step while the type change after it is another.
+  const patchPin = (id: string, patch: Partial<Pin>) => {
+    commit(
+      `editing ${pinName(id)}`,
+      (d) => withPins(d, d.pins.map((p) => (p.id === id ? { ...p, ...patch } : p))),
+      { coalesceKey: `field:${id}:${Object.keys(patch).join(",")}` },
+    );
+  };
+
+  // A marker dragged across the map. Positions arrive every frame of the drag;
+  // they all belong to the one step that the drag as a whole is.
+  const moveMarker = (id: string, lat: number, lon: number) => {
+    commit(
+      `moving ${pinName(id)}`,
+      (d) => withPins(d, d.pins.map((p) => (p.id === id ? { ...p, lat, lon } : p))),
+      { coalesceKey: `drag:${id}:${markerDragSeq.current}` },
+    );
+  };
+
+  // Parity with v3 updatePinType(): switching type resets the speed flag, and
+  // the label / duration fields follow the new study instead of lingering. The
+  // pin also joins the end of its new type's numbering and the list re-sorts.
+  const changePinType = (id: string, type: PinType) => {
+    commit(`retyping ${pinName(id)} to ${TYPE_LABELS[type]}`, (d) => {
+      const seq = nextSeq(d.pins.filter((p) => p.id !== id), type);
+      const retyped = d.pins.map((p) =>
+        p.id === id ? { ...retypePin(p, type, config.defaultOtherKey), seq } : p,
+      );
+      const appNames = buildAppNames(retyped);
+      const mapped = retyped.map((p, index) =>
+        p.id === id ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
+      );
+      return { ...d, pins: commitNumbers(mapped) };
+    });
+  };
+
+  const deletePin = (id: string) => {
+    const pin = pins.find((p) => p.id === id);
+    if (!pin) return;
+    // Numbers are sticky, so a delete leaves that number's slot empty rather
+    // than renumbering the rest — drag a pin to renumber cleanly.
+    commit(`deleting ${pinName(id)}`, (d) =>
+      withPins(d, d.pins.filter((p) => p.id !== id)),
+    );
+    toast("info", `Removed “${pin.origName}”.`);
+  };
+
+  // Reorder from a list drag: the dragged pin moves to its dropped index and the
+  // whole list renumbers so the manual order becomes the numbering (this is the
+  // one action that overrides the automatic numeric sort).
+  const movePinTo = (fromIndex: number, toIndex: number) => {
+    commit("reordering the list", (d) => withPins(d, movePin(d.pins, fromIndex, toIndex)));
+  };
+
+  // Commit an export-name edit: the typed "-NNN" is treated as the slot the pin
+  // should occupy, so it moves there and the pins it displaces shift along to
+  // close the gap — the same outcome as dragging the card to that position.
+  //
+  // Carries the same coalesce key as typing in that field, so the move folds
+  // into the edit that asked for it instead of costing a second undo press.
+  const commitPinNumbers = (id: string) => {
+    commit(`editing ${pinName(id)}`, (d) => withPins(d, applyTypedNumber(d.pins, id)), {
+      coalesceKey: `field:${id}:nameOverride`,
+    });
+  };
+
+  // Pan + zoom the map to a single pin (with an arrival pulse), so a freshly
+  // added or selected pin is unmistakable instead of lost among the others.
+  const focusPin = (id: string) => {
+    setFocusPinId(id);
+    setFocusPinSignal((signal) => signal + 1);
+  };
+
+  // A picked search result drops a pin straight away — no confirm step. The
+  // new marker is a normal draggable pin, so its position can be nudged after.
+  // The map then flies to it so the user can see exactly where it landed.
+  const addPlace = (place: PendingPlace) => {
+    const pin = newPin(place.lat, place.lon, place.name, config.defaultOtherKey);
+    commit(`adding “${place.name}”`, (d) => ({
+      ...d,
+      pins: [...d.pins, { ...pin, seq: nextSeq(d.pins, pin.type) }],
+    }));
+    setSearchClearSignal((n) => n + 1);
+    setPanelOpen(true);
+    focusPin(pin.id);
+  };
+
+  // A click in drop mode adds a pin immediately at that point. The name starts
+  // as a coordinate fallback and is upgraded to the reverse-geocoded address
+  // once it resolves — but only if the user hasn't renamed the pin meanwhile.
+  // Placing one pin ends drop mode; the map's onMapClick does the disarming,
+  // since Street View's "pin this spot" shares this and is not a mode at all.
+  const dropPinAt = (lat: number, lon: number) => {
+    if (mapsStatus !== "ready") return;
+    const fallback = `Dropped pin (${lat.toFixed(5)}, ${lon.toFixed(5)})`;
+    const pin = newPin(lat, lon, fallback, config.defaultOtherKey);
+    commit("dropping a pin", (d) => ({
+      ...d,
+      pins: [...d.pins, { ...pin, seq: nextSeq(d.pins, pin.type) }],
+    }));
+    setPanelOpen(true);
+    focusPin(pin.id);
+    geocoderRef.current ??= new google.maps.Geocoder();
+    void reverseGeocode(geocoderRef.current, lat, lon).then((name) => {
+      if (!name) return;
+      // The address is the tail of the drop, not an edit of its own: it lands
+      // without a step, so one undo takes the pin away rather than first
+      // putting its placeholder name back. Nothing happens at all if the pin
+      // has since been renamed or undone away.
+      updateQuietly((d) => {
+        const index = d.pins.findIndex((p) => p.id === pin.id && p.origName === fallback);
+        if (index < 0) return d;
+        const next = [...d.pins];
+        next[index] = { ...next[index], origName: name };
+        return { ...d, pins: next };
+      });
+    });
+  };
+
+  /**
+   * Drop a pin from inside Street View. Click-to-place can't work there: it
+   * listens for map clicks, and the panorama covers the map so no click ever
+   * reaches it. The panorama's own position is an exact coordinate — the kerb
+   * or intersection you walked to — so "pin this spot" places one there.
+   */
+  const dropPinAtStreetView = () => {
+    const position = mapInstanceRef.current?.getStreetView().getPosition();
+    if (!position) {
+      toast("error", "Street View hasn't settled on a position yet.");
+      return;
+    }
+    dropPinAt(position.lat(), position.lng());
+    toast("success", "Pin dropped where you're standing.");
+  };
+
+  // ── Polygon operations ──────────────────────────────────────────────
+  // A finished drawing becomes a stored, editable area. Names are just a label
+  // for the export ("Area 1", "Area 2", …); the count is used, not the index,
+  // so a deletion never reuses a live number.
+  const addPolygon = (ring: LatLon[]) => {
+    // Built out here rather than inside the commit: the id comes from a random
+    // uuid, and a step's edit has to be pure to be replayable.
+    const polygon = newPolygon(ring, `Area ${polygons.length + 1}`);
+    commit(`drawing ${polygon.name}`, (d) => ({ ...d, polygons: [...d.polygons, polygon] }));
+  };
+
+  // An edit on the map (corner dragged, mid-edge handle added, vertex removed).
+  // Google reports these as they happen, so a single drag of one corner arrives
+  // as a run of changes: they merge into one step while they keep coming, and a
+  // pause of more than a moment starts the next one.
+  const updatePolygon = (id: string, ring: LatLon[]) => {
+    const name = polygons.find((p) => p.id === id)?.name ?? "the area";
+    commit(
+      `reshaping ${name}`,
+      (d) => withPolygons(d, d.polygons.map((p) => (p.id === id ? { ...p, ring } : p))),
+      { coalesceKey: `polygon:${id}`, coalesceWindowMs: 1200 },
+    );
+  };
+
+  const removePolygon = (id: string) => {
+    const name = polygons.find((p) => p.id === id)?.name ?? "the area";
+    commit(`deleting ${name}`, (d) =>
+      withPolygons(d, d.polygons.filter((p) => p.id !== id)),
+    );
+  };
+
+  // Areas and pins are deleted one at a time: click one on the map to pick it
+  // out, then press Delete. Right-clicking an area's fill removes it outright,
+  // without the pick step.
+  const selectedPolygon = polygons.find((p) => p.id === selectedPolygonId) ?? null;
+  const selectedPin = pins.find((p) => p.id === selectedPinId) ?? null;
+  // What the delete control names. A pin's export name ("TMC-001") identifies it
+  // far more compactly than its address would, and areas already have a short
+  // label of their own. Null is the whole "nothing is picked" signal.
+  const mapSelectionLabel = selectedPin
+    ? names[pins.findIndex((p) => p.id === selectedPin.id)]
+    : (selectedPolygon?.name ?? null);
+
+  const deleteSelectedPolygon = () => {
+    if (!selectedPolygon) return;
+    const { id, name } = selectedPolygon;
+    removePolygon(id);
+    toast("info", `Deleted ${name}.`);
+  };
+
+  // The one delete path: the toolbar button and the Delete key both come here,
+  // so the two can never drift apart on what "the selection" means.
+  const deleteMapSelection = () => {
+    if (selectedPin) deletePin(selectedPin.id);
+    else deleteSelectedPolygon();
+  };
+  deleteSelectionRef.current = deleteMapSelection;
+
+  /**
+   * Tracing an area from inside Street View. Each click is projected from the
+   * panorama onto the ground, so a corner can be put on something you can
+   * actually see — a pole, a kerb, a driveway — instead of being guessed at
+   * from overhead. Those corners are an estimate (see streetViewGeometry),
+   * which is exactly why the finished area stays editable on the map.
+   */
+  const startStreetViewTrace = () => {
+    // Tracing wants the whole panorama in view, so the pin drawer steps aside
+    // for the duration and is put back exactly as it was found.
+    panelBeforeTraceRef.current = panelOpen;
+    setPanelOpen(false);
+    setStreetViewDraft([]);
+    setStreetViewDraw(true);
+  };
+
+  /** End a trace — finished, cancelled, or left behind — and restore the drawer. */
+  const stopStreetViewTrace = () => {
+    if (streetViewDraw) setPanelOpen(panelBeforeTraceRef.current);
+    setStreetViewDraft([]);
+    setStreetViewDraw(false);
+  };
+
+  const toggleStreetViewDraw = () => {
+    if (streetViewDraw) stopStreetViewTrace();
+    else startStreetViewTrace();
+  };
+
+  const addStreetViewCorner = (point: LatLon) =>
+    setStreetViewDraft((prev) => [...prev, point]);
+
+  /**
+   * Step to the neighbouring panorama nearest the way you're facing. Tracing
+   * hides Street View's own arrows — a click on one would drop a corner as well
+   * as move you — so walking gets its own controls that can't be mistaken for
+   * placing a point.
+   */
+  const stepStreetView = (backwards: boolean) => {
+    const panorama = mapInstanceRef.current?.getStreetView();
+    const links = panorama?.getLinks();
+    if (!panorama || !links || links.length === 0) {
+      toast("info", "No connecting Street View imagery from here.");
+      return;
+    }
+    const facing = ((panorama.getPov().heading ?? 0) + (backwards ? 180 : 0) + 360) % 360;
+
+    let best: google.maps.StreetViewLink | null = null;
+    let bestOffset = Infinity;
+    for (const link of links) {
+      if (!link?.pano || link.heading == null) continue;
+      // Shortest way round the compass between the link and where we're facing.
+      const offset = Math.abs((((link.heading - facing) % 360) + 540) % 360 - 180);
+      if (offset < bestOffset) {
+        bestOffset = offset;
+        best = link;
+      }
+    }
+    // Beyond a quarter-turn it isn't the road ahead any more, it's a side turn.
+    if (!best?.pano || bestOffset > 75) {
+      toast(
+        "info",
+        backwards
+          ? "Nothing to step back to — try turning to face along the street."
+          : "No imagery that way — turn to face along the street, then step.",
+      );
+      return;
+    }
+    panorama.setPano(best.pano);
+  };
+
+  /**
+   * Place a corner under the crosshair. Unlike a click anywhere in the frame,
+   * the centre of the view needs no field-of-view guess — it is the camera's
+   * own bearing — so this is the dependable route when a click won't take.
+   */
+  const placeStreetViewCentre = () => {
+    const panorama = mapInstanceRef.current?.getStreetView();
+    const position = panorama?.getPosition();
+    if (!panorama || !position) return;
+    const ground = povCentreToGround({
+      position: { lat: position.lat(), lon: position.lng() },
+      pov: panorama.getPov(),
+    });
+    if (!ground) {
+      toast("info", "Tilt the view down so the crosshair is on the ground.");
+      return;
+    }
+    if (ground.distance > MAX_GROUND_DISTANCE_M) {
+      toast(
+        "info",
+        `The crosshair lands about ${Math.round(ground.distance)} m out — tilt down a little more.`,
+      );
+      return;
+    }
+    addStreetViewCorner({ lat: ground.lat, lon: ground.lon });
+  };
+
+  const undoStreetViewCorner = () => setStreetViewDraft((prev) => prev.slice(0, -1));
+
+  const finishStreetViewArea = () => {
+    if (streetViewDraft.length < 3) {
+      toast("info", "An area needs at least three corners.");
+      return;
+    }
+    addPolygon(streetViewDraft);
+    toast(
+      "success",
+      `Area traced from ${streetViewDraft.length} Street View corners — check its shape on the map.`,
+    );
+    stopStreetViewTrace();
+  };
+
+  // ── Undo / redo ─────────────────────────────────────────────────────
+  // The one way back, whatever the change was: pins moved or dropped, areas
+  // drawn or reshaped, a bulk retype, an import, a clear-all. Each is announced
+  // by name as it is walked back, because a step can easily have happened off
+  // screen — a pin behind the drawer, an area outside the viewport — and the
+  // map on its own would not show that anything had changed.
+  const undoStep = () => {
+    // Mid-trace the last corner placed is what "one step back" means; the map
+    // underneath is not what is being worked on.
+    if (streetViewDraw && streetViewDraft.length > 0) {
+      undoStreetViewCorner();
+      return;
+    }
+    if (!undoLabel) return;
+    undo();
+    toast("info", `Undid ${undoLabel}.`);
+  };
+
+  const redoStep = () => {
+    if (!redoLabel) return;
+    redo();
+    toast("info", `Redid ${redoLabel}.`);
+  };
+
+  undoShortcutRef.current = undoStep;
+  redoShortcutRef.current = redoStep;
+
+  // Toggle one pin's checkbox in the list.
+  const togglePinSelected = (id: string) => {
+    setSelectedPinIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // "Select all" in the list header: tick every pin, or clear the selection.
+  const toggleSelectAllPins = (checked: boolean) => {
+    setSelectedPinIds(checked ? new Set(pins.map((p) => p.id)) : new Set());
+  };
+
+  const bulkApply = (type: PinType, otherColorKey: string, otherLabel: string) => {
+    const targetIds = new Set(
+      pins.filter((p) => selectedPinIds.has(p.id)).map((p) => p.id),
+    );
+    const count = targetIds.size;
+    if (count === 0) return;
+    const plural = count !== 1 ? "s" : "";
+    const label = TYPE_LABELS[type];
+    setConfirm({
+      title: `Set ${count} selected pin${plural} to ${label}?`,
+      message: `Set the ${count} selected pin${plural} to ${label}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
+      confirmLabel: `Set to ${label}`,
+      onConfirm: () => {
+        commit(`setting ${count} pin${plural} to ${label}`, (d) => {
+          // Like a single type change: append the retyped pins to the end of the
+          // target type's numbering and leave every other pin's number untouched.
+          let counter = d.pins.reduce(
+            (m, p) =>
+              p.type === type && !targetIds.has(p.id) ? Math.max(m, p.seq ?? 0) : m,
+            0,
+          );
+          const retyped = d.pins.map((p) => {
+            if (!targetIds.has(p.id)) return p;
+            counter += 1;
+            return {
+              ...retypePin(p, type, config.defaultOtherKey),
+              seq: counter,
+              // v3 parity: OTHER applies the same color and label (even blank,
+              // which clears existing labels) to every selected pin.
+              ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
+            };
+          });
+          const appNames = buildAppNames(retyped);
+          const mapped = retyped.map((p, index) =>
+            targetIds.has(p.id) ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
+          );
+          return { ...d, pins: commitNumbers(mapped) };
+        });
+        setSelectedPinIds(new Set());
+        toast("success", `${count} pin${plural} set to ${label}.`);
+      },
+    });
+  };
+
+  const clearAllPins = () => {
+    if (pins.length === 0) return;
+    setConfirm({
+      title: "Clear all pins?",
+      message:
+        `Clear all ${pins.length} pin${pins.length !== 1 ? "s" : ""}` +
+        `${polygons.length > 0 ? ` and ${polygons.length} area${polygons.length !== 1 ? "s" : ""}` : ""}?` +
+        " Undo will bring them back.",
+      confirmLabel: "Clear pins",
+      danger: true,
+      onConfirm: () => {
+        commit("clearing the map", (d) => ({ ...d, pins: [], polygons: [] }));
+        setUploadState(IDLE_UPLOAD);
+        setSuccessMessage("");
+        setPanelOpen(false);
+      },
+    });
+  };
+
+  // ── Region / filename ───────────────────────────────────────────────
+  const changeRegion = (key: string) => {
+    const next = config.regions.find((r) => r.key === key);
+    // v3 parity: switching region resets every pin's count-type selection,
+    // and swaps the filename template only if the user hasn't customized it.
+    // The reset is why the region travels with the pins in the undo document:
+    // walking the count types back without it would leave the list holding one
+    // region's settings while the panel names another.
+    commit(`switching to ${next?.label ?? key}`, (d) => ({
+      ...d,
+      pins: d.pins.map((p) => ({ ...p, atrSubtypeSelect: "" })),
+      region: key,
+    }));
+    setFileName((prev) =>
+      knownTemplates.has(prev) && next ? next.filenameTemplate : prev,
+    );
+  };
+
+  // ── Upload handling ─────────────────────────────────────────────────
+  const handleFile = (file: File) => {
+    if (uploadState.busy) return; // one import at a time (CSV geocoding is long-running)
+    const lower = file.name.toLowerCase();
+    if (lower.endsWith(".kmz") || lower.endsWith(".kml")) {
+      if (pins.length > 0) {
+        setConfirm({
+          title: "Replace current pins?",
+          message: `Loading “${file.name}” will replace your ${pins.length} current pin${pins.length !== 1 ? "s" : ""}.`,
+          confirmLabel: "Replace pins",
+          danger: true,
+          onConfirm: () => void importKmzKml(file),
+        });
+      } else {
+        void importKmzKml(file);
+      }
+    } else if (lower.endsWith(".csv")) {
+      void importCsv(file);
+    } else {
+      setUploadState({
+        loaded: false,
+        busy: false,
+        error: true,
+        message: "⚠ Unsupported file type — please use .kmz, .kml, or .csv",
+      });
+    }
+  };
+
+  async function importKmzKml(file: File) {
+    setUploadState({ loaded: false, busy: true, error: false, message: `Parsing ${file.name}…` });
+    try {
+      const result = await parseFile(file);
+      // Seed each pin's number from its imported name (gaps preserved) so the
+      // list can auto-sort and renumber from here.
+      const loadedPins = seedSeqs(result.pins.map(withClientId));
+      const loadedPolygons = (result.polygons ?? []).map(withPolygonClientId);
+      // One step for the whole import, so an accidental replace is one undo
+      // away from the work it landed on top of.
+      commit(`importing ${file.name}`, (d) => ({
+        ...d,
+        pins: loadedPins,
+        polygons: loadedPolygons,
+      }));
+      setSuccessMessage("");
+      setPanelOpen(loadedPins.length > 0);
+      if (loadedPins.length === 0) {
+        setUploadState({
+          loaded: false,
+          busy: false,
+          error: true,
+          message: `⚠ No point placemarks found in ${file.name}.`,
+        });
+        return;
+      }
+      setUploadState({
+        loaded: true,
+        busy: false,
+        error: false,
+        message: `✓ Loaded ${loadedPins.length} pin${loadedPins.length !== 1 ? "s" : ""} from ${file.name}`,
+      });
+      toast("success", `Loaded ${loadedPins.length} pins from ${file.name}.`);
+      if (result.skipped > 0) {
+        toast("info", `${result.skipped} placemark${result.skipped !== 1 ? "s" : ""} had unusable coordinates and were skipped.`);
+      }
+    } catch (err) {
+      setUploadState({ loaded: false, busy: false, error: true, message: `⚠ ${errText(err)}` });
+      toast("error", errText(err));
+    }
+  }
+
+  async function importCsv(file: File) {
+    if (mapsStatus !== "ready") {
+      setUploadState({
+        loaded: false,
+        busy: false,
+        error: true,
+        message: "⚠ Google Maps isn't available yet — CSV geocoding needs it. Try again shortly.",
+      });
+      return;
+    }
+    setUploadState({ loaded: true, busy: true, error: false, message: `Reading ${file.name}…` });
+    try {
+      const { rows } = await parseCsvFile(file);
+      if (rows.length === 0) {
+        setUploadState({ loaded: false, busy: false, error: true, message: "⚠ That CSV looks empty." });
+        return;
+      }
+      const geocoder = new google.maps.Geocoder();
+      const added: Pin[] = [];
+      const failed: string[] = [];
+      for (let i = 0; i < rows.length; i++) {
+        setUploadState({
+          loaded: true,
+          busy: true,
+          error: false,
+          message: `Geocoding ${i + 1}/${rows.length}: ${rows[i].address}`,
+        });
+        const result = await geocodeAddress(geocoder, rows[i].address);
+        if (result.ok) {
+          added.push(newPin(result.lat, result.lon, result.formatted, config!.defaultOtherKey));
+        } else {
+          failed.push(rows[i].address);
+        }
+        // Brief pacing between requests to stay well under quota limits.
+        await sleep(200);
+      }
+      if (added.length > 0) {
+        commit(`adding ${added.length} location${added.length !== 1 ? "s" : ""}`, (d) => {
+          let seq = nextSeq(d.pins, "TMC") - 1; // geocoded pins default to TMC
+          return { ...d, pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))] };
+        });
+        setPanelOpen(true);
+      }
+      let message = `✓ ${added.length} location${added.length !== 1 ? "s" : ""} added.`;
+      if (failed.length > 0) {
+        message += ` ${failed.length} failed: ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? "…" : ""}`;
+      }
+      setUploadState({ loaded: added.length > 0, busy: false, error: failed.length > 0, message });
+      toast(failed.length > 0 ? "info" : "success", message.replace(/^✓ /, ""));
+    } catch (err) {
+      setUploadState({ loaded: false, busy: false, error: true, message: `⚠ ${errText(err)}` });
+      toast("error", errText(err));
+    }
+  }
+
+  // ── Generate ────────────────────────────────────────────────────────
+  async function handleGenerate() {
+    if (pins.length === 0 || !region) return;
+    setSuccessMessage("");
+    setGenerating(true);
+    try {
+      const outName = fileName.trim() || "Output";
+      // Freeze each pin's previewed name into name_override so the exported KMZ
+      // matches the list exactly — the backend numbers positionally and can't
+      // reproduce sticky numbers or gaps on its own.
+      const finalNames = buildNames(pins);
+      const named = pins.map((p, i) => ({ ...p, nameOverride: finalNames[i] }));
+      // Uploaded polygon overlays are preserved verbatim in the export.
+      const blob = await generateKmz(named, polygons, region, outName);
+      downloadBlob(blob, `${outName}.kmz`);
+      const message =
+        `✓ Saved as ${outName}.kmz — ${counts.TMC} TMC, ${counts.ATR} ATR` +
+        (counts.OTHER ? `, ${counts.OTHER} Other` : "");
+      setSuccessMessage(message);
+      toast("success", "KMZ generated and downloaded.");
+    } catch (err) {
+      toast("error", `Generate failed: ${errText(err)}`);
+    } finally {
+      setGenerating(false);
+    }
+  }
+
+  // ── Map tools ───────────────────────────────────────────────────────
+  // Everything the toolbar's tool menu offers. Adding a tool later — draw path,
+  // add camera — is one more entry here; the menu renders whatever it is given.
+  //
+  // Street View reshapes the first two rather than adding rows: placing stops
+  // being a mode there (no map clicks reach through the panorama, so it becomes
+  // a one-shot "pin where you're standing"), and drawing traces the ground in
+  // the imagery instead of the map.
+  const mapTools: MapTool[] = [
+    {
+      id: "drop-pin",
+      label: streetViewOpen ? "Pin this spot" : "Drop pin",
+      activeLabel: "Click map to pin",
+      description: streetViewOpen
+        ? "Drop a pin at the spot you're standing in"
+        : dropMode
+          ? "Click the map to place a pin — press Esc to stop"
+          : "Click a point on the map to place a pin",
+      icon: <IconPin size={14} />,
+      active: streetViewOpen ? undefined : dropMode,
+      disabled: mapsStatus !== "ready",
+      onSelect: streetViewOpen ? dropPinAtStreetView : toggleDropMode,
+    },
+    {
+      id: "draw-polygon",
+      label: streetViewOpen ? "Trace area" : "Draw polygon",
+      activeLabel: streetViewOpen ? "Click ground points" : "Click map to draw",
+      description: streetViewOpen
+        ? streetViewDraw
+          ? "Click ground points in the imagery — drag to look around between corners"
+          : "Trace an area by clicking points on the ground in Street View"
+        : drawMode
+          ? "Click to add corners, right-click to finish — press Esc to stop"
+          : "Draw a study-area polygon on the map",
+      icon: <IconPolygon size={14} />,
+      active: streetViewOpen ? streetViewDraw : drawMode,
+      disabled: mapsStatus !== "ready",
+      onSelect: streetViewOpen ? toggleStreetViewDraw : toggleDrawMode,
+    },
+  ];
+
+  return (
+    <div className={`app ${sidebarIsCollapsed ? "sidebar-collapsed" : ""}`}>
+      <header className="app-header">
+        <div className="sidebar-brand">
+          <div className="brand-mark">
+            <IconPin size={18} />
+          </div>
+          <div className="brand-text">
+            <div className="brand-name">NDS</div>
+            <div className="brand-sub">Field Mapping</div>
+          </div>
+          <span className="badge badge-version">v{config.version}</span>
+          <button
+            className="sidebar-toggle"
+            type="button"
+            aria-controls="project-sidebar"
+            aria-expanded={!sidebarIsCollapsed}
+            aria-label={sidebarIsCollapsed ? "Show project setup" : "Hide project setup"}
+            title={sidebarIsCollapsed ? "Show project setup" : "Hide project setup"}
+            onClick={() => setSidebarCollapsed((current) => !current)}
+          >
+            {sidebarIsCollapsed ? <IconChevronRight size={17} /> : <IconChevronLeft size={17} />}
+          </button>
+        </div>
+
+        <div className="header-title">
+          <div className="header-title-copy">
+            <span className="header-eyebrow">Workspace</span>
+            <h1 className="page-title">Build your KMZ</h1>
+          </div>
+        </div>
+        <div className="header-stats" aria-label="Project status">
+          <div className="status-copy">
+            <span className={`status-dot ${pins.length > 0 ? "is-ready" : ""}`} />
+            {pins.length > 0 ? "Ready to configure" : "Waiting for locations"}
+          </div>
+          <span className="header-divider" />
+          <span className="header-region">{regionInfo?.label ?? ""}</span>
+          <button
+            className="btn btn-header"
+            disabled={pins.length === 0}
+            onClick={() => setPanelOpen(true)}
+          >
+            <IconList size={15} />
+            {pins.length} pin{pins.length !== 1 ? "s" : ""}
+          </button>
+        </div>
+      </header>
+
+      <div className="workspace">
+        <aside id="project-sidebar" className="sidebar">
+          <nav className="sidebar-rail" aria-label="Project setup shortcuts">
+            <button
+              type="button"
+              className="sidebar-rail-action"
+              aria-label="Open Add locations"
+              title="Add locations"
+              onClick={() => openSidebarSection("locations")}
+            >
+              <IconPin size={18} />
+              <span>Add</span>
+            </button>
+            <button
+              type="button"
+              className="sidebar-rail-action"
+              aria-label="Open Configure and export"
+              title="Configure & export"
+              onClick={() => openSidebarSection("export")}
+            >
+              <IconDownload size={18} />
+              <span>Export</span>
+            </button>
+          </nav>
+          <div className="sidebar-intro" aria-hidden={sidebarIsCollapsed} inert={sidebarIsCollapsed}>
+            <div className="sidebar-intro-copy">
+              <span className="eyebrow">Project setup</span>
+              <h2>From locations to KMZ</h2>
+              <p>Add locations, choose their study types, then export a file ready for Google Earth.</p>
+            </div>
+            <div className="progress-track" aria-label="Two-step workflow">
+              <span className="progress-line" />
+              <div className="progress-step is-active">
+                <span>1</span>
+                <small>Locations</small>
+              </div>
+              <div className={`progress-step ${pins.length > 0 ? "is-active" : ""}`}>
+                <span>2</span>
+                <small>Export</small>
+              </div>
+            </div>
+          </div>
+
+          <div className="sidebar-scroll" aria-hidden={sidebarIsCollapsed} inert={sidebarIsCollapsed}>
+            <div className="workflow-section" ref={locationsSectionRef}>
+              <div className="sidebar-step">
+                <span className="step-num">1</span>
+                <div>
+                  <strong>Add locations</strong>
+                  <small>Search on the map, or import a file</small>
+                </div>
+              </div>
+              <UploadPanel
+                loaded={uploadState.loaded}
+                busy={uploadState.busy}
+                statusMessage={uploadState.message}
+                statusIsError={uploadState.error}
+                onFile={handleFile}
+              />
+            </div>
+
+            <div
+              className={`workflow-section ${pins.length === 0 ? "is-locked" : ""}`}
+              ref={exportSectionRef}
+            >
+              <div className="workflow-section-body" inert={pins.length === 0}>
+                <div className="sidebar-step">
+                  <span className="step-num">2</span>
+                  <div>
+                    <strong>Configure &amp; export</strong>
+                    <small>Set the region, tags and output name</small>
+                  </div>
+                </div>
+                <SettingsPanel
+                  config={config}
+                  region={region}
+                  fileName={fileName}
+                  pinCount={pins.length}
+                  selectedCount={selectedCount}
+                  generating={generating}
+                  successMessage={successMessage}
+                  onRegionChange={changeRegion}
+                  onFileNameChange={setFileName}
+                  onResetFileName={() =>
+                    regionInfo && setFileName(regionInfo.filenameTemplate)
+                  }
+                  onBulkApply={bulkApply}
+                  onGenerate={() => void handleGenerate()}
+                />
+              </div>
+              {pins.length === 0 && (
+                <div className="section-lock">
+                  <span className="section-lock-badge">
+                    <IconLock size={13} />
+                    Add a pin to unlock
+                  </span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <footer className="sidebar-footer">
+            <div className="sidebar-user-slot">
+              {userLabel !== "" && (
+                <div
+                  className="sidebar-user"
+                  title={`Signed in as ${currentUser?.remoteUser ?? userLabel} (auto-detected from Windows)`}
+                >
+                  <span className="sidebar-user-avatar" aria-hidden="true">
+                    <IconUser size={13} />
+                  </span>
+                  <span className="sidebar-user-text">
+                    <span className="sidebar-user-name">{userLabel}</span>
+                    <span className="sidebar-user-sub">
+                      {currentUser?.displayName && currentUser?.samAccountName
+                        ? currentUser.samAccountName
+                        : "Windows account"}
+                    </span>
+                  </span>
+                </div>
+              )}
+            </div>
+            <button
+              className="theme-toggle"
+              type="button"
+              aria-label={`Switch the workspace to ${theme === "light" ? "dark" : "light"} mode`}
+              title={`Switch the workspace to ${theme === "light" ? "dark" : "light"} mode (the map has its own switch)`}
+              onClick={() => setTheme((current) => current === "light" ? "dark" : "light")}
+            >
+              <span className="theme-toggle-track" aria-hidden="true">
+                <IconSun size={13} className="theme-icon theme-icon-sun" />
+                <IconMoon size={13} className="theme-icon theme-icon-moon" />
+                <span className="theme-toggle-thumb" />
+              </span>
+              <span className="theme-toggle-label">{theme === "light" ? "Light" : "Dark"}</span>
+            </button>
+          </footer>
+        </aside>
+
+        <main className="main">
+
+        <section className="content">
+          <div className="map-shell">
+            <div className="map-toolbar">
+              <div>
+                <span className="eyebrow">Live map</span>
+                <div className="map-toolbar-title">
+                  {regionInfo ? `${regionInfo.label} project` : ""}
+                </div>
+              </div>
+              <div className="map-toolbar-actions">
+                <MapToolsMenu tools={mapTools} />
+                {/* Walks the map back a change at a time, and forward again.
+                    Named after the step it would reverse, so it is clear what
+                    is about to come back before the button is pressed — and
+                    greyed out when there is nothing behind it. Ctrl+Z / Ctrl+
+                    Shift+Z do the same, so this is their discoverable half. */}
+                {!streetViewOpen && (
+                  <div className="map-history" role="group" aria-label="Undo and redo">
+                    <button
+                      type="button"
+                      className="btn btn-sm map-drop-toggle map-history-btn"
+                      disabled={!undoLabel}
+                      aria-label={undoLabel ? `Undo ${undoLabel}` : "Nothing to undo"}
+                      title={
+                        undoLabel
+                          ? `Undo ${undoLabel} — or press Ctrl+Z`
+                          : "Nothing to undo yet"
+                      }
+                      onClick={undoStep}
+                    >
+                      <IconRotateCcw size={14} />
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm map-drop-toggle map-history-btn map-history-redo"
+                      disabled={!redoLabel}
+                      aria-label={redoLabel ? `Redo ${redoLabel}` : "Nothing to redo"}
+                      title={
+                        redoLabel
+                          ? `Redo ${redoLabel} — or press Ctrl+Shift+Z`
+                          : "Nothing to redo"
+                      }
+                      onClick={redoStep}
+                    >
+                      <IconRotateCw size={14} />
+                    </button>
+                  </div>
+                )}
+                {/* Deletes whatever the map has picked — pin or area — and sits
+                    greyed out until something is. The Delete key does the same
+                    thing, so this is the discoverable half of one gesture. */}
+                {!streetViewOpen && (
+                  <button
+                    type="button"
+                    className="btn btn-sm map-drop-toggle map-delete-toggle"
+                    disabled={!mapSelectionLabel}
+                    title={
+                      mapSelectionLabel
+                        ? `Remove ${mapSelectionLabel} from the map — or press Delete`
+                        : "Click a pin or an area on the map to pick it, then delete it here"
+                    }
+                    onClick={deleteMapSelection}
+                  >
+                    <IconTrash size={14} />
+                    <span className="map-delete-label">
+                      {mapSelectionLabel ? `Delete ${mapSelectionLabel}` : "Delete"}
+                    </span>
+                  </button>
+                )}
+                <div className="map-view-toggle" role="group" aria-label="Map view">
+                  <button
+                    type="button"
+                    className={mapView === "roadmap" ? "is-active" : ""}
+                    aria-pressed={mapView === "roadmap"}
+                    onClick={() => setMapView("roadmap")}
+                  >
+                    Map
+                  </button>
+                  <button
+                    type="button"
+                    className={mapView === "satellite" ? "is-active" : ""}
+                    aria-pressed={mapView === "satellite"}
+                    onClick={() => setMapView("satellite")}
+                  >
+                    Satellite
+                  </button>
+                </div>
+                <div className="map-view-toggle" role="group" aria-label="Map theme">
+                  <button
+                    type="button"
+                    className={mapTheme === "light" ? "is-active" : ""}
+                    aria-pressed={mapTheme === "light"}
+                    title="Light map"
+                    onClick={() => setMapTheme("light")}
+                  >
+                    <IconSun size={13} />
+                    Light
+                  </button>
+                  <button
+                    type="button"
+                    className={mapTheme === "dark" ? "is-active" : ""}
+                    aria-pressed={mapTheme === "dark"}
+                    title="Dark map"
+                    onClick={() => setMapTheme("dark")}
+                  >
+                    <IconMoon size={13} />
+                    Dark
+                  </button>
+                </div>
+                <div className="legend-chips" aria-label="Pin counts by study type">
+                  {/* Only worth a chip once a file has brought some in. */}
+                  {counts.SOURCE > 0 && (
+                    <span className="chip">
+                      <i className="dot dot-source" /> Unassigned <b>{counts.SOURCE}</b>
+                    </span>
+                  )}
+                  <span className={`chip ${counts.TMC ? "" : "chip-muted"}`}>
+                    <i className="dot dot-tmc" /> TMC <b>{counts.TMC}</b>
+                  </span>
+                  <span className={`chip ${counts.ATR ? "" : "chip-muted"}`}>
+                    <i className="dot dot-atr" /> ATR <b>{counts.ATR}</b>
+                  </span>
+                  <span className={`chip ${counts.OTHER ? "" : "chip-muted"}`}>
+                    <i className="dot dot-other" /> Other <b>{counts.OTHER}</b>
+                  </span>
+                  <span className={`chip ${polygons.length ? "" : "chip-muted"}`}>
+                    <i className="dot dot-area" /> Areas <b>{polygons.length}</b>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className={`map-area ${streetViewOpen ? "is-street-view" : ""}`}>
+            <MapCanvas
+              mapsStatus={mapsStatus}
+              mapsError={mapsError}
+              pins={pins}
+              polygons={polygons}
+              defaultOtherKey={config.defaultOtherKey}
+              mapTheme={mapTheme}
+              mapView={mapView}
+              dropMode={dropMode}
+              drawMode={drawMode}
+              sidebarCollapsed={sidebarIsCollapsed}
+              panelOpen={panelOpen}
+              hoveredPinId={hoveredPinId}
+              focusPinId={focusPinId}
+              focusPinSignal={focusPinSignal}
+              onMapReady={handleMapReady}
+              onMapClick={(lat, lon) => {
+                dropPinAt(lat, lon);
+                // One pin per arming, the same bargain Draw polygon makes: the
+                // click that places a pin also disarms the mode, so the next
+                // click on the map can't quietly add one you didn't mean.
+                setDropMode(false);
+              }}
+              onMarkerDragState={(id) => {
+                // A new drag begins: the positions it is about to report are a
+                // step of their own, not more of the last drag's.
+                if (id) markerDragSeq.current += 1;
+                setDraggingPinId(id);
+              }}
+              onMarkerDragged={moveMarker}
+              onMarkerClick={(id) => {
+                setPanelOpen(true);
+                setHighlightId(id);
+                selectPin(id);
+              }}
+              onPolygonAdd={addPolygon}
+              onDrawFinish={() => setDrawMode(false)}
+              onPolygonChange={updatePolygon}
+              onPolygonRemove={removePolygon}
+              selectedPolygonId={selectedPolygonId}
+              onPolygonSelect={selectPolygon}
+              selectedPinId={selectedPinId}
+              onSelectionClear={clearMapSelection}
+              onStreetViewChange={(open) => {
+                setStreetViewOpen(open);
+                // Neither map mode can fire behind the panorama, so entering
+                // Street View disarms them rather than leaving a dead "click
+                // the map" state showing. Leaving it abandons a half-traced
+                // area, which can't be continued from the map anyway.
+                if (open) {
+                  setDropMode(false);
+                  setDrawMode(false);
+                } else {
+                  stopStreetViewTrace();
+                }
+              }}
+              streetViewDrawMode={streetViewDraw}
+              streetViewDraft={streetViewDraft}
+              onStreetViewPoint={addStreetViewCorner}
+              onNotice={(text) => toast("info", text)}
+            />
+
+            <SearchPanel
+              mapsStatus={mapsStatus}
+              mapsError={mapsError}
+              clearSignal={searchClearSignal}
+              mapTick={mapTick}
+              getMap={getMap}
+              onAddPlace={addPlace}
+            />
+
+            {dropMode && (
+              <div className="map-drop-hint" role="status">
+                <IconPin size={14} />
+                <span>Click anywhere on the map to drop a pin</span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
+
+            {drawMode && (
+              <div className="map-drop-hint" role="status">
+                <IconPolygon size={14} />
+                <span>
+                  Click corners, right-click to finish · <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes
+                  one back · drag edges to reshape
+                </span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
+
+            {/* What is picked, and the key that removes it — the shortcut has
+                nowhere else to announce itself. Stands down while a mode is
+                armed so the two pills never land on top of each other. */}
+            {mapSelectionLabel && !dropMode && !drawMode && (
+              <div className="map-drop-hint" role="status">
+                {selectedPin ? <IconPin size={14} /> : <IconPolygon size={14} />}
+                <span>
+                  <b className="map-hint-name">{mapSelectionLabel}</b> selected · press{" "}
+                  <kbd>Del</kbd> to remove
+                </span>
+              </div>
+            )}
+
+            {/* Street View has no room for the map's right-click/double-click
+                gestures — those belong to Google's own look-around — so the
+                trace is finished from explicit controls instead. */}
+            {streetViewDraw && (
+              <>
+                {/* Aiming mark for "Place centre", which needs no field-of-view
+                    guess and so lands where it says it will. */}
+                <div className="map-sv-crosshair" aria-hidden="true">
+                  <span />
+                </div>
+                <div className="map-sv-hint" role="status">
+                  <IconPolygon size={14} />
+                  <span>
+                    {streetViewDraft.length === 0
+                      ? "Click the ground, or aim the crosshair and place it"
+                      : `${streetViewDraft.length} corner${streetViewDraft.length === 1 ? "" : "s"} placed`}
+                  </span>
+                  <div className="map-sv-hint-actions">
+                    <button
+                      type="button"
+                      className="is-step"
+                      onClick={() => stepStreetView(true)}
+                      title="Step back along the street"
+                      aria-label="Step back along the street"
+                    >
+                      ↓
+                    </button>
+                    <button
+                      type="button"
+                      className="is-step"
+                      onClick={() => stepStreetView(false)}
+                      title="Step forward, the way you're facing"
+                      aria-label="Step forward, the way you're facing"
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      onClick={placeStreetViewCentre}
+                      title="Place a corner where the crosshair meets the ground"
+                    >
+                      Place centre
+                    </button>
+                    <button
+                      type="button"
+                      onClick={undoStreetViewCorner}
+                      disabled={streetViewDraft.length === 0}
+                    >
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      className="is-primary"
+                      onClick={finishStreetViewArea}
+                      disabled={streetViewDraft.length < 3}
+                    >
+                      Finish area
+                    </button>
+                    <button type="button" onClick={stopStreetViewTrace}>
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {!panelOpen && pins.length > 0 && (
+              <button className="pin-reopen" onClick={() => setPanelOpen(true)}>
+                <IconList size={14} /> Show pins ({pins.length})
+              </button>
+            )}
+
+            <PinPanel
+              open={panelOpen}
+              pins={pins}
+              region={regionInfo}
+              config={config}
+              highlightId={highlightId}
+              draggingId={draggingPinId}
+              selectedIds={selectedPinIds}
+              onToggleSelect={togglePinSelected}
+              onToggleSelectAll={toggleSelectAllPins}
+              onClose={() => {
+                setPanelOpen(false);
+                setHoveredPinId(null);
+              }}
+              onClearAll={clearAllPins}
+              onPatchPin={patchPin}
+              onTypeChange={changePinType}
+              onDeletePin={deletePin}
+              onMovePin={movePinTo}
+              onCommitNumbers={commitPinNumbers}
+              onPinHover={setHoveredPinId}
+              onPinFocus={focusPin}
+              onHighlightDone={() => setHighlightId(null)}
+            />
+            </div>
+          </div>
+
+          <div className="name-strip" aria-hidden={pins.length === 0}>
+            {pins.length > 0 && (
+              <span className="name-strip-text" title={names.join(" · ")}>
+                <strong>Export preview</strong> {names.slice(0, 4).join(" · ")}
+                {names.length > 4 ? ` · +${names.length - 4} more` : ""}
+              </span>
+            )}
+          </div>
+        </section>
+        </main>
+      </div>
+
+      <Toasts toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
+      <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+    </div>
+  );
+}

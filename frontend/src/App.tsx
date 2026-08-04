@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
+import { useMapHistory, withPins, withPolygons } from "./history";
 import { loadGoogleMaps } from "./maps";
 import { buildAppNames, buildNames, countByType } from "./naming";
 import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
@@ -10,7 +11,7 @@ import {
   nextSeq,
   seedSeqs,
 } from "./pinOrder";
-import type { AppConfig, CurrentUser, LatLon, MapPolygon, PendingPlace, Pin, PinType } from "./types";
+import type { AppConfig, CurrentUser, LatLon, PendingPlace, Pin, PinType } from "./types";
 import {
   newPin,
   newPolygon,
@@ -38,6 +39,8 @@ import {
   IconMoon,
   IconPin,
   IconPolygon,
+  IconRotateCcw,
+  IconRotateCw,
   IconSpinner,
   IconTrash,
   IconSun,
@@ -166,15 +169,16 @@ export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configError, setConfigError] = useState("");
 
-  const [pins, setPins] = useState<Pin[]>([]);
-  // Read-only study-area overlays parsed from an uploaded KMZ/KML.
-  const [polygons, setPolygons] = useState<MapPolygon[]>([]);
+  // The pins, the areas and the region, held together as one document so that
+  // every edit to them is a step the undo control can walk back. Anything that
+  // changes them goes through `commit` (see history.ts) rather than a setter.
+  const { doc, commit, updateQuietly, undo, redo, undoLabel, redoLabel } = useMapHistory();
+  const { pins, polygons, region } = doc;
   // What is picked out on the map, and so what Delete/Backspace acts on. A pin
   // and an area are never picked at once — clicking either drops the other — so
   // the key never has to guess which one was meant.
   const [selectedPolygonId, setSelectedPolygonId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
-  const [region, setRegion] = useState("");
   const [fileName, setFileName] = useState("");
 
   const [mapsStatus, setMapsStatus] = useState<MapsStatus>("loading");
@@ -218,6 +222,13 @@ export default function App() {
   // Removes whatever the map has picked. Filled in below, once the pin and
   // polygon helpers it needs exist.
   const deleteSelectionRef = useRef<() => void>(() => {});
+  // The same for Ctrl+Z / Ctrl+Shift+Z, which have to be bound above the early
+  // return below while the work they do lives with the rest of the handlers.
+  const undoShortcutRef = useRef<() => void>(() => {});
+  const redoShortcutRef = useRef<() => void>(() => {});
+  // Bumped as each marker drag begins, so the stream of positions one drag
+  // reports collapses into a single undo step and the next drag starts another.
+  const markerDragSeq = useRef(0);
   const locationsSectionRef = useRef<HTMLDivElement>(null);
   const exportSectionRef = useRef<HTMLDivElement>(null);
   const [mapTick, setMapTick] = useState(0);
@@ -358,6 +369,32 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [confirm, selectedPolygonId, selectedPinId]);
 
+  // Ctrl+Z walks the map back a step, Ctrl+Shift+Z (or Ctrl+Y, for the Windows
+  // habit) forward again. Bound on the window, so the same guards the Delete
+  // shortcut needs apply:
+  //
+  // Text entry wins — a name field has its own undo stack, and taking Ctrl+Z
+  // away from it to remove a pin somewhere else would be startling. So does a
+  // dialog, which is a decision waiting to be answered rather than a map.
+  //
+  // Draw mode is left to MapCanvas: while a ring is being traced, Ctrl+Z takes
+  // back the last corner placed, which is what "undo" means in the middle of a
+  // gesture. The Street View trace is the same idea, handled below.
+  useEffect(() => {
+    if (confirm || drawMode) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== "z" && key !== "y") return;
+      if (isTextEntry(event.target)) return;
+      event.preventDefault();
+      if (key === "y" || event.shiftKey) redoShortcutRef.current();
+      else undoShortcutRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirm, drawMode]);
+
   // Esc also backs out of Street View, so there is always a way home from the
   // panorama even if its own back button is obscured.
   useEffect(() => {
@@ -480,47 +517,78 @@ export default function App() {
   const selectedCount = pins.reduce((n, p) => (selectedPinIds.has(p.id) ? n + 1 : n), 0);
 
   // ── Pin operations ──────────────────────────────────────────────────
+  // What a pin is called in the undo control ("Undo deleting TMC-001") — the
+  // same name the map and the list show it under.
+  const pinName = (id: string): string => {
+    const index = pins.findIndex((p) => p.id === id);
+    return index >= 0 ? names[index] : "pin";
+  };
+
+  // One field on one card. Keyed per pin *and* per field, so a name typed
+  // letter by letter is one undo step while the type change after it is another.
   const patchPin = (id: string, patch: Partial<Pin>) => {
-    setPins((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+    commit(
+      `editing ${pinName(id)}`,
+      (d) => withPins(d, d.pins.map((p) => (p.id === id ? { ...p, ...patch } : p))),
+      { coalesceKey: `field:${id}:${Object.keys(patch).join(",")}` },
+    );
+  };
+
+  // A marker dragged across the map. Positions arrive every frame of the drag;
+  // they all belong to the one step that the drag as a whole is.
+  const moveMarker = (id: string, lat: number, lon: number) => {
+    commit(
+      `moving ${pinName(id)}`,
+      (d) => withPins(d, d.pins.map((p) => (p.id === id ? { ...p, lat, lon } : p))),
+      { coalesceKey: `drag:${id}:${markerDragSeq.current}` },
+    );
   };
 
   // Parity with v3 updatePinType(): switching type resets the speed flag, and
   // the label / duration fields follow the new study instead of lingering. The
   // pin also joins the end of its new type's numbering and the list re-sorts.
   const changePinType = (id: string, type: PinType) => {
-    setPins((prev) => {
-      const seq = nextSeq(prev.filter((p) => p.id !== id), type);
-      const retyped = prev.map((p) =>
+    commit(`retyping ${pinName(id)} to ${TYPE_LABELS[type]}`, (d) => {
+      const seq = nextSeq(d.pins.filter((p) => p.id !== id), type);
+      const retyped = d.pins.map((p) =>
         p.id === id ? { ...retypePin(p, type, config.defaultOtherKey), seq } : p,
       );
       const appNames = buildAppNames(retyped);
       const mapped = retyped.map((p, index) =>
         p.id === id ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
       );
-      return commitNumbers(mapped);
+      return { ...d, pins: commitNumbers(mapped) };
     });
   };
 
   const deletePin = (id: string) => {
     const pin = pins.find((p) => p.id === id);
+    if (!pin) return;
     // Numbers are sticky, so a delete leaves that number's slot empty rather
     // than renumbering the rest — drag a pin to renumber cleanly.
-    setPins((prev) => prev.filter((p) => p.id !== id));
-    if (pin) toast("info", `Removed “${pin.origName}”.`);
+    commit(`deleting ${pinName(id)}`, (d) =>
+      withPins(d, d.pins.filter((p) => p.id !== id)),
+    );
+    toast("info", `Removed “${pin.origName}”.`);
   };
 
   // Reorder from a list drag: the dragged pin moves to its dropped index and the
   // whole list renumbers so the manual order becomes the numbering (this is the
   // one action that overrides the automatic numeric sort).
   const movePinTo = (fromIndex: number, toIndex: number) => {
-    setPins((prev) => movePin(prev, fromIndex, toIndex));
+    commit("reordering the list", (d) => withPins(d, movePin(d.pins, fromIndex, toIndex)));
   };
 
   // Commit an export-name edit: the typed "-NNN" is treated as the slot the pin
   // should occupy, so it moves there and the pins it displaces shift along to
   // close the gap — the same outcome as dragging the card to that position.
+  //
+  // Carries the same coalesce key as typing in that field, so the move folds
+  // into the edit that asked for it instead of costing a second undo press.
   const commitPinNumbers = (id: string) => {
-    setPins((prev) => applyTypedNumber(prev, id));
+    commit(`editing ${pinName(id)}`, (d) => withPins(d, applyTypedNumber(d.pins, id)), {
+      coalesceKey: `field:${id}:nameOverride`,
+    });
   };
 
   // Pan + zoom the map to a single pin (with an arrival pulse), so a freshly
@@ -535,7 +603,10 @@ export default function App() {
   // The map then flies to it so the user can see exactly where it landed.
   const addPlace = (place: PendingPlace) => {
     const pin = newPin(place.lat, place.lon, place.name, config.defaultOtherKey);
-    setPins((prev) => [...prev, { ...pin, seq: nextSeq(prev, pin.type) }]);
+    commit(`adding “${place.name}”`, (d) => ({
+      ...d,
+      pins: [...d.pins, { ...pin, seq: nextSeq(d.pins, pin.type) }],
+    }));
     setSearchClearSignal((n) => n + 1);
     setPanelOpen(true);
     focusPin(pin.id);
@@ -550,15 +621,26 @@ export default function App() {
     if (mapsStatus !== "ready") return;
     const fallback = `Dropped pin (${lat.toFixed(5)}, ${lon.toFixed(5)})`;
     const pin = newPin(lat, lon, fallback, config.defaultOtherKey);
-    setPins((prev) => [...prev, { ...pin, seq: nextSeq(prev, pin.type) }]);
+    commit("dropping a pin", (d) => ({
+      ...d,
+      pins: [...d.pins, { ...pin, seq: nextSeq(d.pins, pin.type) }],
+    }));
     setPanelOpen(true);
     focusPin(pin.id);
     geocoderRef.current ??= new google.maps.Geocoder();
     void reverseGeocode(geocoderRef.current, lat, lon).then((name) => {
       if (!name) return;
-      setPins((prev) =>
-        prev.map((p) => (p.id === pin.id && p.origName === fallback ? { ...p, origName: name } : p)),
-      );
+      // The address is the tail of the drop, not an edit of its own: it lands
+      // without a step, so one undo takes the pin away rather than first
+      // putting its placeholder name back. Nothing happens at all if the pin
+      // has since been renamed or undone away.
+      updateQuietly((d) => {
+        const index = d.pins.findIndex((p) => p.id === pin.id && p.origName === fallback);
+        if (index < 0) return d;
+        const next = [...d.pins];
+        next[index] = { ...next[index], origName: name };
+        return { ...d, pins: next };
+      });
     });
   };
 
@@ -583,16 +665,30 @@ export default function App() {
   // for the export ("Area 1", "Area 2", …); the count is used, not the index,
   // so a deletion never reuses a live number.
   const addPolygon = (ring: LatLon[]) => {
-    setPolygons((prev) => [...prev, newPolygon(ring, `Area ${prev.length + 1}`)]);
+    // Built out here rather than inside the commit: the id comes from a random
+    // uuid, and a step's edit has to be pure to be replayable.
+    const polygon = newPolygon(ring, `Area ${polygons.length + 1}`);
+    commit(`drawing ${polygon.name}`, (d) => ({ ...d, polygons: [...d.polygons, polygon] }));
   };
 
   // An edit on the map (corner dragged, mid-edge handle added, vertex removed).
+  // Google reports these as they happen, so a single drag of one corner arrives
+  // as a run of changes: they merge into one step while they keep coming, and a
+  // pause of more than a moment starts the next one.
   const updatePolygon = (id: string, ring: LatLon[]) => {
-    setPolygons((prev) => prev.map((p) => (p.id === id ? { ...p, ring } : p)));
+    const name = polygons.find((p) => p.id === id)?.name ?? "the area";
+    commit(
+      `reshaping ${name}`,
+      (d) => withPolygons(d, d.polygons.map((p) => (p.id === id ? { ...p, ring } : p))),
+      { coalesceKey: `polygon:${id}`, coalesceWindowMs: 1200 },
+    );
   };
 
   const removePolygon = (id: string) => {
-    setPolygons((prev) => prev.filter((p) => p.id !== id));
+    const name = polygons.find((p) => p.id === id)?.name ?? "the area";
+    commit(`deleting ${name}`, (d) =>
+      withPolygons(d, d.polygons.filter((p) => p.id !== id)),
+    );
   };
 
   // Areas and pins are deleted one at a time: click one on the map to pick it
@@ -734,6 +830,33 @@ export default function App() {
     stopStreetViewTrace();
   };
 
+  // ── Undo / redo ─────────────────────────────────────────────────────
+  // The one way back, whatever the change was: pins moved or dropped, areas
+  // drawn or reshaped, a bulk retype, an import, a clear-all. Each is announced
+  // by name as it is walked back, because a step can easily have happened off
+  // screen — a pin behind the drawer, an area outside the viewport — and the
+  // map on its own would not show that anything had changed.
+  const undoStep = () => {
+    // Mid-trace the last corner placed is what "one step back" means; the map
+    // underneath is not what is being worked on.
+    if (streetViewDraw && streetViewDraft.length > 0) {
+      undoStreetViewCorner();
+      return;
+    }
+    if (!undoLabel) return;
+    undo();
+    toast("info", `Undid ${undoLabel}.`);
+  };
+
+  const redoStep = () => {
+    if (!redoLabel) return;
+    redo();
+    toast("info", `Redid ${redoLabel}.`);
+  };
+
+  undoShortcutRef.current = undoStep;
+  redoShortcutRef.current = redoStep;
+
   // Toggle one pin's checkbox in the list.
   const togglePinSelected = (id: string) => {
     setSelectedPinIds((prev) => {
@@ -762,15 +885,15 @@ export default function App() {
       message: `Set the ${count} selected pin${plural} to ${label}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
       confirmLabel: `Set to ${label}`,
       onConfirm: () => {
-        setPins((prev) => {
+        commit(`setting ${count} pin${plural} to ${label}`, (d) => {
           // Like a single type change: append the retyped pins to the end of the
           // target type's numbering and leave every other pin's number untouched.
-          let counter = prev.reduce(
+          let counter = d.pins.reduce(
             (m, p) =>
               p.type === type && !targetIds.has(p.id) ? Math.max(m, p.seq ?? 0) : m,
             0,
           );
-          const retyped = prev.map((p) => {
+          const retyped = d.pins.map((p) => {
             if (!targetIds.has(p.id)) return p;
             counter += 1;
             return {
@@ -785,7 +908,7 @@ export default function App() {
           const mapped = retyped.map((p, index) =>
             targetIds.has(p.id) ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
           );
-          return commitNumbers(mapped);
+          return { ...d, pins: commitNumbers(mapped) };
         });
         setSelectedPinIds(new Set());
         toast("success", `${count} pin${plural} set to ${label}.`);
@@ -797,12 +920,14 @@ export default function App() {
     if (pins.length === 0) return;
     setConfirm({
       title: "Clear all pins?",
-      message: `Clear all ${pins.length} pin${pins.length !== 1 ? "s" : ""}? This can't be undone.`,
+      message:
+        `Clear all ${pins.length} pin${pins.length !== 1 ? "s" : ""}` +
+        `${polygons.length > 0 ? ` and ${polygons.length} area${polygons.length !== 1 ? "s" : ""}` : ""}?` +
+        " Undo will bring them back.",
       confirmLabel: "Clear pins",
       danger: true,
       onConfirm: () => {
-        setPins([]);
-        setPolygons([]);
+        commit("clearing the map", (d) => ({ ...d, pins: [], polygons: [] }));
         setUploadState(IDLE_UPLOAD);
         setSuccessMessage("");
         setPanelOpen(false);
@@ -812,14 +937,20 @@ export default function App() {
 
   // ── Region / filename ───────────────────────────────────────────────
   const changeRegion = (key: string) => {
+    const next = config.regions.find((r) => r.key === key);
     // v3 parity: switching region resets every pin's count-type selection,
     // and swaps the filename template only if the user hasn't customized it.
-    setPins((prev) => prev.map((p) => ({ ...p, atrSubtypeSelect: "" })));
-    const next = config.regions.find((r) => r.key === key);
+    // The reset is why the region travels with the pins in the undo document:
+    // walking the count types back without it would leave the list holding one
+    // region's settings while the panel names another.
+    commit(`switching to ${next?.label ?? key}`, (d) => ({
+      ...d,
+      pins: d.pins.map((p) => ({ ...p, atrSubtypeSelect: "" })),
+      region: key,
+    }));
     setFileName((prev) =>
       knownTemplates.has(prev) && next ? next.filenameTemplate : prev,
     );
-    setRegion(key);
   };
 
   // ── Upload handling ─────────────────────────────────────────────────
@@ -857,8 +988,14 @@ export default function App() {
       // Seed each pin's number from its imported name (gaps preserved) so the
       // list can auto-sort and renumber from here.
       const loadedPins = seedSeqs(result.pins.map(withClientId));
-      setPins(loadedPins);
-      setPolygons((result.polygons ?? []).map(withPolygonClientId));
+      const loadedPolygons = (result.polygons ?? []).map(withPolygonClientId);
+      // One step for the whole import, so an accidental replace is one undo
+      // away from the work it landed on top of.
+      commit(`importing ${file.name}`, (d) => ({
+        ...d,
+        pins: loadedPins,
+        polygons: loadedPolygons,
+      }));
       setSuccessMessage("");
       setPanelOpen(loadedPins.length > 0);
       if (loadedPins.length === 0) {
@@ -922,11 +1059,13 @@ export default function App() {
         // Brief pacing between requests to stay well under quota limits.
         await sleep(200);
       }
-      setPins((prev) => {
-        let seq = nextSeq(prev, "TMC") - 1; // geocoded pins default to TMC
-        return [...prev, ...added.map((p) => ({ ...p, seq: ++seq }))];
-      });
-      if (added.length > 0) setPanelOpen(true);
+      if (added.length > 0) {
+        commit(`adding ${added.length} location${added.length !== 1 ? "s" : ""}`, (d) => {
+          let seq = nextSeq(d.pins, "TMC") - 1; // geocoded pins default to TMC
+          return { ...d, pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))] };
+        });
+        setPanelOpen(true);
+      }
       let message = `✓ ${added.length} location${added.length !== 1 ? "s" : ""} added.`;
       if (failed.length > 0) {
         message += ` ${failed.length} failed: ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? "…" : ""}`;
@@ -1208,6 +1347,44 @@ export default function App() {
               </div>
               <div className="map-toolbar-actions">
                 <MapToolsMenu tools={mapTools} />
+                {/* Walks the map back a change at a time, and forward again.
+                    Named after the step it would reverse, so it is clear what
+                    is about to come back before the button is pressed — and
+                    greyed out when there is nothing behind it. Ctrl+Z / Ctrl+
+                    Shift+Z do the same, so this is their discoverable half. */}
+                {!streetViewOpen && (
+                  <div className="map-history" role="group" aria-label="Undo and redo">
+                    <button
+                      type="button"
+                      className="btn btn-sm map-drop-toggle map-history-btn"
+                      disabled={!undoLabel}
+                      aria-label={undoLabel ? `Undo ${undoLabel}` : "Nothing to undo"}
+                      title={
+                        undoLabel
+                          ? `Undo ${undoLabel} — or press Ctrl+Z`
+                          : "Nothing to undo yet"
+                      }
+                      onClick={undoStep}
+                    >
+                      <IconRotateCcw size={14} />
+                      Undo
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm map-drop-toggle map-history-btn map-history-redo"
+                      disabled={!redoLabel}
+                      aria-label={redoLabel ? `Redo ${redoLabel}` : "Nothing to redo"}
+                      title={
+                        redoLabel
+                          ? `Redo ${redoLabel} — or press Ctrl+Shift+Z`
+                          : "Nothing to redo"
+                      }
+                      onClick={redoStep}
+                    >
+                      <IconRotateCw size={14} />
+                    </button>
+                  </div>
+                )}
                 {/* Deletes whatever the map has picked — pin or area — and sits
                     greyed out until something is. The Delete key does the same
                     thing, so this is the discoverable half of one gesture. */}
@@ -1316,8 +1493,13 @@ export default function App() {
                 // click on the map can't quietly add one you didn't mean.
                 setDropMode(false);
               }}
-              onMarkerDragState={setDraggingPinId}
-              onMarkerDragged={(id, lat, lon) => patchPin(id, { lat, lon })}
+              onMarkerDragState={(id) => {
+                // A new drag begins: the positions it is about to report are a
+                // step of their own, not more of the last drag's.
+                if (id) markerDragSeq.current += 1;
+                setDraggingPinId(id);
+              }}
+              onMarkerDragged={moveMarker}
               onMarkerClick={(id) => {
                 setPanelOpen(true);
                 setHighlightId(id);
@@ -1370,7 +1552,10 @@ export default function App() {
             {drawMode && (
               <div className="map-drop-hint" role="status">
                 <IconPolygon size={14} />
-                <span>Click corners, right-click to finish · drag edges to reshape</span>
+                <span>
+                  Click corners, right-click to finish · <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes
+                  one back · drag edges to reshape
+                </span>
                 <kbd>Esc</kbd>
               </div>
             )}

@@ -1,0 +1,172 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  fetchConfig,
+  fetchCurrentUser,
+  generateKmz,
+  parseCsvFile,
+  parseFile,
+  postUsage,
+} from "./api";
+import { authFetch } from "./auth";
+import { newPin } from "./types";
+
+// api.ts is the layer above auth.ts — the token plumbing has its own tests.
+vi.mock("./auth", () => ({ authFetch: vi.fn() }));
+const authFetchMock = vi.mocked(authFetch);
+
+function jsonResponse(body: unknown, init: { status?: number; statusText?: string } = {}): Response {
+  const status = init.status ?? 200;
+  return {
+    ok: status < 400,
+    status,
+    statusText: init.statusText ?? "OK",
+    json: async () => body,
+    blob: async () => new Blob([JSON.stringify(body)]),
+  } as Response;
+}
+
+function nonJsonResponse(status: number, statusText: string): Response {
+  return {
+    ok: false,
+    status,
+    statusText,
+    json: async () => {
+      throw new SyntaxError("not JSON");
+    },
+  } as unknown as Response;
+}
+
+beforeEach(() => authFetchMock.mockReset());
+afterEach(() => vi.restoreAllMocks());
+
+describe("fetchConfig", () => {
+  it("returns the parsed config", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ version: "4.0.0", regions: [] }));
+    await expect(fetchConfig()).resolves.toMatchObject({ version: "4.0.0" });
+    expect(authFetchMock).toHaveBeenCalledWith("/api/config");
+  });
+
+  it("throws the server's detail message on failure", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ detail: "config unavailable" }, { status: 500 }));
+    await expect(fetchConfig()).rejects.toThrow("config unavailable");
+  });
+
+  it("falls back to status text when the error body is not JSON", async () => {
+    authFetchMock.mockResolvedValue(nonJsonResponse(502, "Bad Gateway"));
+    await expect(fetchConfig()).rejects.toThrow("502 Bad Gateway");
+  });
+
+  it("falls back to status text when the JSON body has no string detail", async () => {
+    authFetchMock.mockResolvedValue(
+      jsonResponse({ detail: { msg: "nested" } }, { status: 422, statusText: "Unprocessable" }),
+    );
+    await expect(fetchConfig()).rejects.toThrow("422 Unprocessable");
+  });
+});
+
+describe("parseFile", () => {
+  it("posts the file as multipart form data", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ pins: [], fileName: "x.kmz", skipped: 0 }));
+    const file = new File(["<kml/>"], "x.kml", { type: "application/vnd.google-earth.kml+xml" });
+
+    await expect(parseFile(file)).resolves.toEqual({ pins: [], fileName: "x.kmz", skipped: 0 });
+
+    const [url, init] = authFetchMock.mock.calls[0];
+    expect(url).toBe("/api/parse");
+    expect(init?.method).toBe("POST");
+    expect(init?.body).toBeInstanceOf(FormData);
+    expect((init?.body as FormData).get("file")).toBe(file);
+  });
+
+  it("surfaces a rejected upload", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ detail: "Unsupported file type." }, { status: 400 }));
+    const file = new File(["nope"], "x.txt");
+    await expect(parseFile(file)).rejects.toThrow("Unsupported file type.");
+  });
+});
+
+describe("parseCsvFile", () => {
+  it("posts to the CSV endpoint and returns the rows", async () => {
+    const rows = [{ street: "Main", city: "Akron", state: "OH", address: "Main, Akron, OH" }];
+    authFetchMock.mockResolvedValue(jsonResponse({ rows }));
+    const file = new File(["street,city,state"], "x.csv", { type: "text/csv" });
+
+    await expect(parseCsvFile(file)).resolves.toEqual({ rows });
+    expect(authFetchMock.mock.calls[0][0]).toBe("/api/parse-csv");
+  });
+
+  it("surfaces a malformed CSV error", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ detail: "No usable rows." }, { status: 400 }));
+    await expect(parseCsvFile(new File([""], "x.csv"))).rejects.toThrow("No usable rows.");
+  });
+});
+
+describe("generateKmz", () => {
+  const pins = [newPin(41.5, -81.7, "orig", "blue")];
+
+  it("posts the pins as JSON and returns the blob", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
+
+    const polygons = [
+      { id: "poly-1", name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] },
+    ];
+    const blob = await generateKmz(pins, polygons, "OHIO", "study.kmz");
+
+    expect(blob).toBeInstanceOf(Blob);
+    const [url, init] = authFetchMock.mock.calls[0];
+    expect(url).toBe("/api/generate");
+    expect(init?.method).toBe("POST");
+    // The client-only polygon id is stripped; the wire keeps just {name, ring}.
+    expect(JSON.parse(init?.body as string)).toEqual({
+      pins: JSON.parse(JSON.stringify(pins)),
+      polygons: [{ name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] }],
+      region: "OHIO",
+      fileName: "study.kmz",
+    });
+  });
+
+  it("throws rather than handing back an error page as a download", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ detail: "No pins to export." }, { status: 400 }));
+    await expect(generateKmz([], [], "OHIO", "study.kmz")).rejects.toThrow("No pins to export.");
+  });
+});
+
+describe("fetchCurrentUser", () => {
+  it("returns the user when authenticated", async () => {
+    const user = { authenticated: true, samAccountName: "nds-26013", displayName: "G A R" };
+    authFetchMock.mockResolvedValue(jsonResponse(user));
+    await expect(fetchCurrentUser()).resolves.toMatchObject({ samAccountName: "nds-26013" });
+  });
+
+  it("returns null when the payload says not authenticated", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ authenticated: false }));
+    await expect(fetchCurrentUser()).resolves.toBeNull();
+  });
+
+  it("returns null rather than throwing when the lookup fails", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({}, { status: 500 }));
+    await expect(fetchCurrentUser()).resolves.toBeNull();
+
+    authFetchMock.mockRejectedValue(new Error("offline"));
+    await expect(fetchCurrentUser()).resolves.toBeNull();
+  });
+});
+
+describe("postUsage", () => {
+  it("posts the name and does not wait for the answer", () => {
+    authFetchMock.mockResolvedValue(jsonResponse({}));
+    expect(postUsage("TMC-001")).toBeUndefined();
+
+    const [url, init] = authFetchMock.mock.calls[0];
+    expect(url).toBe("/api/usage");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(init?.body as string)).toEqual({ name: "TMC-001" });
+  });
+
+  it("swallows a failed ping — usage logging must never surface to the user", async () => {
+    authFetchMock.mockRejectedValue(new Error("offline"));
+    expect(() => postUsage(null)).not.toThrow();
+    // Let the rejected promise settle so an unhandled rejection would show up.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+});

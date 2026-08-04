@@ -1,0 +1,83 @@
+import { authFetch } from "./auth";
+import type { AppConfig, CsvRow, CurrentUser, MapPolygon, Pin, ServerPin, ServerPolygon } from "./types";
+
+async function fail(response: Response): Promise<never> {
+  let detail = `${response.status} ${response.statusText}`;
+  try {
+    const body = await response.json();
+    if (typeof body?.detail === "string") detail = body.detail;
+  } catch {
+    /* non-JSON error body — keep the status text */
+  }
+  throw new Error(detail);
+}
+
+export async function fetchConfig(): Promise<AppConfig> {
+  const response = await authFetch("/api/config");
+  if (!response.ok) await fail(response);
+  return response.json();
+}
+
+export async function parseFile(
+  file: File,
+): Promise<{ pins: ServerPin[]; polygons: ServerPolygon[]; fileName: string; skipped: number }> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await authFetch("/api/parse", { method: "POST", body: form });
+  if (!response.ok) await fail(response);
+  return response.json();
+}
+
+export async function parseCsvFile(file: File): Promise<{ rows: CsvRow[] }> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await authFetch("/api/parse-csv", { method: "POST", body: form });
+  if (!response.ok) await fail(response);
+  return response.json();
+}
+
+export async function generateKmz(
+  pins: Pin[],
+  polygons: MapPolygon[],
+  region: string,
+  fileName: string,
+): Promise<Blob> {
+  // The client-side polygon id is presentation-only — send just the boundary
+  // the backend needs, so the wire contract stays {name, ring}.
+  const wirePolygons = polygons.map(({ name, ring }) => ({ name, ring }));
+  const response = await authFetch("/api/generate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pins, polygons: wirePolygons, region, fileName }),
+  });
+  if (!response.ok) await fail(response);
+  return response.blob();
+}
+
+/**
+ * The signed-in user, enriched with the AD attributes the JWT does not carry
+ * (email, DN, group membership). Sign-in itself already happened in the auth
+ * gate, so a null here only means the profile lookup failed — never that the
+ * caller is anonymous.
+ */
+export async function fetchCurrentUser(): Promise<CurrentUser | null> {
+  try {
+    const response = await authFetch("/api/me");
+    if (!response.ok) return null;
+    const user: CurrentUser = await response.json();
+    return user.authenticated ? user : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Fire-and-forget usage ping (replaces the macro's Firebase logging). */
+export function postUsage(name: string | null): void {
+  authFetch("/api/usage", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  }).catch(() => {
+    /* best-effort only */
+  });
+}
