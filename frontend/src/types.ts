@@ -63,6 +63,30 @@ export interface MapPolygon {
 /** Polygon as returned by POST /api/parse (no client id yet). */
 export type ServerPolygon = Omit<MapPolygon, "id">;
 
+/**
+ * A camera marked on the map.
+ *
+ * Deliberately not a Pin: a camera is a piece of field equipment, not a study
+ * location, so it carries none of the study type / duration / numbering
+ * machinery and never appears in the pin list. It is placed, dragged and
+ * deleted on the map, and exports as a point placemark wearing Google Earth's
+ * stock movie-camera icon.
+ */
+export interface MapCamera {
+  /** Client-side id for React keys and marker reconciliation (not sent to the backend). */
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  /** Folder path this camera sat in in the file it was uploaded from, one entry
+   *  per level (["CAM"]). Carried into the export so a client gets their own
+   *  folder tree back. Empty for cameras placed in the app. */
+  sourceFolder: string[];
+}
+
+/** Camera as returned by POST /api/parse (no client id yet). */
+export type ServerCamera = Omit<MapCamera, "id">;
+
 export interface RegionInfo {
   key: string;
   label: string;
@@ -231,10 +255,30 @@ export function withPolygonClientId(polygon: ServerPolygon): MapPolygon {
   return { ...polygon, id: newId() };
 }
 
+/** A freshly placed camera at a clicked point. */
+export function newCamera(lat: number, lon: number, name: string): MapCamera {
+  return { id: newId(), name, lat, lon, sourceFolder: [] };
+}
+
+/** Attach a client id to a camera parsed from an uploaded KMZ/KML. */
+export function withCameraClientId(camera: ServerCamera): MapCamera {
+  return { ...camera, sourceFolder: camera.sourceFolder ?? [], id: newId() };
+}
+
 /** Google Earth stock pushpin, used for both the live map and the exported KMZ. */
 export function pushpinUrl(key: string): string {
   return `https://maps.google.com/mapfiles/kml/pushpin/${key}-pushpin.png`;
 }
+
+/**
+ * Google Earth's stock movie-camera shape — the icon the Icon picker in Google
+ * Earth Pro offers, and the one the backend writes into the export, so a camera
+ * looks the same on our map as it does when the KMZ is opened there.
+ *
+ * https here where the KML says http: the app is served over https and a plain
+ * http image would be refused as mixed content.
+ */
+export const CAMERA_ICON_URL = "https://maps.google.com/mapfiles/kml/shapes/movies.png";
 
 export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
   if (pin.type === "SOURCE") return pushpinUrl(pin.sourceColorKey || SOURCE_FALLBACK_KEY);

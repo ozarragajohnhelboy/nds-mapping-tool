@@ -78,9 +78,28 @@ class MapPolygon(CamelModel):
     ring: list[LatLon]
 
 
+class MapCamera(CamelModel):
+    """A camera location marked on the map.
+
+    Not a Pin: a camera is a piece of field equipment, not a study location, so
+    it carries none of the type/duration/numbering machinery and never appears
+    in the pin list. It exports as a point placemark wearing Google Earth's
+    stock movie-camera icon, which is what makes it visible in Google Earth Pro.
+    """
+    name: str = ""
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    # Folder path the camera sat in when it arrived, one element per level —
+    # the same field a SOURCE pin carries, and for the same reason: a client
+    # who files their cameras under "CAM" gets that folder back on export.
+    # Empty for cameras placed in the app, which are filed together instead.
+    source_folder: list[str] = Field(default_factory=list)
+
+
 class ParseResponse(CamelModel):
     pins: list[Pin]
     polygons: list[MapPolygon] = Field(default_factory=list)
+    cameras: list[MapCamera] = Field(default_factory=list)
     file_name: str
     skipped: int = 0  # placemarks without a usable Point/coordinates
 
@@ -101,6 +120,8 @@ class GenerateRequest(CamelModel):
     # Study-area polygons to preserve verbatim in the export — whether drawn by
     # the user on the map or carried in from a prior upload.
     polygons: list[MapPolygon] = Field(default_factory=list)
+    # Camera markers, likewise carried through verbatim.
+    cameras: list[MapCamera] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE
 

@@ -1,12 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  CAMERA_ICON_URL,
   TYPE_ACCENTS,
+  newCamera,
   newPin,
   pinAccentHex,
   pinIconUrl,
   preferAppNameForClassifiedImport,
   pushpinUrl,
   retypePin,
+  withCameraClientId,
   withClientId,
 } from "./types";
 import type { OtherPreset, Pin, ServerPin } from "./types";
@@ -274,5 +277,48 @@ describe("pinAccentHex", () => {
       TYPE_ACCENTS.OTHER,
     );
     expect(pinAccentHex(base({ type: "OTHER" }), [], "blue")).toBe(TYPE_ACCENTS.OTHER);
+  });
+});
+
+describe("cameras", () => {
+  it("carries the clicked point and the given name", () => {
+    expect(newCamera(41.5, -81.7, "Camera 3")).toMatchObject({
+      lat: 41.5,
+      lon: -81.7,
+      name: "Camera 3",
+    });
+  });
+
+  it("gives every camera an id of its own", () => {
+    expect(newCamera(1, 2, "Camera 1").id).not.toBe(newCamera(1, 2, "Camera 1").id);
+  });
+
+  it("starts with no folder — one placed here has nowhere to be put back", () => {
+    expect(newCamera(1, 2, "Camera 1").sourceFolder).toEqual([]);
+  });
+
+  it("attaches a client id to a camera parsed from an upload", () => {
+    const camera = withCameraClientId({
+      name: "CAM-001",
+      lat: 1,
+      lon: 2,
+      sourceFolder: ["CAM"],
+    });
+    expect(camera.id).toBeTruthy();
+    expect(camera).toMatchObject({ name: "CAM-001", lat: 1, lon: 2, sourceFolder: ["CAM"] });
+  });
+
+  // The backend defaults the field, but an older response — or a hand-rolled
+  // one — must not leave the export mapping reading undefined.
+  it("fills in a missing folder rather than carrying undefined into the export", () => {
+    const camera = withCameraClientId({ name: "CAM-001", lat: 1, lon: 2 } as never);
+    expect(camera.sourceFolder).toEqual([]);
+  });
+
+  // The map draws the icon the export writes; a camera that looked like one
+  // here but arrived in Google Earth as something else would be the whole
+  // feature failing quietly.
+  it("draws with Google Earth's own stock camera shape", () => {
+    expect(CAMERA_ICON_URL).toBe("https://maps.google.com/mapfiles/kml/shapes/movies.png");
   });
 });

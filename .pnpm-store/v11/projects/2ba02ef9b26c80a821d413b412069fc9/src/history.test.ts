@@ -4,12 +4,13 @@ import {
   HISTORY_LIMIT,
   historyReducer,
   initialHistory,
+  withCameras,
   withPins,
   withPolygons,
   type HistoryState,
   type MapDoc,
 } from "./history";
-import { newPin, newPolygon } from "./types";
+import { newCamera, newPin, newPolygon } from "./types";
 
 const pin = (name: string) => newPin(1, 2, name, "blue");
 const area = (name: string) =>
@@ -21,6 +22,7 @@ const area = (name: string) =>
     ],
     name,
   );
+const cam = (name: string) => newCamera(0, 0, name);
 
 const addPin = (name: string) => (doc: MapDoc) => ({ ...doc, pins: [...doc.pins, pin(name)] });
 
@@ -102,11 +104,35 @@ describe("historyReducer", () => {
   });
 
   it("passes a document straight through when the list came back untouched", () => {
-    const doc: MapDoc = { ...EMPTY_DOC, pins: [pin("A")], polygons: [area("Area 1")] };
+    const doc: MapDoc = {
+      ...EMPTY_DOC,
+      pins: [pin("A")],
+      polygons: [area("Area 1")],
+      cameras: [cam("Camera 1")],
+    };
     expect(withPins(doc, doc.pins)).toBe(doc);
     expect(withPolygons(doc, doc.polygons)).toBe(doc);
+    expect(withCameras(doc, doc.cameras)).toBe(doc);
     expect(withPins(doc, []).pins).toEqual([]);
     expect(withPins(doc, []).polygons).toBe(doc.polygons);
+    expect(withPins(doc, []).cameras).toBe(doc.cameras);
+  });
+
+  // Cameras ride in the same document as the pins and the areas, so they need
+  // no undo machinery of their own — this is the check that they are actually
+  // in it rather than living in some state the step never snapshotted.
+  it("walks a placed camera back with everything else", () => {
+    let state = commit(fresh(), "adding A", addPin("A"));
+    state = commit(state, "adding Camera 1", (d) => ({
+      ...d,
+      cameras: [...d.cameras, cam("Camera 1")],
+    }));
+    expect(state.doc.cameras.map((c) => c.name)).toEqual(["Camera 1"]);
+
+    const back = undo(state);
+    expect(back.doc.cameras).toEqual([]);
+    expect(names(back)).toEqual(["A"]);
+    expect(redo(back).doc.cameras.map((c) => c.name)).toEqual(["Camera 1"]);
   });
 
   describe("coalescing", () => {

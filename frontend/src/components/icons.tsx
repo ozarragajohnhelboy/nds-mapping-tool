@@ -51,6 +51,19 @@ export const IconPolygon = (p: IconProps) =>
     p,
   );
 
+/** A movie camera — the app's stand-in for Google Earth's stock "movies" icon,
+ *  which is what a camera marker actually draws with on the map and in the export. */
+export const IconCamera = (p: IconProps) =>
+  base(
+    <>
+      <rect x="2" y="11" width="14" height="9" rx="2" />
+      <circle cx="6.5" cy="6.5" r="3.3" />
+      <circle cx="13.5" cy="6.5" r="3.3" />
+      <path d="M16 14.2 21 11.5v9L16 17.8Z" />
+    </>,
+    p,
+  );
+
 export const IconSearch = (p: IconProps) =>
   base(
     <>

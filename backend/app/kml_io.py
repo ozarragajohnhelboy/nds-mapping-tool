@@ -4,6 +4,10 @@
   document order is preserved.
 - Every <Polygon> outer boundary is carried through as a display-only overlay
   so uploaded study areas remain visible on the map.
+- A point wearing Google Earth's stock movie-camera icon comes back as a camera
+  rather than a pin, whether the app wrote it or somebody placed it in Google
+  Earth Pro from the Icon picker. It keeps the folder it sat in, so a client
+  who files their cameras under "CAM" gets that folder back on export.
 - Names come from the placemark's <name>, defaulting to "Pin".
 - App-generated files restore complete editor state from KML ExtendedData;
   older app exports are recovered from their stable ids, styles, and names.
@@ -26,7 +30,8 @@ from defusedxml.ElementTree import ParseError as XmlParseError
 from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
-from .models import CsvRow, LatLon, MapPolygon, Pin
+from .constants import CAMERA_MARKER
+from .models import CsvRow, LatLon, MapCamera, MapPolygon, Pin
 
 _CSV_HEADER_RE = re.compile(r"street|city|state", re.IGNORECASE)
 _APP_PIN_ID_RE = re.compile(r"^(tmc|atr|other)-pin-\d+$", re.IGNORECASE)
@@ -45,6 +50,10 @@ _ICON_COLOR_RE = re.compile(
     re.IGNORECASE,
 )
 _ICON_COLOR_ALIASES = {"yellow": "ylw", "blu": "blue", "green": "grn", "white": "wht"}
+# Google Earth's stock movie-camera shape. Matching the icon (not only our own
+# ExtendedData) is what lets a camera the client placed in Google Earth Pro come
+# in as a camera here.
+_CAMERA_ICON_RE = re.compile(r"/movies\.png(?:$|[?#])", re.IGNORECASE)
 
 
 class ParseError(ValueError):
@@ -223,6 +232,24 @@ def _legacy_app_pin(
         return None
 
 
+def _is_camera(placemark: Any, icon_href: str) -> bool:
+    """Whether this point placemark is a camera rather than a study location.
+
+    Two ways in, because a camera can be marked in either program. Our own
+    export says so in ExtendedData; anything else is judged by its icon, since
+    a client who picked the movie camera out of Google Earth's own Icon picker
+    has already said what that point is. Reading their cameras as cameras is
+    what lets the app show them, and re-export them still wearing the icon
+    rather than downgraded to a plain pushpin.
+    """
+    if any(
+        _local(data.tag) == "Data" and data.attrib.get("name") == CAMERA_MARKER
+        for data in placemark.iter()
+    ):
+        return True
+    return bool(_CAMERA_ICON_RE.search(icon_href))
+
+
 def _polygon_rings(placemark: Any, name: str) -> list[MapPolygon]:
     """Outer boundary of every <Polygon> in a placemark, as display overlays.
 
@@ -257,8 +284,9 @@ def _read_placemark(
     icons: dict[str, str],
     pins: list[Pin],
     polygons: list[MapPolygon],
+    cameras: list[MapCamera],
 ) -> int:
-    """Append this placemark's pin and polygons. Returns points skipped (0 or 1)."""
+    """Append this placemark's pin, camera and polygons. Returns points skipped."""
     raw_name = (_direct_child_text(placemark, "name") or "").strip()
     polygons.extend(_polygon_rings(placemark, raw_name))
     point = next((el for el in placemark.iter() if _local(el.tag) == "Point"), None)
@@ -273,6 +301,19 @@ def _read_placemark(
         return 1
     if not (-180 <= lon <= 180 and -90 <= lat <= 90):
         return 1
+
+    # A camera is not a study location, so it never reaches the pin path — it
+    # would otherwise arrive as an unclassified pin waiting to be given a type.
+    if _is_camera(placemark, _placemark_icon_href(placemark, icons)):
+        cameras.append(
+            MapCamera(
+                name=raw_name or "Camera",
+                lat=lat,
+                lon=lon,
+                source_folder=list(folder),
+            )
+        )
+        return 0
 
     name = raw_name or "Pin"
     pin = _metadata_pin(
@@ -310,6 +351,7 @@ def _collect(
     icons: dict[str, str],
     pins: list[Pin],
     polygons: list[MapPolygon],
+    cameras: list[MapCamera],
 ) -> int:
     """Walk direct children in document order, carrying the folder path down."""
     skipped = 0
@@ -317,7 +359,12 @@ def _collect(
         tag = _local(child.tag)
         if tag == "Placemark":
             skipped += _read_placemark(
-                child, folder=folder, icons=icons, pins=pins, polygons=polygons
+                child,
+                folder=folder,
+                icons=icons,
+                pins=pins,
+                polygons=polygons,
+                cameras=cameras,
             )
         elif tag == "Folder":
             child_name = (_direct_child_text(child, "name") or "").strip()
@@ -325,19 +372,29 @@ def _collect(
             # are filed against whatever folder encloses it.
             path = folder + [child_name] if child_name else folder
             skipped += _collect(
-                child, folder=path, icons=icons, pins=pins, polygons=polygons
+                child,
+                folder=path,
+                icons=icons,
+                pins=pins,
+                polygons=polygons,
+                cameras=cameras,
             )
         elif tag == "Document":
             # A <Document> is the file, not a folder inside it — its name is the
             # file's own and would only add a level nobody drew.
             skipped += _collect(
-                child, folder=folder, icons=icons, pins=pins, polygons=polygons
+                child,
+                folder=folder,
+                icons=icons,
+                pins=pins,
+                polygons=polygons,
+                cameras=cameras,
             )
     return skipped
 
 
-def parse_kml_text(text: str) -> tuple[list[Pin], list[MapPolygon], int]:
-    """Parse Point placemarks (restoring app state) and Polygon overlays."""
+def parse_kml_text(text: str) -> tuple[list[Pin], list[MapPolygon], list[MapCamera], int]:
+    """Parse Point placemarks (restoring app state), Polygons and cameras."""
     try:
         root = fromstring(text)
     except XmlParseError as exc:
@@ -345,17 +402,19 @@ def parse_kml_text(text: str) -> tuple[list[Pin], list[MapPolygon], int]:
 
     pins: list[Pin] = []
     polygons: list[MapPolygon] = []
+    cameras: list[MapCamera] = []
     skipped = _collect(
         root,
         folder=[],
         icons=_style_icons(root),
         pins=pins,
         polygons=polygons,
+        cameras=cameras,
     )
-    return pins, polygons, skipped
+    return pins, polygons, cameras, skipped
 
 
-def parse_kmz_bytes(data: bytes) -> tuple[list[Pin], list[MapPolygon], int]:
+def parse_kmz_bytes(data: bytes) -> tuple[list[Pin], list[MapPolygon], list[MapCamera], int]:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -374,7 +433,9 @@ def parse_kmz_bytes(data: bytes) -> tuple[list[Pin], list[MapPolygon], int]:
     return parse_kml_text(raw.decode("utf-8-sig", errors="replace"))
 
 
-def parse_upload(filename: str, data: bytes) -> tuple[list[Pin], list[MapPolygon], int]:
+def parse_upload(
+    filename: str, data: bytes
+) -> tuple[list[Pin], list[MapPolygon], list[MapCamera], int]:
     """Route an uploaded KMZ/KML file by extension."""
     lower = filename.lower()
     if lower.endswith(".kmz"):

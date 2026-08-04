@@ -110,16 +110,21 @@ describe("generateKmz", () => {
     const polygons = [
       { id: "poly-1", name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] },
     ];
-    const blob = await generateKmz(pins, polygons, "OHIO", "study.kmz");
+    const cameras = [
+      { id: "cam-1", name: "Camera 1", lat: 41.51, lon: -81.71, sourceFolder: ["CAM"] },
+    ];
+    const blob = await generateKmz(pins, polygons, cameras, "OHIO", "study.kmz");
 
     expect(blob).toBeInstanceOf(Blob);
     const [url, init] = authFetchMock.mock.calls[0];
     expect(url).toBe("/api/generate");
     expect(init?.method).toBe("POST");
-    // The client-only polygon id is stripped; the wire keeps just {name, ring}.
+    // The client-only ids are stripped; the wire keeps the boundary and the
+    // camera's own placement, folder included so the export can put it back.
     expect(JSON.parse(init?.body as string)).toEqual({
       pins: JSON.parse(JSON.stringify(pins)),
       polygons: [{ name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] }],
+      cameras: [{ name: "Camera 1", lat: 41.51, lon: -81.71, sourceFolder: ["CAM"] }],
       region: "OHIO",
       fileName: "study.kmz",
     });
@@ -127,7 +132,9 @@ describe("generateKmz", () => {
 
   it("throws rather than handing back an error page as a download", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ detail: "No pins to export." }, { status: 400 }));
-    await expect(generateKmz([], [], "OHIO", "study.kmz")).rejects.toThrow("No pins to export.");
+    await expect(generateKmz([], [], [], "OHIO", "study.kmz")).rejects.toThrow(
+      "No pins to export.",
+    );
   });
 });
 

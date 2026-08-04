@@ -2,8 +2,9 @@
  * Undo/redo for the map document.
  *
  * Every edit the map can make — dropping a pin, dragging one, retyping it,
- * drawing or reshaping an area, an import, a clear-all — is committed here as a
- * labelled step that keeps a snapshot of the document as it was just before.
+ * drawing or reshaping an area, placing a camera, an import, a clear-all — is
+ * committed here as a labelled step that keeps a snapshot of the document as it
+ * was just before.
  * Undo is therefore "put the whole document back to that snapshot", which needs
  * no per-action inverse: an edit added to the app later is undone by the same
  * code as one that has been here from the start.
@@ -27,12 +28,13 @@
  * own.
  */
 import { useCallback, useReducer } from "react";
-import type { MapPolygon, Pin } from "./types";
+import type { MapCamera, MapPolygon, Pin } from "./types";
 
 /** Everything an undoable edit can touch. */
 export interface MapDoc {
   pins: Pin[];
   polygons: MapPolygon[];
+  cameras: MapCamera[];
   /** The project's region key. In here because switching region clears every
    *  pin's count type — putting the pins back without the region that emptied
    *  them would leave the list wearing one region's settings under another's
@@ -42,7 +44,7 @@ export interface MapDoc {
   region: string;
 }
 
-export const EMPTY_DOC: MapDoc = { pins: [], polygons: [], region: "" };
+export const EMPTY_DOC: MapDoc = { pins: [], polygons: [], cameras: [], region: "" };
 
 /** Steps kept — deeper than anyone reaches for, and bounded so a long session
  *  can't grow the stack without limit. */
@@ -153,6 +155,9 @@ export const withPins = (doc: MapDoc, pins: Pin[]): MapDoc =>
 
 export const withPolygons = (doc: MapDoc, polygons: MapPolygon[]): MapDoc =>
   polygons === doc.polygons ? doc : { ...doc, polygons };
+
+export const withCameras = (doc: MapDoc, cameras: MapCamera[]): MapDoc =>
+  cameras === doc.cameras ? doc : { ...doc, cameras };
 
 export interface MapHistory {
   doc: MapDoc;

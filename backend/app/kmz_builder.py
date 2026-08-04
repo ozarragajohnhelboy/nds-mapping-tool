@@ -18,14 +18,22 @@ recovery:
   round-trip preserves them, but always under the name "Untitled Polygon". One
   drawn around a pin is written directly after that pin inside its type folder;
   the rest go to a trailing "Polygons" folder.
+- Camera markers are point placemarks wearing Google Earth's stock movie-camera
+  icon, under their own names. One uploaded from a client's file goes back into
+  the folder it came in, after that folder's pins; ones placed in the app are
+  gathered in a trailing "Cameras" folder.
 - Placemark ids: tmc-pin-001 / atr-pin-001 / other-pin-001 / source-pin-001, …
-  numbered per type.
+  numbered per type; camera-001, … for cameras.
 """
 import io
 import json
 import zipfile
 
 from .constants import (
+    CAMERA_ICON_HOTSPOT,
+    CAMERA_ICON_SCALE,
+    CAMERA_ICON_URL,
+    CAMERA_MARKER,
     KML_POLY_BORDER,
     KML_POLY_FILL,
     OTHER_PIN_PRESETS,
@@ -33,7 +41,7 @@ from .constants import (
     SOURCE_PIN_FALLBACK_KEY,
 )
 from .geometry import js_num, point_in_ring
-from .models import MapPolygon, Pin
+from .models import MapCamera, MapPolygon, Pin
 from .naming import build_names, pad
 
 
@@ -107,6 +115,22 @@ def _polygon_placemark(polygon: MapPolygon) -> str:
     )
 
 
+def _camera_placemark(placemark_id: str, camera: MapCamera) -> str:
+    # A camera keeps the name it wears in the app: unlike an area, the label is
+    # what identifies one camera from another once the file is open in Google
+    # Earth, where they all draw with the same icon. The ExtendedData marker
+    # says "this point is a camera, not a location", so a re-import brings it
+    # back as one rather than reading it as somebody else's pin.
+    return (
+        f'<Placemark id="{placemark_id}"><name>{esc_xml(camera.name)}</name>'
+        f"<styleUrl>#cameraMarker</styleUrl>"
+        f'<ExtendedData><Data name="{CAMERA_MARKER}"><value>1</value></Data>'
+        f"</ExtendedData>"
+        f"<Point><coordinates>{js_num(camera.lon)},{js_num(camera.lat)},0"
+        f"</coordinates></Point></Placemark>"
+    )
+
+
 def _attach_polygons(
     pins: list[Pin], polygons: list[MapPolygon]
 ) -> tuple[dict[int, list[MapPolygon]], list[MapPolygon]]:
@@ -174,8 +198,13 @@ def _render_folders(chunks: dict[tuple[str, ...], str]) -> str:
     return tree.get((), "") + render(())
 
 
-def build_kml(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> str:
+def build_kml(
+    pins: list[Pin],
+    polygons: list[MapPolygon] | None = None,
+    cameras: list[MapCamera] | None = None,
+) -> str:
     polygons = polygons or []
+    cameras = cameras or []
     styles = [
         _icon_style("tmcPin", "ylw"),
         _icon_style("atrPinRed", "red"),
@@ -193,6 +222,14 @@ def build_kml(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> str:
             f'<Style id="mapPoly"><LineStyle><color>{KML_POLY_BORDER}</color>'
             f"<width>3</width></LineStyle><PolyStyle><color>{KML_POLY_FILL}</color>"
             f"</PolyStyle>{HIDE_BALLOON}</Style>"
+        )
+    if cameras:
+        styles.append(
+            f'<Style id="cameraMarker"><IconStyle>'
+            f"<scale>{CAMERA_ICON_SCALE}</scale>"
+            f"<Icon><href>{CAMERA_ICON_URL}</href></Icon>"
+            f"{CAMERA_ICON_HOTSPOT}</IconStyle>"
+            f"{HIDE_BALLOON}</Style>"
         )
 
     kml = (
@@ -239,6 +276,19 @@ def build_kml(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> str:
         else:
             uploaded[path] = uploaded.get(path, "") + placemark
 
+    # A camera that arrived in a folder of the client's own goes back into it,
+    # after that folder's pins — the same promise the pins get, that a file
+    # comes back as the document it was. Cameras placed in the app have no
+    # folder to go back to and are gathered at the end instead.
+    app_cameras: list[str] = []
+    for index, camera in enumerate(cameras, start=1):
+        placemark = _camera_placemark(f"camera-{pad(index)}", camera)
+        path = tuple(part for part in camera.source_folder if part.strip())
+        if path:
+            uploaded[path] = uploaded.get(path, "") + placemark
+        else:
+            app_cameras.append(placemark)
+
     for folder_name in ("TMC", "ATR", "OTHER"):
         if folders[folder_name]:
             key = (folder_name,)
@@ -250,12 +300,24 @@ def build_kml(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> str:
         placemarks = "".join(_polygon_placemark(poly) for poly in loose)
         kml += f"<Folder><name>Polygons</name><open>1</open>{placemarks}</Folder>"
 
+    if app_cameras:
+        # Their own folder at the end, so the pin tree a client reads top to
+        # bottom is not interrupted by equipment placed alongside it.
+        kml += (
+            f"<Folder><name>Cameras</name><open>1</open>"
+            f"{''.join(app_cameras)}</Folder>"
+        )
+
     return kml + "</Document></kml>"
 
 
-def build_kmz(pins: list[Pin], polygons: list[MapPolygon] | None = None) -> bytes:
+def build_kmz(
+    pins: list[Pin],
+    polygons: list[MapPolygon] | None = None,
+    cameras: list[MapCamera] | None = None,
+) -> bytes:
     """Zip the KML as doc.kml (stored, like JSZip's default in the macro)."""
-    kml = build_kml(pins, polygons)
+    kml = build_kml(pins, polygons, cameras)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr("doc.kml", kml)

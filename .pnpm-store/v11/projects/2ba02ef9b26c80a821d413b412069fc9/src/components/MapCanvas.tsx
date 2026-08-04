@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { buildNames } from "../naming";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
-import type { LatLon, MapPolygon, Pin } from "../types";
-import { pinIconUrl } from "../types";
+import type { LatLon, MapCamera, MapPolygon, Pin } from "../types";
+import { CAMERA_ICON_URL, pinIconUrl } from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
 
 type MapsStatus = "loading" | "ready" | "error";
@@ -13,6 +13,8 @@ interface Props {
   pins: Pin[];
   /** Editable study-area outlines: drawn on the map or parsed from an upload. */
   polygons: MapPolygon[];
+  /** Camera markers: placed on the map or parsed from an upload. */
+  cameras: MapCamera[];
   defaultOtherKey: string;
   /** The map's own light/dark setting — independent of the workspace theme. */
   mapTheme: "light" | "dark";
@@ -21,6 +23,8 @@ interface Props {
   dropMode: boolean;
   /** Draw-polygon mode: click vertices, right-click (or double-click) to finish. */
   drawMode: boolean;
+  /** Add-camera mode: a map click places a camera at that point. */
+  cameraMode: boolean;
   sidebarCollapsed: boolean;
   panelOpen: boolean;
   hoveredPinId: string | null;
@@ -33,6 +37,8 @@ interface Props {
   onMarkerClick: (id: string) => void;
   /** A newly drawn polygon boundary is ready to become a stored area. */
   onPolygonAdd: (ring: LatLon[]) => void;
+  /** A click in add-camera mode landed: place a camera there. */
+  onCameraAdd: (lat: number, lon: number) => void;
   /**
    * A traced ring was closed off (or abandoned). Draw mode is a one-area arming
    * step, so the parent turns it back off here rather than leaving the map
@@ -49,6 +55,12 @@ interface Props {
   onPolygonSelect: (id: string | null) => void;
   /** The pin picked out for deletion, red-bordered on the map. */
   selectedPinId: string | null;
+  /** A camera was dragged to a new position (reported continuously). */
+  onCameraDragged: (id: string, lat: number, lon: number) => void;
+  /** A click picked a camera out. */
+  onCameraSelect: (id: string) => void;
+  /** The camera picked out for deletion, ringed on the map. */
+  selectedCameraId: string | null;
   /** A click landed on bare map, so whatever was picked is no longer. */
   onSelectionClear: () => void;
   /**
@@ -82,6 +94,11 @@ const POLYGON_SELECTED_STROKE = "#e2574c";
 // How far the picked pin's red border stands out from the pushpin, in pixels.
 const SELECTED_PIN_BORDER_PX = 3;
 
+// The camera icon's on-screen size. The stock shape is 64px like the pushpins,
+// but nearly all of that is glyph where a pushpin is mostly empty around its
+// spike, so drawn at full size it would tower over them.
+const CAMERA_ICON_PX = 34;
+
 /**
  * Stacking for the pins that are singled out, and for the border that has to sit
  * behind one of them.
@@ -110,19 +127,27 @@ const PUSHPIN_ALPHA_CUTOFF = 128;
 const BORDER_STAMPS = 24;
 
 /**
- * A built outline: the image, plus where the pushpin's own anchor ended up in
- * it. Growing the silhouette grows the canvas, so that point moves by the border
- * width and the border would sit low and left if it were not carried through.
+ * A built outline: the image, the size to draw it at, and where the outlined
+ * icon's own anchor ended up inside it. Growing the silhouette grows the canvas,
+ * so that point moves by the border width and the border would sit low and left
+ * if it were not carried through.
+ *
+ * Every measurement is in the CSS pixels the marker is drawn at, not in the
+ * source image's own pixels — an icon shown smaller than its PNG (the camera)
+ * needs both numbers scaled to match, and the caller should not have to know
+ * which case it is in.
  */
 interface PinBorder {
   url: string;
+  width: number;
+  height: number;
   anchorX: number;
   anchorY: number;
 }
 
 /**
- * Built outlines, keyed by the pushpin they came from. Each pin type has its own
- * stock PNG and there are only a handful, so this fills once and never again.
+ * Built outlines, keyed by the icon they came from and the size it is drawn at.
+ * There are only a handful of stock PNGs, so this fills once and never again.
  */
 const pinBorderCache = new Map<string, PinBorder | null>();
 
@@ -140,11 +165,15 @@ const pinBorderCache = new Map<string, PinBorder | null>();
  * refusal on the stock pushpin host) — in which case the pin simply goes
  * unmarked rather than wearing something misaligned.
  */
-function buildPinBorder(image: HTMLImageElement): PinBorder | null {
-  const b = SELECTED_PIN_BORDER_PX;
+function buildPinBorder(image: HTMLImageElement, displayWidth?: number): PinBorder | null {
   const w = image.naturalWidth;
   const h = image.naturalHeight;
   if (!w || !h) return null;
+  // The silhouette is traced in the source image's own pixels, so an icon drawn
+  // smaller than its PNG shrinks the border along with it. Tracing it thicker by
+  // the same factor is what lands SELECTED_PIN_BORDER_PX on screen either way.
+  const shrink = w / (displayWidth ?? w);
+  const b = Math.max(1, Math.round(SELECTED_PIN_BORDER_PX * shrink));
 
   const stamp = document.createElement("canvas");
   stamp.width = w;
@@ -180,23 +209,34 @@ function buildPinBorder(image: HTMLImageElement): PinBorder | null {
     ctx.drawImage(stamp, b + Math.cos(angle) * b, b + Math.sin(angle) * b);
   }
   // A marker anchors an icon at its bottom centre unless told otherwise, which
-  // is what the pins themselves do — so the border's anchor is that same point,
-  // moved by the border it grew on the left and the bottom.
-  return { url: out.toDataURL("image/png"), anchorX: w / 2 + b, anchorY: h + b };
+  // is what the pins and the cameras both do — so the border's anchor is that
+  // same point, moved by the border it grew on the left and the bottom, and
+  // then brought back into the scale the icon is actually drawn at.
+  return {
+    url: out.toDataURL("image/png"),
+    width: (w + b * 2) / shrink,
+    height: (h + b * 2) / shrink,
+    anchorX: (w / 2 + b) / shrink,
+    anchorY: (h + b) / shrink,
+  };
 }
 
-/** The border for a pushpin URL, built once and cached. */
-function pinBorderFor(iconUrl: string): Promise<PinBorder | null> {
-  const cached = pinBorderCache.get(iconUrl);
+/**
+ * The border for an icon URL, built once and cached. `displayWidth` is the width
+ * the icon is actually drawn at, left out when that is the PNG's own size.
+ */
+function pinBorderFor(iconUrl: string, displayWidth?: number): Promise<PinBorder | null> {
+  const key = `${iconUrl}@${displayWidth ?? "natural"}`;
+  const cached = pinBorderCache.get(key);
   if (cached !== undefined) return Promise.resolve(cached);
   return new Promise((resolve) => {
     const image = new Image();
     // Required before the canvas will hand back the pixels the border is traced
-    // from; the stock pushpin host serves them cross-origin.
+    // from; the stock icon host serves them cross-origin.
     image.crossOrigin = "anonymous";
     image.onload = () => {
-      const border = buildPinBorder(image);
-      pinBorderCache.set(iconUrl, border);
+      const border = buildPinBorder(image, displayWidth);
+      pinBorderCache.set(key, border);
       resolve(border);
     };
     // A failed load is not cached: a transient network blip should not cost the
@@ -226,6 +266,26 @@ function pinMarkerIcon(pin: Pin, defaultOtherKey: string): google.maps.Icon {
  */
 const labelOnDark = (mapTheme: "light" | "dark", mapView: "roadmap" | "satellite"): boolean =>
   mapTheme === "dark" || mapView === "satellite";
+
+/**
+ * The camera marker's icon: Google Earth's own movie-camera shape, scaled to
+ * sit comfortably beside the pushpins. No anchor is given because the API's
+ * default — bottom centre — is the same place the exported KML's hotSpot puts
+ * it, so the camera stands on its point in both programs.
+ *
+ * Built per call rather than kept as a constant: this module is imported long
+ * before the Maps API script has run, and google.maps.Size does not exist
+ * until it has.
+ */
+function cameraMarkerIcon(): google.maps.Icon {
+  return {
+    url: CAMERA_ICON_URL,
+    scaledSize: new google.maps.Size(CAMERA_ICON_PX, CAMERA_ICON_PX),
+    // Clear of the icon's right edge, level with its middle — the same
+    // treatment the pushpin labels get, so every name on the map hangs alike.
+    labelOrigin: new google.maps.Point(CAMERA_ICON_PX + 4, CAMERA_ICON_PX / 2),
+  };
+}
 
 function pinMarkerLabel(name: string, onDark: boolean): google.maps.MarkerLabel {
   return {
@@ -270,11 +330,13 @@ export function MapCanvas({
   mapsError,
   pins,
   polygons,
+  cameras,
   defaultOtherKey,
   mapTheme,
   mapView,
   dropMode,
   drawMode,
+  cameraMode,
   sidebarCollapsed,
   panelOpen,
   hoveredPinId,
@@ -286,12 +348,16 @@ export function MapCanvas({
   onMarkerDragged,
   onMarkerClick,
   onPolygonAdd,
+  onCameraAdd,
   onDrawFinish,
   onPolygonChange,
   onPolygonRemove,
   selectedPolygonId,
   onPolygonSelect,
   selectedPinId,
+  onCameraDragged,
+  onCameraSelect,
+  selectedCameraId,
   onSelectionClear,
   onStreetViewChange,
   streetViewDrawMode,
@@ -305,6 +371,10 @@ export function MapCanvas({
   // Editable polygon overlays, keyed by polygon id so a vertex being dragged is
   // reconciled in place instead of being torn down and rebuilt on every edit.
   const polygonOverlaysRef = useRef(new Map<string, google.maps.Polygon>());
+  // Camera markers, keyed by camera id — reconciled the same way the pins are.
+  const cameraMarkersRef = useRef(new Map<string, google.maps.Marker>());
+  // The ring drawn behind the picked camera. One marker, moved about.
+  const cameraSelectionRef = useRef<google.maps.Marker | null>(null);
   // In-progress polygon being traced in draw mode: the committed corners plus
   // the live preview line and vertex dots that visualise them.
   const draftRef = useRef<LatLon[]>([]);
@@ -345,6 +415,12 @@ export function MapCanvas({
   mapClickRef.current = onMapClick;
   const polygonAddRef = useRef(onPolygonAdd);
   polygonAddRef.current = onPolygonAdd;
+  const cameraAddRef = useRef(onCameraAdd);
+  cameraAddRef.current = onCameraAdd;
+  const cameraDragRef = useRef(onCameraDragged);
+  cameraDragRef.current = onCameraDragged;
+  const cameraSelectRef = useRef(onCameraSelect);
+  cameraSelectRef.current = onCameraSelect;
   const drawFinishRef = useRef(onDrawFinish);
   drawFinishRef.current = onDrawFinish;
   const polygonChangeRef = useRef(onPolygonChange);
@@ -407,14 +483,14 @@ export function MapCanvas({
     mapRef.current?.setMapTypeId(googleMapType(mapView));
   }, [mapView, mapsStatus]);
 
-  // Both click-to-place and draw modes want a crosshair. Own the cursor in one
-  // place so switching between the two never leaves the other's effect resetting
-  // it back to the default in a later pass.
+  // Every click-to-place mode wants a crosshair. Own the cursor in one place so
+  // switching between them never leaves another's effect resetting it back to
+  // the default in a later pass.
   useEffect(() => {
     mapRef.current?.setOptions({
-      draggableCursor: dropMode || drawMode ? "crosshair" : null,
+      draggableCursor: dropMode || drawMode || cameraMode ? "crosshair" : null,
     });
-  }, [dropMode, drawMode, mapsStatus]);
+  }, [dropMode, drawMode, cameraMode, mapsStatus]);
 
   // Click-to-place mode: a map-click listener that hands the clicked coordinates
   // back to the parent (which reverse-geocodes them into a pending pin). The
@@ -428,6 +504,17 @@ export function MapCanvas({
     });
     return () => listener.remove();
   }, [dropMode, mapsStatus]);
+
+  // The same for add-camera mode. Its own listener rather than a flag inside the
+  // one above, so neither mode can ever place the other's marker.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !cameraMode) return;
+    const listener = map.addListener("click", (event: google.maps.MapMouseEvent) => {
+      if (event.latLng) cameraAddRef.current(event.latLng.lat(), event.latLng.lng());
+    });
+    return () => listener.remove();
+  }, [cameraMode, mapsStatus]);
 
   // The map container grows when the setup sidebar is hidden. Refresh Google
   // Maps after the layout transition and preserve the current geographic view.
@@ -708,7 +795,7 @@ export function MapCanvas({
           editable: true,
           // Non-clickable while placing/drawing so a click inside an area falls
           // through to the map instead of being swallowed by the polygon.
-          clickable: !dropMode && !drawMode,
+          clickable: !dropMode && !drawMode && !cameraMode,
         });
         applyPolygonStyle(overlay, polygon.id === selectedPolygonId);
         attachPolygonListeners(polygon.id, overlay);
@@ -757,16 +844,130 @@ export function MapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPolygonId, polygons, mapsStatus]);
 
+  /**
+   * Reconcile camera markers with the cameras array — the same bargain the pins
+   * make: a marker is created or removed only as an id appears or disappears,
+   * and an existing one is moved in place so a live drag is never interrupted.
+   */
+  function syncCameras() {
+    const map = mapRef.current;
+    if (!map) return;
+    const markers = cameraMarkersRef.current;
+    const seen = new Set<string>();
+    const onDark = labelOnDark(mapTheme, mapView);
+
+    for (const camera of cameras) {
+      seen.add(camera.id);
+      const existing = markers.get(camera.id);
+      if (!existing) {
+        const marker = new google.maps.Marker({
+          position: { lat: camera.lat, lng: camera.lon },
+          map,
+          draggable: true,
+          icon: cameraMarkerIcon(),
+          label: pinMarkerLabel(camera.name, onDark),
+          title: camera.name,
+        });
+        // Reported during the drag as well as at the end, so the marker and the
+        // stored position never disagree while it is being moved.
+        const report = () => {
+          const position = marker.getPosition();
+          if (position) cameraDragRef.current(camera.id, position.lat(), position.lng());
+        };
+        marker.addListener("drag", report);
+        marker.addListener("dragend", report);
+        marker.addListener("click", () => cameraSelectRef.current(camera.id));
+        markers.set(camera.id, marker);
+      } else {
+        existing.setLabel(pinMarkerLabel(camera.name, onDark));
+        existing.setTitle(camera.name);
+        const position = existing.getPosition();
+        if (
+          position &&
+          (Math.abs(position.lat() - camera.lat) > 1e-9 ||
+            Math.abs(position.lng() - camera.lon) > 1e-9)
+        ) {
+          existing.setPosition({ lat: camera.lat, lng: camera.lon });
+        }
+      }
+    }
+
+    for (const [id, marker] of markers) {
+      if (!seen.has(id)) {
+        google.maps.event.clearInstanceListeners(marker);
+        marker.setMap(null);
+        markers.delete(id);
+      }
+    }
+  }
+
+  // The name chips follow the basemap, so a theme or view change repaints them
+  // here rather than needing a pass of its own — the sync is cheap.
+  useEffect(() => {
+    syncCameras();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cameras, mapTheme, mapView, mapsStatus]);
+
+  // A picked camera wears the same traced red border a picked pin does — the
+  // same code, the same red, so the two read as one state. The icon itself is
+  // Google Earth's own PNG and must not be restyled; the border only has to
+  // peek out from behind it.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const border = (cameraSelectionRef.current ??= new google.maps.Marker({
+      clickable: false,
+      // Directly below the marker it outlines — see markerZ() for why "behind
+      // everything" cannot be expressed as a small number here.
+      zIndex: markerZ().border,
+    }));
+    // Which is also why the picked camera has to be lifted explicitly: left on
+    // Google's latitude ordering it would sit behind its own border.
+    for (const [id, marker] of cameraMarkersRef.current) {
+      marker.setZIndex(id === selectedCameraId ? markerZ().selected : undefined);
+    }
+    const camera = cameras.find((c) => c.id === selectedCameraId);
+    if (!camera) {
+      border.setMap(null);
+      return;
+    }
+    // Every camera wears the one icon, so this is traced once for the session
+    // and settles in the same frame from the second pick onwards.
+    let stale = false;
+    void pinBorderFor(CAMERA_ICON_URL, CAMERA_ICON_PX).then((built) => {
+      if (stale || !built) return;
+      border.setIcon({
+        url: built.url,
+        scaledSize: new google.maps.Size(built.width, built.height),
+        anchor: new google.maps.Point(built.anchorX, built.anchorY),
+      });
+      border.setPosition({ lat: camera.lat, lng: camera.lon });
+      border.setMap(map);
+    });
+    return () => {
+      stale = true;
+    };
+  }, [selectedCameraId, cameras, mapsStatus]);
+
   // Clicking bare map clears the pick, the same way clicking off a selection
   // does anywhere else. Only bound while something is picked, and never in the
   // click-driven modes, whose own listeners own the map click. Marker and
   // polygon clicks are their own events and never reach this one.
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || (!selectedPolygonId && !selectedPinId) || dropMode || drawMode) return;
+    const picked = selectedPolygonId || selectedPinId || selectedCameraId;
+    if (!map || !picked || dropMode || drawMode || cameraMode) return;
     const listener = map.addListener("click", () => selectionClearRef.current());
     return () => listener.remove();
-  }, [selectedPolygonId, selectedPinId, dropMode, drawMode, mapsStatus]);
+  }, [
+    selectedPolygonId,
+    selectedPinId,
+    selectedCameraId,
+    dropMode,
+    drawMode,
+    cameraMode,
+    mapsStatus,
+  ]);
 
   // A picked pin wears a red border, the same red the picked area wears so both
   // read as one state. It is a marker of its own, sat behind the pin: the pin's
@@ -797,6 +998,7 @@ export function MapCanvas({
       if (stale || !built) return;
       border.setIcon({
         url: built.url,
+        scaledSize: new google.maps.Size(built.width, built.height),
         anchor: new google.maps.Point(built.anchorX, built.anchorY),
       });
       border.setPosition(position);
@@ -810,14 +1012,15 @@ export function MapCanvas({
     // run. It also covers a pin being retyped into a different pushpin colour.
   }, [selectedPinId, pins, defaultOtherKey, mapsStatus]);
 
-  // Placing a pin or tracing a new area must be able to click "through" existing
-  // areas, so their fills stop intercepting clicks while either mode is active.
-  // Vertex handles stay draggable throughout — only body clicks are gated.
+  // Placing a pin or a camera, or tracing a new area, must be able to click
+  // "through" existing areas, so their fills stop intercepting clicks while any
+  // of those modes is active. Vertex handles stay draggable throughout — only
+  // body clicks are gated.
   useEffect(() => {
     polygonOverlaysRef.current.forEach((overlay) =>
-      overlay.setOptions({ clickable: !dropMode && !drawMode }),
+      overlay.setOptions({ clickable: !dropMode && !drawMode && !cameraMode }),
     );
-  }, [dropMode, drawMode, mapsStatus]);
+  }, [dropMode, drawMode, cameraMode, mapsStatus]);
 
   // Tear down the in-progress ring and its preview overlays.
   function clearDraft() {
@@ -1231,9 +1434,14 @@ export function MapCanvas({
     if (pulseDelayRef.current !== null) window.clearTimeout(pulseDelayRef.current);
     pulseCircleRef.current?.setMap(null);
     selectionBorderRef.current?.setMap(null);
+    cameraSelectionRef.current?.setMap(null);
     polygonOverlaysRef.current.forEach((overlay) => {
       google.maps.event.clearInstanceListeners(overlay);
       overlay.setMap(null);
+    });
+    cameraMarkersRef.current.forEach((marker) => {
+      google.maps.event.clearInstanceListeners(marker);
+      marker.setMap(null);
     });
     draftLineRef.current?.setMap(null);
     draftDotsRef.current.forEach((dot) => dot.setMap(null));

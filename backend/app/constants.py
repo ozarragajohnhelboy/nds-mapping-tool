@@ -112,3 +112,17 @@ SOURCE_PIN_FALLBACK_KEY = "ylw"
 # http:// (not https) on purpose: matches v3 output byte-for-byte and is what
 # Google Earth expects in stock style URLs.
 PUSHPIN_URL = "http://maps.google.com/mapfiles/kml/pushpin/{key}-pushpin.png"
+
+# Camera markers use Google Earth's own stock "movies" shape — the same icon the
+# Icon picker offers there — so an exported camera draws in Google Earth Pro as
+# the icon it was placed with, with no dependency on anything we host.
+CAMERA_ICON_URL = "http://maps.google.com/mapfiles/kml/shapes/movies.png"
+# Scale and anchor exactly as Google Earth Pro writes them when a placemark is
+# given this icon from its own Icon picker — bottom-centre (a KML hotSpot is
+# measured from the lower-left, so y=0 is the foot of the image), which stands
+# the camera on its point the same way a pushpin stands on its tip.
+CAMERA_ICON_SCALE = "1.2"
+CAMERA_ICON_HOTSPOT = '<hotSpot x="0.5" y="0" xunits="fraction" yunits="fraction"/>'
+# ExtendedData key marking a placemark as a camera of ours. Written by the
+# builder, read by the parser — here so the two can never drift apart on it.
+CAMERA_MARKER = "ndsMappingToolCamera"

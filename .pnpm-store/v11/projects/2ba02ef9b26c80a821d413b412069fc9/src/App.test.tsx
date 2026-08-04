@@ -1,8 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import App, { isTextEntry } from "./App";
-import type { AppConfig, ServerPin } from "./types";
+import App, { isTextEntry, nextCameraName } from "./App";
+import type { AppConfig, MapCamera, ServerPin } from "./types";
 
 vi.mock("./api", () => ({
   fetchConfig: vi.fn(),
@@ -75,6 +75,7 @@ async function importTwoPins(): Promise<void> {
   vi.mocked(parseFile).mockResolvedValue({
     pins: [serverPin("First Street"), serverPin("Second Street")],
     polygons: [],
+    cameras: [],
     fileName: "study.kmz",
     skipped: 0,
   });
@@ -218,5 +219,37 @@ describe("isTextEntry", () => {
     expect(isTextEntry(null)).toBe(false);
     expect(isTextEntry(window)).toBe(false);
     expect(isTextEntry(document)).toBe(false);
+  });
+});
+
+/**
+ * A camera's name is exported and read in Google Earth, so two cameras must
+ * never end up wearing the same one — which counting the list would allow as
+ * soon as one in the middle is deleted.
+ */
+describe("nextCameraName", () => {
+  const cam = (name: string): MapCamera => ({
+    id: name,
+    name,
+    lat: 0,
+    lon: 0,
+    sourceFolder: [],
+  });
+
+  it("starts at one on an empty map", () => {
+    expect(nextCameraName([])).toBe("Camera 1");
+  });
+
+  it("counts on from the highest already placed", () => {
+    expect(nextCameraName([cam("Camera 1"), cam("Camera 2")])).toBe("Camera 3");
+  });
+
+  it("does not hand a number out twice after one in the middle is deleted", () => {
+    expect(nextCameraName([cam("Camera 1"), cam("Camera 3")])).toBe("Camera 4");
+  });
+
+  it("passes over names that carry no number of ours", () => {
+    expect(nextCameraName([cam("SE corner cam"), cam("Camera 2")])).toBe("Camera 3");
+    expect(nextCameraName([cam("Route-66 cam")])).toBe("Camera 1");
   });
 });

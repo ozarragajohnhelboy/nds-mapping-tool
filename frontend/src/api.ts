@@ -1,5 +1,15 @@
 import { authFetch } from "./auth";
-import type { AppConfig, CsvRow, CurrentUser, MapPolygon, Pin, ServerPin, ServerPolygon } from "./types";
+import type {
+  AppConfig,
+  CsvRow,
+  CurrentUser,
+  MapCamera,
+  MapPolygon,
+  Pin,
+  ServerCamera,
+  ServerPin,
+  ServerPolygon,
+} from "./types";
 
 async function fail(response: Response): Promise<never> {
   let detail = `${response.status} ${response.statusText}`;
@@ -18,9 +28,13 @@ export async function fetchConfig(): Promise<AppConfig> {
   return response.json();
 }
 
-export async function parseFile(
-  file: File,
-): Promise<{ pins: ServerPin[]; polygons: ServerPolygon[]; fileName: string; skipped: number }> {
+export async function parseFile(file: File): Promise<{
+  pins: ServerPin[];
+  polygons: ServerPolygon[];
+  cameras: ServerCamera[];
+  fileName: string;
+  skipped: number;
+}> {
   const form = new FormData();
   form.append("file", file);
   const response = await authFetch("/api/parse", { method: "POST", body: form });
@@ -39,16 +53,29 @@ export async function parseCsvFile(file: File): Promise<{ rows: CsvRow[] }> {
 export async function generateKmz(
   pins: Pin[],
   polygons: MapPolygon[],
+  cameras: MapCamera[],
   region: string,
   fileName: string,
 ): Promise<Blob> {
-  // The client-side polygon id is presentation-only — send just the boundary
-  // the backend needs, so the wire contract stays {name, ring}.
+  // The client-side ids are presentation-only — send just what the backend
+  // needs, so the wire contract stays {name, ring} and {name, lat, lon, …}.
   const wirePolygons = polygons.map(({ name, ring }) => ({ name, ring }));
+  const wireCameras = cameras.map(({ name, lat, lon, sourceFolder }) => ({
+    name,
+    lat,
+    lon,
+    sourceFolder,
+  }));
   const response = await authFetch("/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pins, polygons: wirePolygons, region, fileName }),
+    body: JSON.stringify({
+      pins,
+      polygons: wirePolygons,
+      cameras: wireCameras,
+      region,
+      fileName,
+    }),
   });
   if (!response.ok) await fail(response);
   return response.blob();

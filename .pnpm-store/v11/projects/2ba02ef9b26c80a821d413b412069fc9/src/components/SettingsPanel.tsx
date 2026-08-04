@@ -12,7 +12,8 @@ interface Props {
   config: AppConfig;
   region: string;
   fileName: string;
-  pinCount: number;
+  /** Nothing on the map yet — every control here is greyed out until there is. */
+  locked: boolean;
   selectedCount: number;
   generating: boolean;
   successMessage: string;
@@ -27,7 +28,7 @@ export function SettingsPanel({
   config,
   region,
   fileName,
-  pinCount,
+  locked,
   selectedCount,
   generating,
   successMessage,
@@ -40,8 +41,6 @@ export function SettingsPanel({
   const [bulkType, setBulkType] = useState<"" | PinType>("");
   const [bulkColor, setBulkColor] = useState(config.defaultOtherKey);
   const [bulkLabel, setBulkLabel] = useState("");
-
-  const locked = pinCount === 0;
 
   const applyBulk = () => {
     if (!bulkType) return;

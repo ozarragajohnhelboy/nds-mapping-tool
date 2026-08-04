@@ -141,7 +141,7 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
     data = await _read_limited(file)
     filename = _plain_filename(file.filename, "unnamed-upload")
     try:
-        pins, polygons, skipped = parse_upload(filename, data)
+        pins, polygons, cameras, skipped = parse_upload(filename, data)
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _record_file_activity(
@@ -152,7 +152,11 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
         content=data,
     )
     return ParseResponse(
-        pins=pins, polygons=polygons, file_name=filename, skipped=skipped
+        pins=pins,
+        polygons=polygons,
+        cameras=cameras,
+        file_name=filename,
+        skipped=skipped,
     )
 
 
@@ -179,9 +183,11 @@ async def parse_csv(request: Request, file: UploadFile = File(...)) -> ParseCsvR
 @router.post("/generate")
 def generate(payload: GenerateRequest, request: Request) -> Response:
     """Build the KMZ and return it as a download."""
-    if not payload.pins:
-        raise HTTPException(status_code=422, detail="No pins to export.")
-    kmz = build_kmz(payload.pins, payload.polygons)
+    # Pins are the usual content, but a map carrying only cameras or only study
+    # areas is still a map worth a file — only an empty one has nothing to say.
+    if not (payload.pins or payload.cameras or payload.polygons):
+        raise HTTPException(status_code=422, detail="Nothing to export.")
+    kmz = build_kmz(payload.pins, payload.polygons, payload.cameras)
     filename = f"{payload.file_name or 'Output'}.kmz"
     _record_file_activity(
         request,
