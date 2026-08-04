@@ -9,6 +9,11 @@ services:
       USAGE_LOG_PATH: /data/usage_logs.jsonl
     volumes:
       - usage-data:/data
+      # The national pricing map, drawn as a read-only reference layer. Bind-
+      # mounted rather than baked into the image so a pricing change is a file
+      # swap in national_pricing_map/ — the backend re-reads it on the next
+      # request, no rebuild and no restart.
+      - ./national_pricing_map:/app/national_pricing_map:ro
     ports:
       # Optional direct API access (interactive docs at http://localhost:8001/docs).
       # The frontend reaches the backend through nginx, not this port.

@@ -110,6 +110,11 @@ class Settings(BaseSettings):
     # in use, usage logging is the natural first thing to move into the DB.
     usage_log_path: str = "data/usage_logs.jsonl"
 
+    # Folder holding the national pricing map KMZ drawn as a reference layer.
+    # Empty means "look in national_pricing_map/ next to the backend or at the
+    # repo root", which is what both Docker and a local checkout want.
+    reference_layer_dir: str = ""
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

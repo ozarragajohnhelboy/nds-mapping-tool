@@ -7,6 +7,7 @@ import type { AppConfig, MapCamera, ServerPin } from "./types";
 vi.mock("./api", () => ({
   fetchConfig: vi.fn(),
   fetchCurrentUser: vi.fn(async () => null),
+  fetchReferenceLayer: vi.fn(async () => null),
   parseFile: vi.fn(),
   parseCsvFile: vi.fn(),
   generateKmz: vi.fn(),
@@ -22,7 +23,7 @@ vi.mock("./maps", () => ({
   }),
 }));
 
-import { fetchConfig, parseFile } from "./api";
+import { fetchConfig, fetchReferenceLayer, parseFile } from "./api";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -307,6 +308,101 @@ describe("isTextEntry", () => {
     expect(isTextEntry(null)).toBe(false);
     expect(isTextEntry(window)).toBe(false);
     expect(isTextEntry(document)).toBe(false);
+  });
+});
+
+/**
+ * The national pricing map is a backdrop, not part of the map being built. The
+ * promises it has to keep are that it costs nothing until somebody asks for it,
+ * that it survives a reload, and — above all — that it never becomes the user's
+ * content. The last one is structural: the layer is held outside `doc`, so the
+ * export and the undo history cannot see it. These check the visible half.
+ */
+describe("the national pricing map", () => {
+  const pricingToggle = () => screen.getByRole("button", { name: /Pricing map/ });
+
+  const LAYER = {
+    name: "National Pricing Map updated 3.2.2026",
+    fileName: "pricing.kmz",
+    updatedAt: 1_700_000_000,
+    features: [{ kind: "point" as const, at: [-83.9, 35.9] as [number, number] }],
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(fetchReferenceLayer).mockReset().mockResolvedValue(LAYER);
+  });
+
+  it("is off, and unfetched, until it is asked for", async () => {
+    await renderApp();
+    expect(pricingToggle()).toHaveAttribute("aria-pressed", "false");
+    expect(fetchReferenceLayer).not.toHaveBeenCalled();
+  });
+
+  it("fetches the layer the first time it is switched on", async () => {
+    await renderApp();
+    await userEvent.click(pricingToggle());
+
+    await waitFor(() => expect(fetchReferenceLayer).toHaveBeenCalledTimes(1));
+    expect(pricingToggle()).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps the layer when it is switched off, rather than re-downloading it", async () => {
+    await renderApp();
+    await userEvent.click(pricingToggle());
+    await waitFor(() => expect(fetchReferenceLayer).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(pricingToggle());
+    await userEvent.click(pricingToggle());
+
+    expect(pricingToggle()).toHaveAttribute("aria-pressed", "true");
+    expect(fetchReferenceLayer).toHaveBeenCalledTimes(1);
+  });
+
+  it("remembers being left on", async () => {
+    await renderApp();
+    await userEvent.click(pricingToggle());
+    await waitFor(() => expect(localStorage.getItem("mappingTool_pricingMap")).toBe("true"));
+  });
+
+  it("says so when the folder holds no pricing map", async () => {
+    vi.mocked(fetchReferenceLayer).mockResolvedValue(null);
+    await renderApp();
+
+    await userEvent.click(pricingToggle());
+
+    await screen.findByText(/No pricing map file found/);
+  });
+
+  it("reports a file it cannot read without breaking the map", async () => {
+    vi.mocked(fetchReferenceLayer).mockRejectedValue(new Error("not a readable KMZ"));
+    await renderApp();
+
+    await userEvent.click(pricingToggle());
+
+    await screen.findByText(/Could not load the national pricing map: not a readable KMZ/);
+    // The rest of the map is untouched — the layer was only ever a backdrop —
+    // and the toggle stays live, so switching it off and on retries the fetch.
+    expect(pricingToggle()).toBeEnabled();
+    expect(undoButton()).toBeInTheDocument();
+  });
+
+  it("never becomes part of the map being built", async () => {
+    await renderApp();
+    await importTwoPins();
+    const namesBefore = pinNames();
+
+    await userEvent.click(pricingToggle());
+    await waitFor(() => expect(fetchReferenceLayer).toHaveBeenCalledTimes(1));
+    await userEvent.click(pricingToggle());
+
+    // Switching a backdrop on and off is not an edit: it leaves no undo step
+    // and adds nothing to the map. That is the same fact the export relies on —
+    // the layer is held outside the document generateKmz is built from, so
+    // there is no argument it could ride out on.
+    expect(pinNames()).toEqual(namesBefore);
+    // Still the import — the toggle added no step of its own on top of it.
+    expect(undoButton()).toHaveAccessibleName("Undo importing study.kmz");
   });
 });
 

@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { buildNames } from "../naming";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
-import type { LatLon, MapCamera, MapPath, MapPolygon, Pin } from "../types";
+import type {
+  LatLon,
+  MapCamera,
+  MapPath,
+  MapPolygon,
+  Pin,
+  ReferenceFeature,
+  ReferenceLayer,
+} from "../types";
 import { CAMERA_ICON_URL, pinIconUrl } from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
 
@@ -17,6 +25,14 @@ interface Props {
   paths: MapPath[];
   /** Camera markers: placed on the map or parsed from an upload. */
   cameras: MapCamera[];
+  /**
+   * The national pricing map, drawn as a backdrop when it is switched on. Read
+   * only — every overlay it produces is unclickable and undraggable, sits below
+   * the user's own content, and is kept in its own refs so no sync, selection or
+   * export path can reach it.
+   */
+  referenceLayer: ReferenceLayer | null;
+  showReferenceLayer: boolean;
   defaultOtherKey: string;
   /** The map's own light/dark setting — independent of the workspace theme. */
   mapTheme: "light" | "dark";
@@ -317,6 +333,105 @@ function pinMarkerLabel(name: string, onDark: boolean): google.maps.MarkerLabel 
   };
 }
 
+/* ── The national pricing map ────────────────────────────────────────────────
+ *
+ * A read-only backdrop: reference geometry the analyst needs to see their pins
+ * against, drawn from the KMZ in national_pricing_map/. Everything below builds
+ * plain Google Maps overlays that are unclickable and undraggable, so the layer
+ * can never intercept a click meant for the map or for the user's own work.
+ */
+
+type ReferenceOverlay = google.maps.Polygon | google.maps.Polyline | google.maps.Marker;
+
+// Below every overlay the user owns. Google Maps stacks polygons and polylines
+// on this index, so a pricing tier can never cover a study area drawn over it.
+const REFERENCE_Z = -1000;
+// Google Earth draws the pricing tiers as solid washes stacked several deep.
+// That works there because nothing else is on the map; here the user's own pins
+// and areas have to stay readable through them, so the fills are damped to this
+// fraction of what the KML asks for. The outlines keep their own opacity — they
+// are what makes a tier boundary legible.
+const REFERENCE_FILL_DAMPING = 0.5;
+// Names in this layer are reference text, not the user's labels: smaller and
+// lighter than a pin's chip so the two never compete for the same read.
+const REFERENCE_LABEL_FONT_SIZE = "11px";
+
+function referenceLabel(name: string, onDark: boolean): google.maps.MarkerLabel {
+  return {
+    text: name,
+    color: onDark ? "#e8f0ed" : "#2c3b36",
+    fontSize: REFERENCE_LABEL_FONT_SIZE,
+    fontWeight: "600",
+    className: onDark
+      ? "reference-map-label reference-map-label--dark"
+      : "reference-map-label",
+  };
+}
+
+/** One feature -> the overlay that draws it, or null when it has no geometry. */
+function buildReferenceOverlay(
+  feature: ReferenceFeature,
+  onDark: boolean,
+): ReferenceOverlay | null {
+  const style = feature.style ?? {};
+  // A KML circle carries no stroke of its own when the file draws the outline as
+  // a separate LineString twin; falling back to the fill colour keeps the shape
+  // from disappearing into the basemap when it does.
+  const strokeColor = style.strokeColor ?? style.fillColor ?? "#888888";
+  const strokeOpacity = style.strokeOpacity ?? 1;
+  const strokeWeight = style.strokeWeight ?? 1.5;
+
+  if (feature.kind === "polygon") {
+    return new google.maps.Polygon({
+      // Ring one is the boundary; any after it are holes, which is what KML's
+      // innerBoundaryIs means and what Google Maps reads extra paths as.
+      paths: feature.rings.map((ring) => ring.map(([lng, lat]) => ({ lat, lng }))),
+      strokeColor,
+      strokeOpacity,
+      strokeWeight,
+      fillColor: style.fillColor ?? strokeColor,
+      fillOpacity: (style.fillOpacity ?? 0.25) * REFERENCE_FILL_DAMPING,
+      clickable: false,
+      editable: false,
+      draggable: false,
+      zIndex: REFERENCE_Z,
+    });
+  }
+
+  if (feature.kind === "line") {
+    return new google.maps.Polyline({
+      path: feature.path.map(([lng, lat]) => ({ lat, lng })),
+      strokeColor,
+      strokeOpacity,
+      strokeWeight,
+      clickable: false,
+      editable: false,
+      draggable: false,
+      zIndex: REFERENCE_Z,
+    });
+  }
+
+  const [lng, lat] = feature.at;
+  const icon = style.icon;
+  return new google.maps.Marker({
+    position: { lat, lng },
+    // Google Earth's paddle and pushpin icons are 64px; drawn at their native
+    // size they would tower over the user's pins, which is the wrong order of
+    // importance for a backdrop.
+    icon: icon
+      ? { url: icon, scaledSize: new google.maps.Size(22, 22), anchor: new google.maps.Point(11, 22) }
+      : undefined,
+    label: feature.name && !style.hideLabel ? referenceLabel(feature.name, onDark) : undefined,
+    title: feature.name,
+    clickable: false,
+    draggable: false,
+    optimized: true,
+    // Markers use their own stacking range, so this only orders the layer
+    // against itself — the user's pins are pushed above it by markerZ().
+    zIndex: 1,
+  });
+}
+
 const googleMapType = (view: "roadmap" | "satellite"): google.maps.MapTypeId =>
   view === "satellite"
     ? google.maps.MapTypeId.HYBRID
@@ -350,6 +465,8 @@ export function MapCanvas({
   polygons,
   paths,
   cameras,
+  referenceLayer,
+  showReferenceLayer,
   defaultOtherKey,
   mapTheme,
   mapView,
@@ -400,6 +517,14 @@ export function MapCanvas({
   const pathOverlaysRef = useRef(new Map<string, google.maps.Polyline>());
   // Camera markers, keyed by camera id — reconciled the same way the pins are.
   const cameraMarkersRef = useRef(new Map<string, google.maps.Marker>());
+  // The national pricing map's overlays. Built once from the fetched layer and
+  // then only shown or hidden: it runs to a few hundred thousand vertices, and
+  // rebuilding that on every toggle is the difference between an instant switch
+  // and a visible stall. Kept apart from every other ref above so the sync,
+  // selection and delete paths cannot see it — the layer is a backdrop, and the
+  // only thing that ever happens to it is setMap(map) or setMap(null).
+  const referenceOverlaysRef = useRef<ReferenceOverlay[]>([]);
+  const referenceKeyRef = useRef<string>("");
   // The ring drawn behind the picked camera. One marker, moved about.
   const cameraSelectionRef = useRef<google.maps.Marker | null>(null);
   // In-progress polygon being traced in draw mode: the committed corners plus
@@ -899,6 +1024,56 @@ export function MapCanvas({
     syncPolygons();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [polygons, mapsStatus]);
+
+  /**
+   * Draw (or put away) the national pricing map.
+   *
+   * Building runs once per file: the layer is well over a thousand shapes, so
+   * the overlays are kept alive across a toggle and only attached to or detached
+   * from the map. `updatedAt` is the file's mtime, which is what makes a
+   * dropped-in replacement rebuild and nothing else does.
+   *
+   * Nothing here touches the pins, the areas, the paths or the cameras — this
+   * effect only ever reads `referenceLayer` and writes `referenceOverlaysRef`,
+   * which is the whole reason turning the layer on cannot disturb the map the
+   * user is working on.
+   */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const key = referenceLayer ? `${referenceLayer.fileName}@${referenceLayer.updatedAt}` : "";
+    if (key !== referenceKeyRef.current) {
+      referenceOverlaysRef.current.forEach((overlay) => overlay.setMap(null));
+      referenceOverlaysRef.current = referenceLayer
+        ? referenceLayer.features
+            .map((feature) => buildReferenceOverlay(feature, labelOnDark(mapTheme, mapView)))
+            .filter((overlay): overlay is ReferenceOverlay => overlay !== null)
+        : [];
+      referenceKeyRef.current = key;
+    }
+
+    const target = showReferenceLayer ? map : null;
+    referenceOverlaysRef.current.forEach((overlay) => {
+      if (overlay.getMap() !== target) overlay.setMap(target);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [referenceLayer, showReferenceLayer, mapsStatus]);
+
+  // The layer's names are themed off the basemap like the pins' are, so a theme
+  // or view change has to repaint them. Only the markers carry text.
+  useEffect(() => {
+    if (!showReferenceLayer) return;
+    const onDark = labelOnDark(mapTheme, mapView);
+    referenceOverlaysRef.current.forEach((overlay) => {
+      if (!(overlay instanceof google.maps.Marker)) return;
+      const label = overlay.getLabel();
+      if (label && typeof label !== "string") {
+        overlay.setLabel(referenceLabel(label.text ?? "", onDark));
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapTheme, mapView, showReferenceLayer, referenceLayer, mapsStatus]);
 
   /**
    * Frame areas, paths and cameras when they arrive with no pins to drive the
@@ -1625,6 +1800,7 @@ export function MapCanvas({
       google.maps.event.clearInstanceListeners(marker);
       marker.setMap(null);
     });
+    referenceOverlaysRef.current.forEach((overlay) => overlay.setMap(null));
     draftLineRef.current?.setMap(null);
     draftDotsRef.current.forEach((dot) => dot.setMap(null));
     streetViewDotsRef.current.forEach((dot) => dot.setMap(null));

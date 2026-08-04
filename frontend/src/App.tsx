@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
+import {
+  fetchConfig,
+  fetchCurrentUser,
+  fetchReferenceLayer,
+  generateKmz,
+  parseCsvFile,
+  parseFile,
+  postUsage,
+} from "./api";
 import { useMapHistory, withCameras, withPaths, withPins, withPolygons } from "./history";
 import { loadGoogleMaps } from "./maps";
 import { buildAppNames, buildNames, countByType } from "./naming";
@@ -19,6 +27,7 @@ import type {
   PendingPlace,
   Pin,
   PinType,
+  ReferenceLayer,
 } from "./types";
 import {
   newCamera,
@@ -47,6 +56,7 @@ import {
   IconChevronLeft,
   IconChevronRight,
   IconDownload,
+  IconLayers,
   IconList,
   IconLock,
   IconMoon,
@@ -69,6 +79,7 @@ const THEME_KEY = "mappingTool_theme";
 const MAP_THEME_KEY = "mappingTool_mapTheme";
 const MAP_VIEW_KEY = "mappingTool_mapView";
 const SIDEBAR_KEY = "mappingTool_sidebarCollapsed";
+const PRICING_MAP_KEY = "mappingTool_pricingMap";
 
 const initialTheme = (): Theme => {
   const saved = localStorage.getItem(THEME_KEY);
@@ -90,6 +101,11 @@ const initialMapView = (): MapView =>
 
 const initialSidebarCollapsed = (): boolean =>
   localStorage.getItem(SIDEBAR_KEY) === "true";
+
+// Whether the national pricing map was left switched on. Remembered because it
+// is a way of working, not a one-off look: somebody checking pins against tiers
+// wants it up every session, and it costs a fetch to turn back on.
+const initialPricingMap = (): boolean => localStorage.getItem(PRICING_MAP_KEY) === "true";
 
 interface UploadState {
   loaded: boolean;
@@ -215,6 +231,19 @@ export default function App() {
   const [selectedCameraId, setSelectedCameraId] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
 
+  // The national pricing map: a reference backdrop, not part of the document
+  // above. It lives outside `doc` on purpose — that is what keeps it out of the
+  // undo history and out of the export, which only ever serialise `doc`.
+  const [pricingMapOn, setPricingMapOn] = useState(initialPricingMap);
+  const [pricingMap, setPricingMap] = useState<ReferenceLayer | null>(null);
+  const [pricingMapState, setPricingMapState] = useState<"idle" | "loading" | "missing" | "error">(
+    "idle",
+  );
+  const [pricingMapError, setPricingMapError] = useState("");
+  // Whether the one fetch has been started. See the effect below for why this
+  // cannot be derived from pricingMapState.
+  const pricingMapFetchedRef = useRef(false);
+
   const [mapsStatus, setMapsStatus] = useState<MapsStatus>("loading");
   const [mapsError, setMapsError] = useState("");
   const [searchClearSignal, setSearchClearSignal] = useState(0);
@@ -299,6 +328,49 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(SIDEBAR_KEY, String(sidebarCollapsed));
   }, [sidebarCollapsed]);
+
+  useEffect(() => {
+    localStorage.setItem(PRICING_MAP_KEY, String(pricingMapOn));
+  }, [pricingMapOn]);
+
+  // Fetch the pricing map the first time it is switched on, and keep it after
+  // that — it is a few hundred KB that changes a few times a year, so switching
+  // it back off should not throw it away only to re-download it a minute later.
+  //
+  // A ref rather than a state guard: the effect writes the very state it would
+  // have to read, so anything derived from that state re-runs it. The ref is
+  // cleared again on failure, which is what makes toggling off and back on the
+  // natural way to retry a fetch that did not land.
+  useEffect(() => {
+    if (!pricingMapOn || pricingMapFetchedRef.current) return;
+    pricingMapFetchedRef.current = true;
+    setPricingMapState("loading");
+    setPricingMapError("");
+    fetchReferenceLayer()
+      .then((layer) => {
+        if (!layer) {
+          setPricingMapState("missing");
+          return;
+        }
+        setPricingMap(layer);
+        setPricingMapState("idle");
+      })
+      .catch((err: unknown) => {
+        pricingMapFetchedRef.current = false;
+        setPricingMapState("error");
+        setPricingMapError(errText(err));
+        toast("error", `Could not load the national pricing map: ${errText(err)}`);
+      });
+  }, [pricingMapOn, toast]);
+
+  // Switching it on with nothing in national_pricing_map/ is worth saying out
+  // loud once — the toggle going quiet would otherwise read as a broken button
+  // rather than as "no pricing map has been put in yet".
+  useEffect(() => {
+    if (pricingMapOn && pricingMapState === "missing") {
+      toast("info", "No pricing map file found in national_pricing_map/.");
+    }
+  }, [pricingMapOn, pricingMapState, toast]);
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 881px)");
@@ -1627,6 +1699,40 @@ export default function App() {
                     </span>
                   </button>
                 )}
+                {/* The national pricing map, laid under the work as a backdrop.
+                    A toggle rather than a tool: it arms nothing and changes
+                    nothing — it only decides whether the tiers are visible
+                    behind the pins, so it never joins the tools menu and never
+                    turns anything else off. */}
+                {!streetViewOpen && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm map-drop-toggle map-pricing-toggle ${
+                      pricingMapOn ? "is-active" : ""
+                    }`}
+                    aria-pressed={pricingMapOn}
+                    disabled={pricingMapState === "loading"}
+                    title={
+                      pricingMapState === "loading"
+                        ? "Loading the national pricing map…"
+                        : pricingMapState === "missing"
+                          ? "No pricing map file found in national_pricing_map/"
+                          : pricingMapState === "error"
+                            ? `The national pricing map could not be loaded: ${pricingMapError}`
+                            : pricingMapOn
+                              ? `Hide ${pricingMap?.name ?? "the national pricing map"} — reference only, never exported`
+                              : "Show the national pricing map behind your pins — reference only, never exported"
+                    }
+                    onClick={() => setPricingMapOn((was) => !was)}
+                  >
+                    {pricingMapState === "loading" ? (
+                      <IconSpinner size={14} />
+                    ) : (
+                      <IconLayers size={14} />
+                    )}
+                    <span className="map-pricing-label">Pricing map</span>
+                  </button>
+                )}
                 <div className="map-view-toggle" role="group" aria-label="Map view">
                   <button
                     type="button"
@@ -1678,6 +1784,8 @@ export default function App() {
               polygons={polygons}
               paths={paths}
               cameras={cameras}
+              referenceLayer={pricingMap}
+              showReferenceLayer={pricingMapOn}
               defaultOtherKey={config.defaultOtherKey}
               mapTheme={mapTheme}
               mapView={mapView}

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchConfig,
   fetchCurrentUser,
+  fetchReferenceLayer,
   generateKmz,
   parseCsvFile,
   parseFile,
@@ -98,6 +99,34 @@ describe("parseCsvFile", () => {
   it("surfaces a malformed CSV error", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ detail: "No usable rows." }, { status: 400 }));
     await expect(parseCsvFile(new File([""], "x.csv"))).rejects.toThrow("No usable rows.");
+  });
+});
+
+describe("fetchReferenceLayer", () => {
+  it("returns the parsed pricing map", async () => {
+    const layer = {
+      name: "National Pricing Map",
+      fileName: "pricing.kmz",
+      updatedAt: 1_700_000_000,
+      features: [{ kind: "point", at: [-83.9, 35.9] }],
+    };
+    authFetchMock.mockResolvedValue(jsonResponse(layer));
+    await expect(fetchReferenceLayer()).resolves.toMatchObject({ fileName: "pricing.kmz" });
+    expect(authFetchMock).toHaveBeenCalledWith("/api/reference-layer");
+  });
+
+  it("returns null when no file is configured", async () => {
+    // 204, not an error: an empty national_pricing_map/ folder is a state the
+    // toggle reports, not a failure it has to recover from.
+    authFetchMock.mockResolvedValue({ ok: true, status: 204 } as Response);
+    await expect(fetchReferenceLayer()).resolves.toBeNull();
+  });
+
+  it("throws the server's detail message when the file cannot be read", async () => {
+    authFetchMock.mockResolvedValue(
+      jsonResponse({ detail: "pricing.kmz is not a readable KMZ." }, { status: 422 }),
+    );
+    await expect(fetchReferenceLayer()).rejects.toThrow("not a readable KMZ");
   });
 });
 

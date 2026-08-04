@@ -23,6 +23,7 @@ from .database import record_file_activity
 from .kml_io import ParseError, parse_csv_bytes, parse_upload
 from .kmz_builder import build_kmz
 from .models import GenerateRequest, ParseCsvResponse, ParseResponse, UsageEvent
+from .reference_layer import ReferenceLayerError, get_layer
 
 router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
@@ -84,6 +85,34 @@ def config() -> dict:
             for r in REGIONS
         ],
     }
+
+
+@router.get("/reference-layer")
+def reference_layer() -> Response:
+    """The national pricing map, as geometry the browser can draw.
+
+    Reference data only: it is never part of the user's map, so nothing here is
+    editable and nothing here reaches /api/generate. The response is deliberately
+    a plain Response — the payload is a few hundred KB of coordinates and
+    round-tripping it through a Pydantic model would cost more than it checks.
+
+    204 when the folder holds no file: the toggle then reports the layer as
+    unavailable instead of failing, which is the honest reading of "nobody has
+    put a pricing map in yet".
+    """
+    try:
+        payload = get_layer()
+    except ReferenceLayerError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if payload is None:
+        return Response(status_code=204)
+    return Response(
+        content=json.dumps(payload, separators=(",", ":")),
+        media_type="application/json",
+        # The file changes a few times a year, so let the browser keep it for a
+        # session and revalidate rather than re-download it on every reload.
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 async def _read_limited(file: UploadFile) -> bytes:

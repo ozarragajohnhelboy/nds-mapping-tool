@@ -872,6 +872,38 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
    The button's title carries the whole name. */
 .map-delete-label { overflow: hidden; max-width: 20ch; text-overflow: ellipsis; }
 
+/* The national pricing map toggle. It shares .map-drop-toggle's shape with the
+   tools and delete buttons beside it, but not their meaning: this one arms
+   nothing and edits nothing, it only lays company reference tiers under the
+   work. Active it goes amber rather than .map-drop-toggle's pine, which is the
+   app's colour for "a mode is running" — nothing is running here, something is
+   merely being shown. */
+.map-pricing-toggle.is-active { border-color: transparent; background: var(--amber-500); color: var(--pine-900); }
+.map-pricing-toggle.is-active:hover:not(:disabled) { background: var(--amber-400); }
+/* Narrow toolbars drop the word and keep the layers glyph — the tooltip still
+   says what it does, and the row has three other controls competing for width. */
+@media (max-width: 1180px) {
+  .map-pricing-label { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; }
+}
+
+/* Names carried by the pricing map's own markers. Deliberately quieter than
+   .pin-map-label: the user's pins wear an opaque chip and own the foreground,
+   while these are reference text read *through*. Same halo trick, no chip. */
+.reference-map-label {
+  --reference-label-halo: rgba(255, 255, 255, 0.92);
+  white-space: nowrap;
+  text-shadow: 0 1px 0 var(--reference-label-halo), 0 -1px 0 var(--reference-label-halo),
+    1px 0 0 var(--reference-label-halo), -1px 0 0 var(--reference-label-halo);
+}
+.reference-map-label--dark { --reference-label-halo: rgba(9, 17, 15, 0.9); }
+@supports (paint-order: stroke) {
+  .reference-map-label {
+    text-shadow: none;
+    -webkit-text-stroke: 2.5px var(--reference-label-halo);
+    paint-order: stroke fill;
+  }
+}
+
 /* Undo and redo, joined into one control so the pair reads as a single way back
    and forward rather than two unrelated buttons. Redo is icon-only: it is the
    rarer half, and the arrow it carries is the mirror of undo's. */

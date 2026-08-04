@@ -296,6 +296,51 @@ export function withCameraClientId(camera: ServerCamera): MapCamera {
   return { ...camera, sourceFolder: camera.sourceFolder ?? [], id: newId() };
 }
 
+/**
+ * The national pricing map: company reference geometry drawn under the user's
+ * work, parsed from the KMZ in national_pricing_map/ by GET /api/reference-layer.
+ *
+ * Deliberately not a MapPolygon/MapPath: those are the user's map — editable,
+ * undoable, exported. Nothing in this layer is any of those things, and keeping
+ * the types apart is what guarantees it. It cannot reach the export because
+ * generateKmz() only ever sees pins, polygons, paths and cameras.
+ */
+export interface ReferenceStyle {
+  strokeColor?: string;
+  strokeOpacity?: number;
+  strokeWeight?: number;
+  fillColor?: string;
+  fillOpacity?: number;
+  icon?: string;
+  iconScale?: number;
+  /** Google Earth's LabelStyle scale 0 — placed, but its name is not drawn. */
+  hideLabel?: boolean;
+}
+
+/** [lon, lat], the order KML writes and the backend passes straight through. */
+export type ReferencePoint = [number, number];
+
+interface ReferenceFeatureBase {
+  name?: string;
+  /** Folder path from the KML tree, outermost first. */
+  folder?: string[];
+  style?: ReferenceStyle;
+}
+
+export type ReferenceFeature =
+  | (ReferenceFeatureBase & { kind: "point"; at: ReferencePoint })
+  | (ReferenceFeatureBase & { kind: "line"; path: ReferencePoint[] })
+  | (ReferenceFeatureBase & { kind: "polygon"; rings: ReferencePoint[][] });
+
+export interface ReferenceLayer {
+  /** The KML document's own title, shown in the toggle's tooltip. */
+  name: string;
+  fileName: string;
+  /** The source file's mtime — what "updated" means for a swapped-in KMZ. */
+  updatedAt: number;
+  features: ReferenceFeature[];
+}
+
 /** Google Earth stock pushpin, used for both the live map and the exported KMZ. */
 export function pushpinUrl(key: string): string {
   return `https://maps.google.com/mapfiles/kml/pushpin/${key}-pushpin.png`;

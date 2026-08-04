@@ -7,6 +7,7 @@ import type {
   MapPath,
   MapPolygon,
   Pin,
+  ReferenceLayer,
   ServerCamera,
   ServerPath,
   ServerPin,
@@ -26,6 +27,23 @@ async function fail(response: Response): Promise<never> {
 
 export async function fetchConfig(): Promise<AppConfig> {
   const response = await authFetch("/api/config");
+  if (!response.ok) await fail(response);
+  return response.json();
+}
+
+/**
+ * The national pricing map, as geometry to draw behind the user's pins.
+ *
+ * null means the folder holds no file — the toggle then says the layer is
+ * unavailable rather than reporting a failure, which is the honest reading of
+ * "nobody has put a pricing map in national_pricing_map/ yet".
+ *
+ * A few hundred KB over the wire, so callers fetch it once, lazily, the first
+ * time somebody turns the layer on.
+ */
+export async function fetchReferenceLayer(): Promise<ReferenceLayer | null> {
+  const response = await authFetch("/api/reference-layer");
+  if (response.status === 204) return null;
   if (!response.ok) await fail(response);
   return response.json();
 }
