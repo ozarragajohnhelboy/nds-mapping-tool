@@ -3,6 +3,7 @@ import {
   CAMERA_ICON_URL,
   TYPE_ACCENTS,
   newCamera,
+  newPath,
   newPin,
   pinAccentHex,
   pinIconUrl,
@@ -11,6 +12,7 @@ import {
   retypePin,
   withCameraClientId,
   withClientId,
+  withPathClientId,
 } from "./types";
 import type { OtherPreset, Pin, ServerPin } from "./types";
 
@@ -277,6 +279,33 @@ describe("pinAccentHex", () => {
       TYPE_ACCENTS.OTHER,
     );
     expect(pinAccentHex(base({ type: "OTHER" }), [], "blue")).toBe(TYPE_ACCENTS.OTHER);
+  });
+});
+
+describe("paths", () => {
+  const points = [
+    { lat: 41.5, lon: -81.7 },
+    { lat: 41.6, lon: -81.6 },
+  ];
+
+  it("carries the traced points, in order, under the given name", () => {
+    expect(newPath(points, "Path 2")).toMatchObject({ points, name: "Path 2" });
+  });
+
+  it("gives every path an id of its own and no folder to go back to", () => {
+    const path = newPath(points, "Path 1");
+    expect(path.sourceFolder).toEqual([]);
+    expect(path.id).not.toBe(newPath(points, "Path 1").id);
+  });
+
+  it("keeps an uploaded path's folder so the export can put it back", () => {
+    const path = withPathClientId({ name: "Untitled Path", points, sourceFolder: ["CAM"] });
+    expect(path.id).toBeTruthy();
+    expect(path).toMatchObject({ points, sourceFolder: ["CAM"] });
+  });
+
+  it("fills in a missing folder rather than carrying undefined into the export", () => {
+    expect(withPathClientId({ name: "p", points } as never).sourceFolder).toEqual([]);
   });
 });
 

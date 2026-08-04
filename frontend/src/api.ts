@@ -4,9 +4,11 @@ import type {
   CsvRow,
   CurrentUser,
   MapCamera,
+  MapPath,
   MapPolygon,
   Pin,
   ServerCamera,
+  ServerPath,
   ServerPin,
   ServerPolygon,
 } from "./types";
@@ -31,6 +33,7 @@ export async function fetchConfig(): Promise<AppConfig> {
 export async function parseFile(file: File): Promise<{
   pins: ServerPin[];
   polygons: ServerPolygon[];
+  paths: ServerPath[];
   cameras: ServerCamera[];
   fileName: string;
   skipped: number;
@@ -53,13 +56,19 @@ export async function parseCsvFile(file: File): Promise<{ rows: CsvRow[] }> {
 export async function generateKmz(
   pins: Pin[],
   polygons: MapPolygon[],
+  paths: MapPath[],
   cameras: MapCamera[],
   region: string,
   fileName: string,
 ): Promise<Blob> {
   // The client-side ids are presentation-only — send just what the backend
-  // needs, so the wire contract stays {name, ring} and {name, lat, lon, …}.
+  // needs: the geometry, plus the folder each shape has to be put back into.
   const wirePolygons = polygons.map(({ name, ring }) => ({ name, ring }));
+  const wirePaths = paths.map(({ name, points, sourceFolder }) => ({
+    name,
+    points,
+    sourceFolder,
+  }));
   const wireCameras = cameras.map(({ name, lat, lon, sourceFolder }) => ({
     name,
     lat,
@@ -72,6 +81,7 @@ export async function generateKmz(
     body: JSON.stringify({
       pins,
       polygons: wirePolygons,
+      paths: wirePaths,
       cameras: wireCameras,
       region,
       fileName,

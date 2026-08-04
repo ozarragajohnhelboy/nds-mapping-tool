@@ -78,6 +78,20 @@ class MapPolygon(CamelModel):
     ring: list[LatLon]
 
 
+class MapPath(CamelModel):
+    """An open line drawn on the map — Google Earth's "Add Path".
+
+    A polygon's ring closes and encloses an area; a path does neither. It is a
+    route, a kerb line, a run of cable: two points are enough for one, and the
+    last point never joins back to the first.
+    """
+    name: str = ""
+    points: list[LatLon]
+    # Folder path the line sat in when it arrived, as for pins and cameras, so
+    # a client's own tree survives the round trip. Empty for paths drawn here.
+    source_folder: list[str] = Field(default_factory=list)
+
+
 class MapCamera(CamelModel):
     """A camera location marked on the map.
 
@@ -99,6 +113,7 @@ class MapCamera(CamelModel):
 class ParseResponse(CamelModel):
     pins: list[Pin]
     polygons: list[MapPolygon] = Field(default_factory=list)
+    paths: list[MapPath] = Field(default_factory=list)
     cameras: list[MapCamera] = Field(default_factory=list)
     file_name: str
     skipped: int = 0  # placemarks without a usable Point/coordinates
@@ -120,7 +135,8 @@ class GenerateRequest(CamelModel):
     # Study-area polygons to preserve verbatim in the export — whether drawn by
     # the user on the map or carried in from a prior upload.
     polygons: list[MapPolygon] = Field(default_factory=list)
-    # Camera markers, likewise carried through verbatim.
+    # Paths and camera markers, likewise carried through verbatim.
+    paths: list[MapPath] = Field(default_factory=list)
     cameras: list[MapCamera] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE

@@ -672,6 +672,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .dot-source { background: #8a93a6; }
 /* Drawn/imported study-area polygons — matches the map's amber outline. */
 .dot-area { background: #e7ad4a; }
+/* Drawn/imported paths — green, matching the line drawn on the map. */
+.dot-path { background: #2ecc71; }
 /* Camera markers — the yellow of Google Earth's own movie-camera icon. */
 .dot-camera { background: #f5d020; }
 

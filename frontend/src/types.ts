@@ -64,6 +64,27 @@ export interface MapPolygon {
 export type ServerPolygon = Omit<MapPolygon, "id">;
 
 /**
+ * An open line drawn on the map — Google Earth's "Add Path".
+ *
+ * A polygon's ring closes and encloses an area; a path does neither. It is a
+ * route, a kerb line, a run of cable: two points make one, and the last never
+ * joins back to the first.
+ */
+export interface MapPath {
+  /** Client-side id for React keys and overlay reconciliation (not sent to the backend). */
+  id: string;
+  name: string;
+  points: LatLon[];
+  /** Folder path this line sat in in the file it was uploaded from. Carried
+   *  into the export so a client gets their own folder tree back. Empty for
+   *  paths drawn in the app. */
+  sourceFolder: string[];
+}
+
+/** Path as returned by POST /api/parse (no client id yet). */
+export type ServerPath = Omit<MapPath, "id">;
+
+/**
  * A camera marked on the map.
  *
  * Deliberately not a Pin: a camera is a piece of field equipment, not a study
@@ -253,6 +274,16 @@ export function newPolygon(ring: LatLon[], name: string): MapPolygon {
 /** Attach a client id to a polygon parsed from an uploaded KMZ/KML. */
 export function withPolygonClientId(polygon: ServerPolygon): MapPolygon {
   return { ...polygon, id: newId() };
+}
+
+/** A freshly traced path from its clicked points. */
+export function newPath(points: LatLon[], name: string): MapPath {
+  return { id: newId(), name, points, sourceFolder: [] };
+}
+
+/** Attach a client id to a path parsed from an uploaded KMZ/KML. */
+export function withPathClientId(path: ServerPath): MapPath {
+  return { ...path, sourceFolder: path.sourceFolder ?? [], id: newId() };
 }
 
 /** A freshly placed camera at a clicked point. */

@@ -11,6 +11,12 @@ filename templates can never drift between client and server.
 KML_POLY_FILL = "4d00ffff"
 KML_POLY_BORDER = "ff00ffff"
 
+# Paths (Google Earth's "Add Path") draw as an open green line — green so a
+# route reads apart from the yellow study areas at a glance. KML colors are
+# AABBGGRR, so this is opaque pure green rather than the RRGGBB it looks like.
+KML_PATH_COLOR = "ff00ff00"
+KML_PATH_WIDTH = "3"
+
 DEFAULT_FILENAME_TEMPLATE = "MAP-[mm.dd.yyyy] [client name]- [email subject] [city, state]"
 SOUTH_CENTRAL_FILENAME_TEMPLATE = "MAP_(Firm)_(Client)_(City, State)_(yyyy-mm-dd)_v#"
 

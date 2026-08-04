@@ -1,9 +1,10 @@
 """File parsing: KMZ / KML uploads and CSV bulk-import rows.
 
-- Every <Placemark> containing a <Point> becomes a pin (lines are ignored);
-  document order is preserved.
-- Every <Polygon> outer boundary is carried through as a display-only overlay
-  so uploaded study areas remain visible on the map.
+- Every <Placemark> containing a <Point> becomes a pin; document order is
+  preserved.
+- Every <Polygon> outer boundary is carried through as an editable overlay so
+  uploaded study areas remain visible on the map, and every <LineString> as an
+  editable path, keeping the folder it sat in.
 - A point wearing Google Earth's stock movie-camera icon comes back as a camera
   rather than a pin, whether the app wrote it or somebody placed it in Google
   Earth Pro from the Icon picker. It keeps the folder it sat in, so a client
@@ -31,7 +32,7 @@ from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
 from .constants import CAMERA_MARKER
-from .models import CsvRow, LatLon, MapCamera, MapPolygon, Pin
+from .models import CsvRow, LatLon, MapCamera, MapPath, MapPolygon, Pin
 
 _CSV_HEADER_RE = re.compile(r"street|city|state", re.IGNORECASE)
 _APP_PIN_ID_RE = re.compile(r"^(tmc|atr|other)-pin-\d+$", re.IGNORECASE)
@@ -250,6 +251,20 @@ def _is_camera(placemark: Any, icon_href: str) -> bool:
     return bool(_CAMERA_ICON_RE.search(icon_href))
 
 
+def _coordinates(text: str) -> list[LatLon]:
+    """The "lon,lat,alt lon,lat,alt …" of a <coordinates> element, as points."""
+    points: list[LatLon] = []
+    for token in (text or "").split():
+        parts = token.split(",")
+        try:
+            lon, lat = float(parts[0]), float(parts[1])
+        except (IndexError, ValueError):
+            continue
+        if -180 <= lon <= 180 and -90 <= lat <= 90:
+            points.append(LatLon(lat=lat, lon=lon))
+    return points
+
+
 def _polygon_rings(placemark: Any, name: str) -> list[MapPolygon]:
     """Outer boundary of every <Polygon> in a placemark, as display overlays.
 
@@ -262,19 +277,27 @@ def _polygon_rings(placemark: Any, name: str) -> list[MapPolygon]:
             continue
         # The first <coordinates> under a Polygon is its outer boundary; any
         # later ones are holes, which we deliberately skip.
-        coords_text = _first_child_text(polygon, "coordinates") or ""
-        ring: list[LatLon] = []
-        for token in coords_text.split():
-            parts = token.split(",")
-            try:
-                lon, lat = float(parts[0]), float(parts[1])
-            except (IndexError, ValueError):
-                continue
-            if -180 <= lon <= 180 and -90 <= lat <= 90:
-                ring.append(LatLon(lat=lat, lon=lon))
+        ring = _coordinates(_first_child_text(polygon, "coordinates") or "")
         if len(ring) >= 3:
             polygons.append(MapPolygon(name=name, ring=ring))
     return polygons
+
+
+def _line_strings(placemark: Any, name: str, folder: list[str]) -> list[MapPath]:
+    """Every <LineString> in a placemark, as an editable path.
+
+    Two points is a line; anything shorter is a stray coordinate rather than a
+    route. A <Polygon>'s boundary is a LinearRing, not a LineString, so rings
+    never arrive here by accident.
+    """
+    paths: list[MapPath] = []
+    for line in placemark.iter():
+        if _local(line.tag) != "LineString":
+            continue
+        points = _coordinates(_first_child_text(line, "coordinates") or "")
+        if len(points) >= 2:
+            paths.append(MapPath(name=name, points=points, source_folder=list(folder)))
+    return paths
 
 
 def _read_placemark(
@@ -284,11 +307,13 @@ def _read_placemark(
     icons: dict[str, str],
     pins: list[Pin],
     polygons: list[MapPolygon],
+    paths: list[MapPath],
     cameras: list[MapCamera],
 ) -> int:
-    """Append this placemark's pin, camera and polygons. Returns points skipped."""
+    """Append this placemark's pin, camera, polygons and paths. Returns skipped."""
     raw_name = (_direct_child_text(placemark, "name") or "").strip()
     polygons.extend(_polygon_rings(placemark, raw_name))
+    paths.extend(_line_strings(placemark, raw_name, folder))
     point = next((el for el in placemark.iter() if _local(el.tag) == "Point"), None)
     if point is None:
         return 0  # polygon/line placemarks are not pins
@@ -351,50 +376,34 @@ def _collect(
     icons: dict[str, str],
     pins: list[Pin],
     polygons: list[MapPolygon],
+    paths: list[MapPath],
     cameras: list[MapCamera],
 ) -> int:
     """Walk direct children in document order, carrying the folder path down."""
     skipped = 0
+    collected = {"pins": pins, "polygons": polygons, "paths": paths, "cameras": cameras}
     for child in container:
         tag = _local(child.tag)
         if tag == "Placemark":
-            skipped += _read_placemark(
-                child,
-                folder=folder,
-                icons=icons,
-                pins=pins,
-                polygons=polygons,
-                cameras=cameras,
-            )
+            skipped += _read_placemark(child, folder=folder, icons=icons, **collected)
         elif tag == "Folder":
             child_name = (_direct_child_text(child, "name") or "").strip()
             # An unnamed folder adds no level a reader could see, so its pins
             # are filed against whatever folder encloses it.
-            path = folder + [child_name] if child_name else folder
-            skipped += _collect(
-                child,
-                folder=path,
-                icons=icons,
-                pins=pins,
-                polygons=polygons,
-                cameras=cameras,
-            )
+            nested = folder + [child_name] if child_name else folder
+            skipped += _collect(child, folder=nested, icons=icons, **collected)
         elif tag == "Document":
             # A <Document> is the file, not a folder inside it — its name is the
             # file's own and would only add a level nobody drew.
-            skipped += _collect(
-                child,
-                folder=folder,
-                icons=icons,
-                pins=pins,
-                polygons=polygons,
-                cameras=cameras,
-            )
+            skipped += _collect(child, folder=folder, icons=icons, **collected)
     return skipped
 
 
-def parse_kml_text(text: str) -> tuple[list[Pin], list[MapPolygon], list[MapCamera], int]:
-    """Parse Point placemarks (restoring app state), Polygons and cameras."""
+ParsedFile = tuple[list[Pin], list[MapPolygon], list[MapPath], list[MapCamera], int]
+
+
+def parse_kml_text(text: str) -> ParsedFile:
+    """Parse Point placemarks (restoring app state), Polygons, paths and cameras."""
     try:
         root = fromstring(text)
     except XmlParseError as exc:
@@ -402,6 +411,7 @@ def parse_kml_text(text: str) -> tuple[list[Pin], list[MapPolygon], list[MapCame
 
     pins: list[Pin] = []
     polygons: list[MapPolygon] = []
+    paths: list[MapPath] = []
     cameras: list[MapCamera] = []
     skipped = _collect(
         root,
@@ -409,12 +419,13 @@ def parse_kml_text(text: str) -> tuple[list[Pin], list[MapPolygon], list[MapCame
         icons=_style_icons(root),
         pins=pins,
         polygons=polygons,
+        paths=paths,
         cameras=cameras,
     )
-    return pins, polygons, cameras, skipped
+    return pins, polygons, paths, cameras, skipped
 
 
-def parse_kmz_bytes(data: bytes) -> tuple[list[Pin], list[MapPolygon], list[MapCamera], int]:
+def parse_kmz_bytes(data: bytes) -> ParsedFile:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -433,9 +444,7 @@ def parse_kmz_bytes(data: bytes) -> tuple[list[Pin], list[MapPolygon], list[MapC
     return parse_kml_text(raw.decode("utf-8-sig", errors="replace"))
 
 
-def parse_upload(
-    filename: str, data: bytes
-) -> tuple[list[Pin], list[MapPolygon], list[MapCamera], int]:
+def parse_upload(filename: str, data: bytes) -> ParsedFile:
     """Route an uploaded KMZ/KML file by extension."""
     lower = filename.lower()
     if lower.endswith(".kmz"):

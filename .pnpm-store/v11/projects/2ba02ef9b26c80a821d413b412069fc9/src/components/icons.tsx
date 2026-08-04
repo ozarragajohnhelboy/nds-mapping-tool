@@ -51,6 +51,19 @@ export const IconPolygon = (p: IconProps) =>
     p,
   );
 
+/** An open line through three points — the counterpart to IconPolygon's closed
+ *  ring, matching Google Earth's own Add Path / Add Polygon pairing. */
+export const IconPath = (p: IconProps) =>
+  base(
+    <>
+      <path d="M4 18c4.5 0 3.5-9 8-9s3.5 6.5 8 6.5" />
+      <circle cx="4" cy="18" r="1.6" />
+      <circle cx="12" cy="9" r="1.6" />
+      <circle cx="20" cy="15.5" r="1.6" />
+    </>,
+    p,
+  );
+
 /** A movie camera — the app's stand-in for Google Earth's stock "movies" icon,
  *  which is what a camera marker actually draws with on the map and in the export. */
 export const IconCamera = (p: IconProps) =>

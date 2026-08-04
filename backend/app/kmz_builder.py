@@ -18,10 +18,12 @@ recovery:
   round-trip preserves them, but always under the name "Untitled Polygon". One
   drawn around a pin is written directly after that pin inside its type folder;
   the rest go to a trailing "Polygons" folder.
+- Paths are open LineString placemarks, always named "Untitled Path".
 - Camera markers are point placemarks wearing Google Earth's stock movie-camera
-  icon, under their own names. One uploaded from a client's file goes back into
-  the folder it came in, after that folder's pins; ones placed in the app are
-  gathered in a trailing "Cameras" folder.
+  icon, under their own names.
+- A path or camera uploaded from a client's file goes back into the folder it
+  came in, after that folder's pins; ones created in the app are gathered in a
+  trailing "Paths" / "Cameras" folder.
 - Placemark ids: tmc-pin-001 / atr-pin-001 / other-pin-001 / source-pin-001, …
   numbered per type; camera-001, … for cameras.
 """
@@ -34,6 +36,8 @@ from .constants import (
     CAMERA_ICON_SCALE,
     CAMERA_ICON_URL,
     CAMERA_MARKER,
+    KML_PATH_COLOR,
+    KML_PATH_WIDTH,
     KML_POLY_BORDER,
     KML_POLY_FILL,
     OTHER_PIN_PRESETS,
@@ -41,7 +45,7 @@ from .constants import (
     SOURCE_PIN_FALLBACK_KEY,
 )
 from .geometry import js_num, point_in_ring
-from .models import MapCamera, MapPolygon, Pin
+from .models import MapCamera, MapPath, MapPolygon, Pin
 from .naming import build_names, pad
 
 
@@ -59,6 +63,9 @@ HIDE_BALLOON = "<BalloonStyle><displayMode>hide</displayMode></BalloonStyle>"
 # What every exported study area is called, matching what Google Earth names an
 # unlabelled shape drawn in its own editor.
 POLYGON_EXPORT_NAME = "Untitled Polygon"
+
+# And what an unlabelled path is called, for the same reason.
+PATH_EXPORT_NAME = "Untitled Path"
 
 
 def _icon_style(style_id: str, pushpin_key: str) -> str:
@@ -112,6 +119,20 @@ def _polygon_placemark(polygon: MapPolygon) -> str:
         f"<styleUrl>#mapPoly</styleUrl><Polygon><outerBoundaryIs><LinearRing>"
         f"<coordinates>{ring}</coordinates></LinearRing></outerBoundaryIs>"
         f"</Polygon></Placemark>"
+    )
+
+
+def _path_placemark(path: MapPath) -> str:
+    # An open line, so the coordinates are written exactly as drawn — no closing
+    # point back to the start, which is what would turn it into a ring. Named
+    # like the areas are, after what Google Earth calls one drawn in its own
+    # editor. <tessellate> is what makes the line follow the ground rather than
+    # cutting through a hill, and is what Google Earth writes for its own paths.
+    points = " ".join(f"{js_num(p.lon)},{js_num(p.lat)},0" for p in path.points)
+    return (
+        f"<Placemark><name>{PATH_EXPORT_NAME}</name>"
+        f"<styleUrl>#mapPath</styleUrl><LineString><tessellate>1</tessellate>"
+        f"<coordinates>{points}</coordinates></LineString></Placemark>"
     )
 
 
@@ -202,9 +223,11 @@ def build_kml(
     pins: list[Pin],
     polygons: list[MapPolygon] | None = None,
     cameras: list[MapCamera] | None = None,
+    paths: list[MapPath] | None = None,
 ) -> str:
     polygons = polygons or []
     cameras = cameras or []
+    paths = paths or []
     styles = [
         _icon_style("tmcPin", "ylw"),
         _icon_style("atrPinRed", "red"),
@@ -222,6 +245,11 @@ def build_kml(
             f'<Style id="mapPoly"><LineStyle><color>{KML_POLY_BORDER}</color>'
             f"<width>3</width></LineStyle><PolyStyle><color>{KML_POLY_FILL}</color>"
             f"</PolyStyle>{HIDE_BALLOON}</Style>"
+        )
+    if paths:
+        styles.append(
+            f'<Style id="mapPath"><LineStyle><color>{KML_PATH_COLOR}</color>'
+            f"<width>{KML_PATH_WIDTH}</width></LineStyle>{HIDE_BALLOON}</Style>"
         )
     if cameras:
         styles.append(
@@ -276,16 +304,25 @@ def build_kml(
         else:
             uploaded[path] = uploaded.get(path, "") + placemark
 
-    # A camera that arrived in a folder of the client's own goes back into it,
-    # after that folder's pins — the same promise the pins get, that a file
-    # comes back as the document it was. Cameras placed in the app have no
+    # A path or camera that arrived in a folder of the client's own goes back
+    # into it, after that folder's pins — the same promise the pins get, that a
+    # file comes back as the document it was. Ones drawn in the app have no
     # folder to go back to and are gathered at the end instead.
+    app_paths: list[str] = []
+    for path in paths:
+        placemark = _path_placemark(path)
+        folder = tuple(part for part in path.source_folder if part.strip())
+        if folder:
+            uploaded[folder] = uploaded.get(folder, "") + placemark
+        else:
+            app_paths.append(placemark)
+
     app_cameras: list[str] = []
     for index, camera in enumerate(cameras, start=1):
         placemark = _camera_placemark(f"camera-{pad(index)}", camera)
-        path = tuple(part for part in camera.source_folder if part.strip())
-        if path:
-            uploaded[path] = uploaded.get(path, "") + placemark
+        folder = tuple(part for part in camera.source_folder if part.strip())
+        if folder:
+            uploaded[folder] = uploaded.get(folder, "") + placemark
         else:
             app_cameras.append(placemark)
 
@@ -299,6 +336,9 @@ def build_kml(
     if loose:
         placemarks = "".join(_polygon_placemark(poly) for poly in loose)
         kml += f"<Folder><name>Polygons</name><open>1</open>{placemarks}</Folder>"
+
+    if app_paths:
+        kml += f"<Folder><name>Paths</name><open>1</open>{''.join(app_paths)}</Folder>"
 
     if app_cameras:
         # Their own folder at the end, so the pin tree a client reads top to
@@ -315,9 +355,10 @@ def build_kmz(
     pins: list[Pin],
     polygons: list[MapPolygon] | None = None,
     cameras: list[MapCamera] | None = None,
+    paths: list[MapPath] | None = None,
 ) -> bytes:
     """Zip the KML as doc.kml (stored, like JSZip's default in the macro)."""
-    kml = build_kml(pins, polygons, cameras)
+    kml = build_kml(pins, polygons, cameras, paths)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr("doc.kml", kml)

@@ -75,6 +75,7 @@ async function importTwoPins(): Promise<void> {
   vi.mocked(parseFile).mockResolvedValue({
     pins: [serverPin("First Street"), serverPin("Second Street")],
     polygons: [],
+    paths: [],
     cameras: [],
     fileName: "study.kmz",
     skipped: 0,
@@ -87,6 +88,27 @@ async function importTwoPins(): Promise<void> {
   await screen.findAllByText(/Loaded 2 pins from study.kmz/);
 }
 
+beforeAll(() => {
+  // jsdom implements neither usefully, and App reads both on mount.
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+  Element.prototype.scrollIntoView ??= () => {};
+});
+
+async function renderApp(): Promise<void> {
+  vi.mocked(fetchConfig).mockResolvedValue(CONFIG);
+  render(<App />);
+  await screen.findByText("Build your KMZ");
+}
+
 /**
  * Undo is the map's single way back — a pin deleted, an import that landed on
  * top of existing work, a bulk retype — so it is wired to the whole document
@@ -95,26 +117,7 @@ async function importTwoPins(): Promise<void> {
  * back to.
  */
 describe("undo and redo", () => {
-  beforeAll(() => {
-    // jsdom implements neither usefully, and App reads both on mount.
-    window.matchMedia = ((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      addListener: () => {},
-      removeListener: () => {},
-      dispatchEvent: () => false,
-    })) as unknown as typeof window.matchMedia;
-    Element.prototype.scrollIntoView ??= () => {};
-  });
-
-  beforeEach(async () => {
-    vi.mocked(fetchConfig).mockResolvedValue(CONFIG);
-    render(<App />);
-    await screen.findByText("Build your KMZ");
-  });
+  beforeEach(renderApp);
 
   it("has nothing to walk back on a fresh map", () => {
     expect(undoButton()).toBeDisabled();
@@ -177,6 +180,91 @@ describe("undo and redo", () => {
     field.focus();
     fireEvent.keyDown(field, { key: "z", ctrlKey: true });
     expect(pinNames()).toEqual(["TMC-002"]);
+  });
+});
+
+/**
+ * A client's KMZ routinely carries more than pins: areas, paths and cameras
+ * they drew in Google Earth. All of it has to arrive, and the map has to say
+ * so — an import that quietly drops the paths, or reports "nothing found" over
+ * a file full of them, is the failure worth guarding.
+ */
+describe("importing a file's shapes", () => {
+  beforeEach(renderApp);
+
+  const legend = () => screen.getByLabelText("What's on the map").textContent;
+
+  const upload = (name: string) => {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: { files: [new File(["<kml/>"], name, { type: "application/vnd.google-earth.kmz" })] },
+    });
+  };
+
+  it("brings a client's paths and cameras in alongside the pins", async () => {
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: [serverPin("First Street")],
+      polygons: [],
+      paths: [
+        {
+          name: "Untitled Path",
+          points: [
+            { lat: 40.6, lon: -73.9 },
+            { lat: 40.61, lon: -73.91 },
+          ],
+          sourceFolder: ["CAM"],
+        },
+      ],
+      cameras: [{ name: "CAM-001", lat: 40.6, lon: -73.9, sourceFolder: ["CAM"] }],
+      fileName: "client.kmz",
+      skipped: 0,
+    });
+    upload("client.kmz");
+
+    await screen.findAllByText(/Loaded 1 pin, 1 path, 1 camera from client.kmz/);
+    expect(legend()).toContain("Paths");
+    expect(legend()).toContain("Cameras");
+  });
+
+  // The paths are on the map either way; what this pins down is that the panel
+  // does not call a file it read perfectly well a file it could not read.
+  it("does not call a file of nothing but paths an unreadable one", async () => {
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: [],
+      polygons: [],
+      paths: [
+        {
+          name: "Untitled Path",
+          points: [
+            { lat: 40.6, lon: -73.9 },
+            { lat: 40.61, lon: -73.91 },
+          ],
+          sourceFolder: [],
+        },
+      ],
+      cameras: [],
+      fileName: "routes.kmz",
+      skipped: 0,
+    });
+    upload("routes.kmz");
+
+    await screen.findAllByText(/Loaded 1 path from routes.kmz/);
+    expect(screen.queryByText(/Nothing we can map/)).toBeNull();
+    expect(legend()).toContain("Paths");
+  });
+
+  it("still says so when a file really has nothing in it", async () => {
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: [],
+      polygons: [],
+      paths: [],
+      cameras: [],
+      fileName: "empty.kmz",
+      skipped: 0,
+    });
+    upload("empty.kmz");
+
+    await screen.findByText(/Nothing we can map found in empty.kmz/);
   });
 });
 

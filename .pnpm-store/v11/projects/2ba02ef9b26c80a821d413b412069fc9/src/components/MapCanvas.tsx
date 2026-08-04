@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { buildNames } from "../naming";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
-import type { LatLon, MapCamera, MapPolygon, Pin } from "../types";
+import type { LatLon, MapCamera, MapPath, MapPolygon, Pin } from "../types";
 import { CAMERA_ICON_URL, pinIconUrl } from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
 
@@ -13,6 +13,8 @@ interface Props {
   pins: Pin[];
   /** Editable study-area outlines: drawn on the map or parsed from an upload. */
   polygons: MapPolygon[];
+  /** Editable open lines: drawn on the map or parsed from an upload. */
+  paths: MapPath[];
   /** Camera markers: placed on the map or parsed from an upload. */
   cameras: MapCamera[];
   defaultOtherKey: string;
@@ -23,6 +25,8 @@ interface Props {
   dropMode: boolean;
   /** Draw-polygon mode: click vertices, right-click (or double-click) to finish. */
   drawMode: boolean;
+  /** Draw-path mode: the same gesture, left open instead of closed into a ring. */
+  pathMode: boolean;
   /** Add-camera mode: a map click places a camera at that point. */
   cameraMode: boolean;
   sidebarCollapsed: boolean;
@@ -37,22 +41,32 @@ interface Props {
   onMarkerClick: (id: string) => void;
   /** A newly drawn polygon boundary is ready to become a stored area. */
   onPolygonAdd: (ring: LatLon[]) => void;
+  /** A newly traced open line is ready to become a stored path. */
+  onPathAdd: (points: LatLon[]) => void;
   /** A click in add-camera mode landed: place a camera there. */
   onCameraAdd: (lat: number, lon: number) => void;
   /**
-   * A traced ring was closed off (or abandoned). Draw mode is a one-area arming
-   * step, so the parent turns it back off here rather than leaving the map
-   * primed to start another polygon on the next click.
+   * A trace was finished off (or abandoned). Both drawing modes are one-shape
+   * arming steps, so the parent turns whichever was running back off here
+   * rather than leaving the map primed to start another on the next click.
    */
   onDrawFinish: () => void;
   /** An existing polygon's boundary changed (vertex dragged/inserted/removed). */
   onPolygonChange: (id: string, ring: LatLon[]) => void;
+  /** The same for a path's line. */
+  onPathChange: (id: string, points: LatLon[]) => void;
   /** Delete a whole polygon (right-click its body, or its last removable vertex). */
   onPolygonRemove: (id: string) => void;
+  /** Delete a whole path (right-click its line). */
+  onPathRemove: (id: string) => void;
   /** The area picked out for deletion, drawn highlighted. */
   selectedPolygonId: string | null;
   /** A click picked an area out. */
   onPolygonSelect: (id: string | null) => void;
+  /** The path picked out for deletion, drawn highlighted. */
+  selectedPathId: string | null;
+  /** A click picked a path out. */
+  onPathSelect: (id: string | null) => void;
   /** The pin picked out for deletion, red-bordered on the map. */
   selectedPinId: string | null;
   /** A camera was dragged to a new position (reported continuously). */
@@ -90,6 +104,10 @@ const POLYGON_STROKE = "#e7ad4a";
 const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.
 const POLYGON_SELECTED_STROKE = "#e2574c";
+// Paths are green, so a route reads apart from the amber study areas at a
+// glance. Softer here than the pure green the KML carries, the same way the
+// areas are drawn softer than the yellow they export as.
+const PATH_STROKE = "#2ecc71";
 
 // How far the picked pin's red border stands out from the pushpin, in pixels.
 const SELECTED_PIN_BORDER_PX = 3;
@@ -330,12 +348,14 @@ export function MapCanvas({
   mapsError,
   pins,
   polygons,
+  paths,
   cameras,
   defaultOtherKey,
   mapTheme,
   mapView,
   dropMode,
   drawMode,
+  pathMode,
   cameraMode,
   sidebarCollapsed,
   panelOpen,
@@ -348,12 +368,17 @@ export function MapCanvas({
   onMarkerDragged,
   onMarkerClick,
   onPolygonAdd,
+  onPathAdd,
   onCameraAdd,
   onDrawFinish,
   onPolygonChange,
+  onPathChange,
   onPolygonRemove,
+  onPathRemove,
   selectedPolygonId,
   onPolygonSelect,
+  selectedPathId,
+  onPathSelect,
   selectedPinId,
   onCameraDragged,
   onCameraSelect,
@@ -371,6 +396,8 @@ export function MapCanvas({
   // Editable polygon overlays, keyed by polygon id so a vertex being dragged is
   // reconciled in place instead of being torn down and rebuilt on every edit.
   const polygonOverlaysRef = useRef(new Map<string, google.maps.Polygon>());
+  // The same for paths, which are the identical idea left open.
+  const pathOverlaysRef = useRef(new Map<string, google.maps.Polyline>());
   // Camera markers, keyed by camera id — reconciled the same way the pins are.
   const cameraMarkersRef = useRef(new Map<string, google.maps.Marker>());
   // The ring drawn behind the picked camera. One marker, moved about.
@@ -380,9 +407,9 @@ export function MapCanvas({
   const draftRef = useRef<LatLon[]>([]);
   const draftLineRef = useRef<google.maps.Polyline | null>(null);
   const draftDotsRef = useRef<google.maps.Marker[]>([]);
-  // Whether polygons should have been framed yet — only an import (0 → N with no
+  // Whether the shapes have been framed yet — only an import (0 → N with no
   // pins) fits the camera; interactive drawing/editing never moves it.
-  const polygonsFramedRef = useRef(false);
+  const shapesFramedRef = useRef(false);
   const focusAnimationRef = useRef<number | null>(null);
   const pulseAnimationRef = useRef<number | null>(null);
   const pulseCircleRef = useRef<google.maps.Circle | null>(null);
@@ -400,9 +427,13 @@ export function MapCanvas({
   // Corners of already-stored areas, shown in the panorama for context.
   const polygonDotsRef = useRef<google.maps.Marker[]>([]);
 
-  // Latest polygons for camera-fit math, without re-running marker sync.
+  // Latest shapes for camera-fit math, without re-running marker sync.
   const polygonsRef = useRef(polygons);
   polygonsRef.current = polygons;
+  const pathsRef = useRef(paths);
+  pathsRef.current = paths;
+  const camerasRef = useRef(cameras);
+  camerasRef.current = cameras;
 
   // Keep latest callbacks available to marker listeners without re-binding.
   const dragRef = useRef(onMarkerDragged);
@@ -415,6 +446,14 @@ export function MapCanvas({
   mapClickRef.current = onMapClick;
   const polygonAddRef = useRef(onPolygonAdd);
   polygonAddRef.current = onPolygonAdd;
+  const pathAddRef = useRef(onPathAdd);
+  pathAddRef.current = onPathAdd;
+  const pathChangeRef = useRef(onPathChange);
+  pathChangeRef.current = onPathChange;
+  const pathRemoveRef = useRef(onPathRemove);
+  pathRemoveRef.current = onPathRemove;
+  const pathSelectRef = useRef(onPathSelect);
+  pathSelectRef.current = onPathSelect;
   const cameraAddRef = useRef(onCameraAdd);
   cameraAddRef.current = onCameraAdd;
   const cameraDragRef = useRef(onCameraDragged);
@@ -486,11 +525,12 @@ export function MapCanvas({
   // Every click-to-place mode wants a crosshair. Own the cursor in one place so
   // switching between them never leaves another's effect resetting it back to
   // the default in a later pass.
+  const anyClickMode = dropMode || drawMode || pathMode || cameraMode;
   useEffect(() => {
     mapRef.current?.setOptions({
-      draggableCursor: dropMode || drawMode || cameraMode ? "crosshair" : null,
+      draggableCursor: anyClickMode ? "crosshair" : null,
     });
-  }, [dropMode, drawMode, cameraMode, mapsStatus]);
+  }, [anyClickMode, mapsStatus]);
 
   // Click-to-place mode: a map-click listener that hands the clicked coordinates
   // back to the parent (which reverse-geocodes them into a pending pin). The
@@ -538,16 +578,39 @@ export function MapCanvas({
     return Math.min(330, width * 0.96) / 2;
   };
 
-  function fitAllPins(currentPins: Pin[]) {
-    const map = mapRef.current;
-    if (!map || currentPins.length === 0) return;
+  /**
+   * Bounds around everything the map is holding, or null when it is holding
+   * nothing. Every kind counts: a file that brought only paths, or only
+   * cameras, has to be framed by what it did bring, or it lands off-screen at
+   * the world-view zoom the map opens at and reads as an import that did
+   * nothing.
+   */
+  function contentBounds(currentPins: Pin[]): google.maps.LatLngBounds | null {
     const bounds = new google.maps.LatLngBounds();
-    currentPins.forEach((p) => bounds.extend({ lat: p.lat, lng: p.lon }));
-    polygonsRef.current.forEach((poly) =>
-      poly.ring.forEach((pt) => bounds.extend({ lat: pt.lat, lng: pt.lon })),
-    );
+    let any = false;
+    const extend = (lat: number, lon: number) => {
+      bounds.extend({ lat, lng: lon });
+      any = true;
+    };
+    currentPins.forEach((p) => extend(p.lat, p.lon));
+    polygonsRef.current.forEach((poly) => poly.ring.forEach((pt) => extend(pt.lat, pt.lon)));
+    pathsRef.current.forEach((path) => path.points.forEach((pt) => extend(pt.lat, pt.lon)));
+    camerasRef.current.forEach((camera) => extend(camera.lat, camera.lon));
+    return any ? bounds : null;
+  }
+
+  /**
+   * Frame the map on its whole contents. `tight` says the extent may be a
+   * single point (one pin, one camera) — fitBounds answers those with its
+   * maximum zoom, which is closer than anyone wants, so it is pulled back to
+   * street level.
+   */
+  function fitAllContent(currentPins: Pin[], tight: boolean) {
+    const map = mapRef.current;
+    const bounds = contentBounds(currentPins);
+    if (!map || !bounds) return;
     map.fitBounds(bounds);
-    if (currentPins.length === 1) {
+    if (tight) {
       google.maps.event.addListenerOnce(map, "bounds_changed", () => {
         const zoom = map.getZoom();
         if (zoom !== undefined && zoom > 16) map.setZoom(16);
@@ -689,7 +752,7 @@ export function MapCanvas({
     // the map goes to the new pin rather than zooming out to fit everything.
     // Deletions leave the camera where it is.
     if (newMarkers.length > 1 || (newMarkers.length === 1 && pins.length === 1)) {
-      fitAllPins(pins);
+      fitAllContent(pins, pins.length === 1);
     }
   }
 
@@ -712,8 +775,10 @@ export function MapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapTheme, mapView, mapsStatus]);
 
-  // Read a Google polygon's current boundary back into the app's LatLon shape.
-  function readRing(overlay: google.maps.Polygon): LatLon[] {
+  // Read a Google overlay's current vertices back into the app's LatLon shape.
+  // A polygon and a polyline both keep theirs in an MVCArray behind getPath(),
+  // so everything below serves the areas and the paths alike.
+  function readRing(overlay: google.maps.Polygon | google.maps.Polyline): LatLon[] {
     return overlay
       .getPath()
       .getArray()
@@ -728,20 +793,32 @@ export function MapCanvas({
     );
   }
 
-  // Wire an editable polygon so every boundary change flows back to app state.
+  // Wire an editable overlay so every vertex change flows back to app state.
   // The three MVCArray events cover Google's built-in editing gestures: dragging
   // a vertex (set_at), dragging a mid-edge handle to add one (insert_at), and
   // right-clicking a vertex to drop it (remove_at).
-  function attachPathListeners(id: string, overlay: google.maps.Polygon) {
-    const emit = () => polygonChangeRef.current(id, readRing(overlay));
+  function attachPathListeners(
+    id: string,
+    overlay: google.maps.Polygon | google.maps.Polyline,
+    report: (id: string, points: LatLon[]) => void,
+  ) {
+    const emit = () => report(id, readRing(overlay));
     const path = overlay.getPath();
     path.addListener("set_at", emit);
     path.addListener("insert_at", emit);
     path.addListener("remove_at", emit);
   }
 
+  // Wrapped rather than passed straight through: the ref is what keeps the
+  // latest callback reachable from listeners bound once, and handing over
+  // `.current` here would freeze the one that happened to be live at bind time.
+  const emitPolygonChange = (id: string, ring: LatLon[]) =>
+    polygonChangeRef.current(id, ring);
+  const emitPathChange = (id: string, points: LatLon[]) =>
+    pathChangeRef.current(id, points);
+
   function attachPolygonListeners(id: string, overlay: google.maps.Polygon) {
-    attachPathListeners(id, overlay);
+    attachPathListeners(id, overlay, emitPolygonChange);
     // QGIS-style editing: right-click a vertex to drop it (never below a
     // triangle), or right-click the area's fill to remove the whole polygon.
     // An edge right-click is ignored so a stray click never deletes an area.
@@ -795,7 +872,7 @@ export function MapCanvas({
           editable: true,
           // Non-clickable while placing/drawing so a click inside an area falls
           // through to the map instead of being swallowed by the polygon.
-          clickable: !dropMode && !drawMode && !cameraMode,
+          clickable: !anyClickMode,
         });
         applyPolygonStyle(overlay, polygon.id === selectedPolygonId);
         attachPolygonListeners(polygon.id, overlay);
@@ -804,7 +881,7 @@ export function MapCanvas({
         // setPath swaps the underlying MVCArray, so re-bind its edit listeners.
         google.maps.event.clearInstanceListeners(existing.getPath());
         existing.setPath(polygon.ring.map((pt) => ({ lat: pt.lat, lng: pt.lon })));
-        attachPathListeners(polygon.id, existing);
+        attachPathListeners(polygon.id, existing, emitPolygonChange);
       }
     }
 
@@ -816,24 +893,37 @@ export function MapCanvas({
       }
     }
 
-    // Frame the areas only when they first arrive from an import (no pins to
-    // drive the camera) — never while the user is drawing or editing them.
-    if (polygons.length === 0) {
-      polygonsFramedRef.current = false;
-    } else if (!polygonsFramedRef.current && pins.length === 0 && !drawMode) {
-      const bounds = new google.maps.LatLngBounds();
-      polygons.forEach((polygon) =>
-        polygon.ring.forEach((pt) => bounds.extend({ lat: pt.lat, lng: pt.lon })),
-      );
-      map.fitBounds(bounds);
-      polygonsFramedRef.current = true;
-    }
   }
 
   useEffect(() => {
     syncPolygons();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [polygons, mapsStatus]);
+
+  /**
+   * Frame areas, paths and cameras when they arrive with no pins to drive the
+   * camera — an import of a file that carries only shapes, which would
+   * otherwise be drawn correctly but left off-screen at the world view the map
+   * opens at, looking for all the world like an import that did nothing.
+   *
+   * Only once per set, and never mid-gesture: re-framing while somebody is
+   * tracing or placing would yank the ground out from under the click they are
+   * about to make.
+   */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const shapes = polygons.length + paths.length + cameras.length;
+    if (shapes === 0) {
+      shapesFramedRef.current = false;
+      return;
+    }
+    if (shapesFramedRef.current || pins.length > 0 || anyClickMode) return;
+    // A lone camera is a single point, and a two-point path very nearly one.
+    fitAllContent([], shapes === 1);
+    shapesFramedRef.current = true;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polygons, paths, cameras, pins.length, mapsStatus]);
 
   // Repaint the overlays whenever the pick moves — the previously picked area
   // has to drop back to the normal styling as the new one takes it on.
@@ -843,6 +933,81 @@ export function MapCanvas({
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPolygonId, polygons, mapsStatus]);
+
+  // A path is green where an area is amber, but turns the same red when picked
+  // — one visual language for "this is the thing about to be deleted".
+  function applyPathStyle(overlay: google.maps.Polyline, selected: boolean) {
+    overlay.setOptions({
+      strokeColor: selected ? POLYGON_SELECTED_STROKE : PATH_STROKE,
+      strokeOpacity: selected ? 1 : 0.95,
+      strokeWeight: selected ? 5 : 3,
+      zIndex: selected ? 4 : 3,
+    });
+  }
+
+  // Reconcile editable path overlays with the paths array — the polygon sync's
+  // twin, over a Polyline. Every gesture Google gives an editable polygon it
+  // gives an editable polyline too, so the wiring is shared wholesale.
+  function syncPaths() {
+    const map = mapRef.current;
+    if (!map) return;
+    const overlays = pathOverlaysRef.current;
+    const seen = new Set<string>();
+
+    for (const item of paths) {
+      seen.add(item.id);
+      const existing = overlays.get(item.id);
+      if (!existing) {
+        const overlay = new google.maps.Polyline({
+          map,
+          path: item.points.map((pt) => ({ lat: pt.lat, lng: pt.lon })),
+          editable: true,
+          clickable: !anyClickMode,
+        });
+        applyPathStyle(overlay, item.id === selectedPathId);
+        attachPathListeners(item.id, overlay, emitPathChange);
+        // Right-clicking a vertex drops it (never below the two points that
+        // make a line); right-clicking the line itself removes the whole path,
+        // the same gestures an area answers to.
+        overlay.addListener("rightclick", (event: google.maps.PolyMouseEvent) => {
+          const line = overlay.getPath();
+          if (event.vertex != null) {
+            if (line.getLength() > 2) line.removeAt(event.vertex);
+          } else if (event.edge != null) {
+            pathRemoveRef.current(item.id);
+          }
+        });
+        overlay.addListener("click", (event: google.maps.PolyMouseEvent) => {
+          if (event.vertex == null) pathSelectRef.current(item.id);
+        });
+        overlays.set(item.id, overlay);
+      } else if (!ringsEqual(readRing(existing), item.points)) {
+        google.maps.event.clearInstanceListeners(existing.getPath());
+        existing.setPath(item.points.map((pt) => ({ lat: pt.lat, lng: pt.lon })));
+        attachPathListeners(item.id, existing, emitPathChange);
+      }
+    }
+
+    for (const [id, overlay] of overlays) {
+      if (!seen.has(id)) {
+        google.maps.event.clearInstanceListeners(overlay);
+        overlay.setMap(null);
+        overlays.delete(id);
+      }
+    }
+  }
+
+  useEffect(() => {
+    syncPaths();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paths, mapsStatus]);
+
+  useEffect(() => {
+    pathOverlaysRef.current.forEach((overlay, id) =>
+      applyPathStyle(overlay, id === selectedPathId),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPathId, paths, mapsStatus]);
 
   /**
    * Reconcile camera markers with the cameras array — the same bargain the pins
@@ -955,17 +1120,16 @@ export function MapCanvas({
   // polygon clicks are their own events and never reach this one.
   useEffect(() => {
     const map = mapRef.current;
-    const picked = selectedPolygonId || selectedPinId || selectedCameraId;
-    if (!map || !picked || dropMode || drawMode || cameraMode) return;
+    const picked = selectedPolygonId || selectedPinId || selectedCameraId || selectedPathId;
+    if (!map || !picked || anyClickMode) return;
     const listener = map.addListener("click", () => selectionClearRef.current());
     return () => listener.remove();
   }, [
     selectedPolygonId,
     selectedPinId,
     selectedCameraId,
-    dropMode,
-    drawMode,
-    cameraMode,
+    selectedPathId,
+    anyClickMode,
     mapsStatus,
   ]);
 
@@ -1012,15 +1176,18 @@ export function MapCanvas({
     // run. It also covers a pin being retyped into a different pushpin colour.
   }, [selectedPinId, pins, defaultOtherKey, mapsStatus]);
 
-  // Placing a pin or a camera, or tracing a new area, must be able to click
-  // "through" existing areas, so their fills stop intercepting clicks while any
-  // of those modes is active. Vertex handles stay draggable throughout — only
-  // body clicks are gated.
+  // Placing a pin or a camera, or tracing a new shape, must be able to click
+  // "through" what is already drawn, so areas and paths stop intercepting
+  // clicks while any of those modes is active. Vertex handles stay draggable
+  // throughout — only body clicks are gated.
   useEffect(() => {
     polygonOverlaysRef.current.forEach((overlay) =>
-      overlay.setOptions({ clickable: !dropMode && !drawMode && !cameraMode }),
+      overlay.setOptions({ clickable: !anyClickMode }),
     );
-  }, [dropMode, drawMode, cameraMode, mapsStatus]);
+    pathOverlaysRef.current.forEach((overlay) =>
+      overlay.setOptions({ clickable: !anyClickMode }),
+    );
+  }, [anyClickMode, mapsStatus]);
 
   // Tear down the in-progress ring and its preview overlays.
   function clearDraft() {
@@ -1032,16 +1199,19 @@ export function MapCanvas({
   }
 
   // Redraw the preview: a line through the committed corners (optionally trailing
-  // a rubber-band segment to the cursor) plus a dot on each corner.
+  // a rubber-band segment to the cursor) plus a dot on each corner. Drawn in the
+  // colour of whatever is being traced, so the preview looks like the thing it
+  // is about to become rather than announcing itself as an area either way.
   function renderDraft(cursor?: google.maps.LatLng) {
     const map = mapRef.current;
     if (!map) return;
+    const stroke = tracing === "path" ? PATH_STROKE : POLYGON_STROKE;
     const corners = draftRef.current.map((p) => ({ lat: p.lat, lng: p.lon }));
     if (!draftLineRef.current) {
       draftLineRef.current = new google.maps.Polyline({
         map,
         clickable: false,
-        strokeColor: POLYGON_STROKE,
+        strokeColor: stroke,
         strokeOpacity: 0.95,
         strokeWeight: 2,
         zIndex: 5,
@@ -1061,7 +1231,7 @@ export function MapCanvas({
             scale: 5,
             fillColor: "#ffffff",
             fillOpacity: 1,
-            strokeColor: POLYGON_STROKE,
+            strokeColor: stroke,
             strokeWeight: 2,
           },
         }),
@@ -1071,32 +1241,40 @@ export function MapCanvas({
     dots.forEach((dot, i) => dot.setPosition(corners[i]));
   }
 
-  // Close the traced ring into a stored polygon. A double-click finishes by way
-  // of two same-spot clicks, so any trailing near-duplicate corners it left are
-  // stripped first. Fewer than three corners is not a polygon — just discarded.
-  // Either way the gesture ends the drawing session: the parent disarms the
-  // mode so the click after a finish can't quietly start a second area.
-  function finishDraft() {
-    const ring = draftRef.current.slice();
+  // Turn the traced corners into the shape the armed tool was drawing. A
+  // double-click finishes by way of two same-spot clicks, so any trailing
+  // near-duplicate corners it left are stripped first. Too few corners is no
+  // shape at all — three for a ring, two for a line — and is discarded. Either
+  // way the gesture ends the drawing session: the parent disarms the mode so
+  // the click after a finish can't quietly start a second shape.
+  function finishDraft(kind: "polygon" | "path") {
+    const corners = draftRef.current.slice();
     const same = (a: LatLon, b: LatLon) =>
       Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lon - b.lon) < 1e-6;
-    while (ring.length >= 2 && same(ring[ring.length - 1], ring[ring.length - 2])) {
-      ring.pop();
+    while (corners.length >= 2 && same(corners[corners.length - 1], corners[corners.length - 2])) {
+      corners.pop();
     }
     clearDraft();
-    if (ring.length >= 3) polygonAddRef.current(ring);
+    if (kind === "polygon") {
+      if (corners.length >= 3) polygonAddRef.current(corners);
+    } else if (corners.length >= 2) {
+      pathAddRef.current(corners);
+    }
     drawFinishRef.current();
   }
 
-  // Draw-polygon mode (QGIS-style, hand-rolled): left-click drops a corner, the
-  // cursor trails a rubber-band edge, and right-click / Enter / double-click
-  // closes the ring. One area per arming — finishing drops out of the mode, so
-  // tracing another means pressing the toolbar button again. Esc (handled by the
-  // parent) flips the mode off too, and the cleanup here abandons a half-drawn
-  // ring.
+  // Draw modes (QGIS-style, hand-rolled): left-click drops a corner, the cursor
+  // trails a rubber-band edge, and right-click / Enter / double-click finishes.
+  // Drawing an area and drawing a path are the same gesture — only what the
+  // corners become at the end differs — so they share one session rather than
+  // two copies that could drift. One shape per arming: finishing drops out of
+  // the mode, so tracing another means pressing the toolbar button again. Esc
+  // (handled by the parent) flips the mode off too, and the cleanup here
+  // abandons a half-drawn shape.
+  const tracing = drawMode ? "polygon" : pathMode ? "path" : null;
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || mapsStatus !== "ready" || !drawMode) return;
+    if (!map || mapsStatus !== "ready" || !tracing) return;
 
     map.setOptions({ disableDoubleClickZoom: true });
 
@@ -1109,8 +1287,8 @@ export function MapCanvas({
       map.addListener("mousemove", (event: google.maps.MapMouseEvent) => {
         if (event.latLng && draftRef.current.length > 0) renderDraft(event.latLng);
       }),
-      map.addListener("rightclick", () => finishDraft()),
-      map.addListener("dblclick", () => finishDraft()),
+      map.addListener("rightclick", () => finishDraft(tracing)),
+      map.addListener("dblclick", () => finishDraft(tracing)),
     ];
     const onKey = (event: KeyboardEvent) => {
       // These are bound on the window, so they see keystrokes meant for the pin
@@ -1119,7 +1297,7 @@ export function MapCanvas({
       const target = event.target as HTMLElement | null;
       if (target?.closest?.("input, textarea, select, [contenteditable='true']")) return;
       if (event.key === "Enter") {
-        finishDraft();
+        finishDraft(tracing);
         return;
       }
       // Ctrl+Z belongs to the ring being traced while there is one: the corner
@@ -1141,7 +1319,7 @@ export function MapCanvas({
       map.setOptions({ disableDoubleClickZoom: false });
       clearDraft();
     };
-  }, [drawMode, mapsStatus]);
+  }, [tracing, mapsStatus]);
 
   // Tracing an area from inside Street View. The panorama has no click event
   // that carries a coordinate — a photo has no depth — so this listens on the
@@ -1436,6 +1614,10 @@ export function MapCanvas({
     selectionBorderRef.current?.setMap(null);
     cameraSelectionRef.current?.setMap(null);
     polygonOverlaysRef.current.forEach((overlay) => {
+      google.maps.event.clearInstanceListeners(overlay);
+      overlay.setMap(null);
+    });
+    pathOverlaysRef.current.forEach((overlay) => {
       google.maps.event.clearInstanceListeners(overlay);
       overlay.setMap(null);
     });

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchConfig, fetchCurrentUser, generateKmz, parseCsvFile, parseFile, postUsage } from "./api";
-import { useMapHistory, withCameras, withPins, withPolygons } from "./history";
+import { useMapHistory, withCameras, withPaths, withPins, withPolygons } from "./history";
 import { loadGoogleMaps } from "./maps";
 import { buildAppNames, buildNames, countByType } from "./naming";
 import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
@@ -22,6 +22,7 @@ import type {
 } from "./types";
 import {
   newCamera,
+  newPath,
   newPin,
   newPolygon,
   preferAppNameForClassifiedImport,
@@ -29,6 +30,7 @@ import {
   TYPE_LABELS,
   withCameraClientId,
   withClientId,
+  withPathClientId,
   withPolygonClientId,
 } from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
@@ -48,6 +50,7 @@ import {
   IconList,
   IconLock,
   IconMoon,
+  IconPath,
   IconPin,
   IconPolygon,
   IconRotateCcw,
@@ -202,12 +205,13 @@ export default function App() {
   // back. Anything that changes them goes through `commit` (see history.ts)
   // rather than a setter.
   const { doc, commit, updateQuietly, undo, redo, undoLabel, redoLabel } = useMapHistory();
-  const { pins, polygons, cameras, region } = doc;
+  const { pins, polygons, paths, cameras, region } = doc;
   // What is picked out on the map, and so what Delete/Backspace acts on. Only
   // ever one of the three at a time — clicking any of them drops the others —
   // so the key never has to guess which was meant.
   const [selectedPolygonId, setSelectedPolygonId] = useState<string | null>(null);
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
+  const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const [selectedCameraId, setSelectedCameraId] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
 
@@ -218,6 +222,8 @@ export default function App() {
   const [dropMode, setDropMode] = useState(false);
   // Draw-polygon mode: while on, clicking the map traces a study-area boundary.
   const [drawMode, setDrawMode] = useState(false);
+  // Draw-path mode: the same tracing gesture, left open instead of closed.
+  const [pathMode, setPathMode] = useState(false);
   // Add-camera mode: while on, a map click places a camera marker at that spot.
   const [cameraMode, setCameraMode] = useState(false);
 
@@ -367,17 +373,20 @@ export default function App() {
   // search pick) and drops whatever is picked. The modes are mutually exclusive
   // — turning one on clears the others so the map only ever has one click
   // behaviour bound.
-  const anyMapMode = dropMode || drawMode || cameraMode;
-  const anyMapSelection = selectedPolygonId || selectedPinId || selectedCameraId;
+  const anyMapMode = dropMode || drawMode || pathMode || cameraMode;
+  const anyMapSelection =
+    selectedPolygonId || selectedPinId || selectedPathId || selectedCameraId;
   useEffect(() => {
     if (!anyMapMode && !anyMapSelection) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setDropMode(false);
         setDrawMode(false);
+        setPathMode(false);
         setCameraMode(false);
         setSelectedPolygonId(null);
         setSelectedPinId(null);
+        setSelectedPathId(null);
         setSelectedCameraId(null);
       }
     };
@@ -413,11 +422,11 @@ export default function App() {
   // away from it to remove a pin somewhere else would be startling. So does a
   // dialog, which is a decision waiting to be answered rather than a map.
   //
-  // Draw mode is left to MapCanvas: while a ring is being traced, Ctrl+Z takes
-  // back the last corner placed, which is what "undo" means in the middle of a
-  // gesture. The Street View trace is the same idea, handled below.
+  // The drawing modes are left to MapCanvas: while a shape is being traced,
+  // Ctrl+Z takes back the last corner placed, which is what "undo" means in the
+  // middle of a gesture. The Street View trace is the same idea, handled below.
   useEffect(() => {
-    if (confirm || drawMode) return;
+    if (confirm || drawMode || pathMode) return;
     const onKey = (event: KeyboardEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       const key = event.key.toLowerCase();
@@ -429,7 +438,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirm, drawMode]);
+  }, [confirm, drawMode, pathMode]);
 
   // Esc also backs out of Street View, so there is always a way home from the
   // panorama even if its own back button is obscured.
@@ -444,48 +453,42 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [streetViewOpen]);
 
-  const clearMapSelection = () => {
-    setSelectedPolygonId(null);
-    setSelectedPinId(null);
-    setSelectedCameraId(null);
+  // Picking one drops the others, so Delete is never ambiguous. Written as one
+  // setter over all four rather than four that each clear the rest — that shape
+  // grew a line per pair, and the next thing the map can hold would grow four
+  // more.
+  const selectOnly = (
+    kind: "pin" | "polygon" | "path" | "camera" | null,
+    id: string | null,
+  ) => {
+    const only = (mine: typeof kind) => (kind === mine ? id : null);
+    setSelectedPinId(only("pin"));
+    setSelectedPolygonId(only("polygon"));
+    setSelectedPathId(only("path"));
+    setSelectedCameraId(only("camera"));
   };
 
-  // Picking one drops the others, so Delete is never ambiguous.
-  const selectPolygon = (id: string | null) => {
-    setSelectedPolygonId(id);
-    if (id) {
-      setSelectedPinId(null);
-      setSelectedCameraId(null);
-    }
-  };
-  const selectPin = (id: string | null) => {
-    setSelectedPinId(id);
-    if (id) {
-      setSelectedPolygonId(null);
-      setSelectedCameraId(null);
-    }
-  };
-  const selectCamera = (id: string | null) => {
-    setSelectedCameraId(id);
-    if (id) {
-      setSelectedPinId(null);
-      setSelectedPolygonId(null);
-    }
-  };
+  const clearMapSelection = () => selectOnly(null, null);
+  const selectPin = (id: string | null) => selectOnly(id ? "pin" : null, id);
+  const selectPolygon = (id: string | null) => selectOnly(id ? "polygon" : null, id);
+  const selectPath = (id: string | null) => selectOnly(id ? "path" : null, id);
+  const selectCamera = (id: string | null) => selectOnly(id ? "camera" : null, id);
 
   // Areas stop taking clicks while placing or drawing, so a pick made before a
   // mode would be stranded — drop it as the mode comes on, pin and camera
   // included, so Delete can't act on something the map no longer shows as
   // picked. Arming one mode disarms the others: the map binds one click
   // behaviour at a time.
-  const armMode = (mode: "drop" | "draw" | "camera") => {
+  const armMode = (mode: "drop" | "draw" | "path" | "camera") => {
     setDropMode((on) => mode === "drop" && !on);
     setDrawMode((on) => mode === "draw" && !on);
+    setPathMode((on) => mode === "path" && !on);
     setCameraMode((on) => mode === "camera" && !on);
     clearMapSelection();
   };
   const toggleDropMode = () => armMode("drop");
   const toggleDrawMode = () => armMode("draw");
+  const togglePathMode = () => armMode("path");
   const toggleCameraMode = () => armMode("camera");
 
   const knownTemplates = useMemo(() => {
@@ -529,7 +532,11 @@ export default function App() {
     setSelectedPinId((prev) => (prev && !pins.some((p) => p.id === prev) ? null : prev));
   }, [pins]);
 
-  // And the picked camera.
+  // And the picked path and camera.
+  useEffect(() => {
+    setSelectedPathId((prev) => (prev && !paths.some((p) => p.id === prev) ? null : prev));
+  }, [paths]);
+
   useEffect(() => {
     setSelectedCameraId((prev) =>
       prev && !cameras.some((c) => c.id === prev) ? null : prev,
@@ -572,7 +579,8 @@ export default function App() {
   // Whether there is anything to export. Pins are the usual content, but a map
   // carrying only cameras — a job that is nothing but equipment placements — is
   // still a map worth a KMZ, so they unlock the export the same way pins do.
-  const mapHasContent = pins.length > 0 || cameras.length > 0 || polygons.length > 0;
+  const mapHasContent =
+    pins.length > 0 || cameras.length > 0 || polygons.length > 0 || paths.length > 0;
   const userLabel = currentUser?.displayName || currentUser?.samAccountName || "";
 
   // Live count of ticked pins (ignores any ids left over from a just-removed pin).
@@ -753,6 +761,29 @@ export default function App() {
     );
   };
 
+  // ── Path operations ─────────────────────────────────────────────────
+  // The polygon's twin, over an open line. Names are only a label for picking
+  // one out in the app — the export calls every path "Untitled Path", the same
+  // way Google Earth names one drawn in its own editor.
+  const addPath = (points: LatLon[]) => {
+    const path = newPath(points, `Path ${paths.length + 1}`);
+    commit(`drawing ${path.name}`, (d) => ({ ...d, paths: [...d.paths, path] }));
+  };
+
+  const updatePath = (id: string, points: LatLon[]) => {
+    const name = paths.find((p) => p.id === id)?.name ?? "the path";
+    commit(
+      `reshaping ${name}`,
+      (d) => withPaths(d, d.paths.map((p) => (p.id === id ? { ...p, points } : p))),
+      { coalesceKey: `path:${id}`, coalesceWindowMs: 1200 },
+    );
+  };
+
+  const removePath = (id: string) => {
+    const name = paths.find((p) => p.id === id)?.name ?? "the path";
+    commit(`deleting ${name}`, (d) => withPaths(d, d.paths.filter((p) => p.id !== id)));
+  };
+
   // ── Camera operations ───────────────────────────────────────────────
   // A camera marks a piece of field equipment rather than a study location, so
   // it never enters the pin list: it is placed, nudged and removed on the map,
@@ -799,39 +830,36 @@ export default function App() {
     toast("success", "Camera placed where you're standing.");
   };
 
-  // Areas, pins and cameras are deleted one at a time: click one on the map to
-  // pick it out, then press Delete. Right-clicking an area's fill removes it
-  // outright, without the pick step.
+  // Everything on the map is deleted one at a time: click it to pick it out,
+  // then press Delete. Right-clicking an area's fill or a path's line removes
+  // it outright, without the pick step.
   const selectedPolygon = polygons.find((p) => p.id === selectedPolygonId) ?? null;
   const selectedPin = pins.find((p) => p.id === selectedPinId) ?? null;
+  const selectedPath = paths.find((p) => p.id === selectedPathId) ?? null;
   const selectedCamera = cameras.find((c) => c.id === selectedCameraId) ?? null;
   // What the delete control names. A pin's export name ("TMC-001") identifies it
-  // far more compactly than its address would, and areas and cameras already
+  // far more compactly than its address would; areas, paths and cameras already
   // have a short label of their own. Null is the whole "nothing is picked" signal.
   const mapSelectionLabel = selectedPin
     ? names[pins.findIndex((p) => p.id === selectedPin.id)]
-    : (selectedPolygon?.name ?? selectedCamera?.name ?? null);
-
-  const deleteSelectedPolygon = () => {
-    if (!selectedPolygon) return;
-    const { id, name } = selectedPolygon;
-    removePolygon(id);
-    toast("info", `Deleted ${name}.`);
-  };
-
-  const deleteSelectedCamera = () => {
-    if (!selectedCamera) return;
-    const { id, name } = selectedCamera;
-    removeCamera(id);
-    toast("info", `Deleted ${name}.`);
-  };
+    : (selectedPolygon?.name ?? selectedPath?.name ?? selectedCamera?.name ?? null);
 
   // The one delete path: the toolbar button and the Delete key both come here,
   // so the two can never drift apart on what "the selection" means.
   const deleteMapSelection = () => {
-    if (selectedPin) deletePin(selectedPin.id);
-    else if (selectedCamera) deleteSelectedCamera();
-    else deleteSelectedPolygon();
+    if (selectedPin) {
+      deletePin(selectedPin.id);
+      return;
+    }
+    // The rest are all "a named shape plus the call that removes it", so they
+    // are taken away and announced the same way rather than one helper each.
+    const picked =
+      (selectedPolygon && { shape: selectedPolygon, remove: removePolygon }) ||
+      (selectedPath && { shape: selectedPath, remove: removePath }) ||
+      (selectedCamera && { shape: selectedCamera, remove: removeCamera });
+    if (!picked) return;
+    picked.remove(picked.shape.id);
+    toast("info", `Deleted ${picked.shape.name}.`);
   };
   deleteSelectionRef.current = deleteMapSelection;
 
@@ -1039,18 +1067,25 @@ export default function App() {
     // is actually about to take away.
     const alsoGoing = [
       polygons.length > 0 && `${polygons.length} area${polygons.length !== 1 ? "s" : ""}`,
+      paths.length > 0 && `${paths.length} path${paths.length !== 1 ? "s" : ""}`,
       cameras.length > 0 && `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`,
     ].filter((part): part is string => Boolean(part));
     setConfirm({
       title: "Clear all pins?",
       message:
         `Clear all ${pins.length} pin${pins.length !== 1 ? "s" : ""}` +
-        `${alsoGoing.length > 0 ? ` and ${alsoGoing.join(" and ")}` : ""}?` +
+        `${alsoGoing.length > 0 ? ` and ${alsoGoing.join(", ")}` : ""}?` +
         " Undo will bring them back.",
       confirmLabel: "Clear pins",
       danger: true,
       onConfirm: () => {
-        commit("clearing the map", (d) => ({ ...d, pins: [], polygons: [], cameras: [] }));
+        commit("clearing the map", (d) => ({
+          ...d,
+          pins: [],
+          polygons: [],
+          paths: [],
+          cameras: [],
+        }));
         setUploadState(IDLE_UPLOAD);
         setSuccessMessage("");
         setPanelOpen(false);
@@ -1119,6 +1154,7 @@ export default function App() {
       // list can auto-sort and renumber from here.
       const loadedPins = seedSeqs(result.pins.map(withClientId));
       const loadedPolygons = (result.polygons ?? []).map(withPolygonClientId);
+      const loadedPaths = (result.paths ?? []).map(withPathClientId);
       const loadedCameras = (result.cameras ?? []).map(withCameraClientId);
       // One step for the whole import, so an accidental replace is one undo
       // away from the work it landed on top of.
@@ -1126,30 +1162,33 @@ export default function App() {
         ...d,
         pins: loadedPins,
         polygons: loadedPolygons,
+        paths: loadedPaths,
         cameras: loadedCameras,
       }));
       setSuccessMessage("");
       setPanelOpen(loadedPins.length > 0);
-      // A file of nothing but cameras has been read perfectly well — it just
-      // has no locations in it, so it is reported by what it did bring rather
+      // Everything the file turned out to hold. A KMZ of nothing but paths, or
+      // nothing but cameras, has been read perfectly well — it just has no
+      // study locations in it — so it is reported by what it did bring rather
       // than as a file we failed to make sense of.
-      if (loadedPins.length === 0 && loadedCameras.length === 0) {
+      const count = (n: number, one: string) => n > 0 && `${n} ${one}${n !== 1 ? "s" : ""}`;
+      const loaded = [
+        count(loadedPins.length, "pin"),
+        count(loadedPolygons.length, "area"),
+        count(loadedPaths.length, "path"),
+        count(loadedCameras.length, "camera"),
+      ]
+        .filter((part): part is string => Boolean(part))
+        .join(", ");
+      if (!loaded) {
         setUploadState({
           loaded: false,
           busy: false,
           error: true,
-          message: `⚠ No point placemarks found in ${file.name}.`,
+          message: `⚠ Nothing we can map found in ${file.name}.`,
         });
         return;
       }
-      const loaded = [
-        loadedPins.length > 0 &&
-          `${loadedPins.length} pin${loadedPins.length !== 1 ? "s" : ""}`,
-        loadedCameras.length > 0 &&
-          `${loadedCameras.length} camera${loadedCameras.length !== 1 ? "s" : ""}`,
-      ]
-        .filter((part): part is string => Boolean(part))
-        .join(" and ");
       setUploadState({
         loaded: true,
         busy: false,
@@ -1233,8 +1272,8 @@ export default function App() {
       // reproduce sticky numbers or gaps on its own.
       const finalNames = buildNames(pins);
       const named = pins.map((p, i) => ({ ...p, nameOverride: finalNames[i] }));
-      // Polygon overlays and camera markers are preserved verbatim in the export.
-      const blob = await generateKmz(named, polygons, cameras, region, outName);
+      // Areas, paths and cameras are all preserved verbatim in the export.
+      const blob = await generateKmz(named, polygons, paths, cameras, region, outName);
       downloadBlob(blob, `${outName}.kmz`);
       // What went into the file. The study counts are the headline, but a map
       // exported with no pins at all would otherwise report "0 TMC, 0 ATR" and
@@ -1243,6 +1282,7 @@ export default function App() {
         pins.length > 0 && `${counts.TMC} TMC`,
         pins.length > 0 && `${counts.ATR} ATR`,
         counts.OTHER > 0 && `${counts.OTHER} Other`,
+        paths.length > 0 && `${paths.length} path${paths.length !== 1 ? "s" : ""}`,
         cameras.length > 0 &&
           `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`,
       ].filter((part): part is string => Boolean(part));
@@ -1298,6 +1338,18 @@ export default function App() {
       active: streetViewOpen ? streetViewDraw : drawMode,
       disabled: mapsStatus !== "ready",
       onSelect: streetViewOpen ? toggleStreetViewDraw : toggleDrawMode,
+    },
+    {
+      id: "draw-path",
+      label: "Add path",
+      activeLabel: "Click map to draw path",
+      description: "Draw an open line",
+      icon: <IconPath size={14} />,
+      active: pathMode,
+      // Unlike placing a pin or a camera, a path takes many clicks, and the
+      // panorama has no way to gather them — its trace tool draws areas.
+      disabled: mapsStatus !== "ready" || streetViewOpen,
+      onSelect: togglePathMode,
     },
     {
       id: "add-camera",
@@ -1615,7 +1667,7 @@ export default function App() {
                     Dark
                   </button>
                 </div>
-                <div className="legend-chips" aria-label="Pin counts by study type">
+                <div className="legend-chips" aria-label="What's on the map">
                   {/* Only worth a chip once a file has brought some in. */}
                   {counts.SOURCE > 0 && (
                     <span className="chip">
@@ -1634,8 +1686,13 @@ export default function App() {
                   <span className={`chip ${polygons.length ? "" : "chip-muted"}`}>
                     <i className="dot dot-area" /> Areas <b>{polygons.length}</b>
                   </span>
-                  {/* Only worth a chip once there are cameras to count — most
+                  {/* Only worth a chip once there are some to count — most
                       projects have none, and an always-on zero is just noise. */}
+                  {paths.length > 0 && (
+                    <span className="chip">
+                      <i className="dot dot-path" /> Paths <b>{paths.length}</b>
+                    </span>
+                  )}
                   {cameras.length > 0 && (
                     <span className="chip">
                       <i className="dot dot-camera" /> Cameras <b>{cameras.length}</b>
@@ -1651,12 +1708,14 @@ export default function App() {
               mapsError={mapsError}
               pins={pins}
               polygons={polygons}
+              paths={paths}
               cameras={cameras}
               defaultOtherKey={config.defaultOtherKey}
               mapTheme={mapTheme}
               mapView={mapView}
               dropMode={dropMode}
               drawMode={drawMode}
+              pathMode={pathMode}
               cameraMode={cameraMode}
               sidebarCollapsed={sidebarIsCollapsed}
               panelOpen={panelOpen}
@@ -1684,17 +1743,27 @@ export default function App() {
                 selectPin(id);
               }}
               onPolygonAdd={addPolygon}
+              onPathAdd={addPath}
               onCameraAdd={(lat, lon) => {
                 addCameraAt(lat, lon);
                 // One camera per arming, the same bargain the other tools make:
                 // the click that places it also disarms the mode.
                 setCameraMode(false);
               }}
-              onDrawFinish={() => setDrawMode(false)}
+              onDrawFinish={() => {
+                // Whichever trace was running is the one that just finished —
+                // only ever one is armed.
+                setDrawMode(false);
+                setPathMode(false);
+              }}
               onPolygonChange={updatePolygon}
+              onPathChange={updatePath}
               onPolygonRemove={removePolygon}
+              onPathRemove={removePath}
               selectedPolygonId={selectedPolygonId}
               onPolygonSelect={selectPolygon}
+              selectedPathId={selectedPathId}
+              onPathSelect={selectPath}
               selectedPinId={selectedPinId}
               onCameraDragged={moveCamera}
               onCameraSelect={selectCamera}
@@ -1709,6 +1778,7 @@ export default function App() {
                 if (open) {
                   setDropMode(false);
                   setDrawMode(false);
+                  setPathMode(false);
                   setCameraMode(false);
                 } else {
                   stopStreetViewTrace();
@@ -1748,6 +1818,17 @@ export default function App() {
               </div>
             )}
 
+            {pathMode && (
+              <div className="map-drop-hint" role="status">
+                <IconPath size={14} />
+                <span>
+                  Click points along the line, right-click to finish ·{" "}
+                  <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes one back · drag the line to reshape
+                </span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
+
             {cameraMode && (
               <div className="map-drop-hint" role="status">
                 <IconCamera size={14} />
@@ -1765,6 +1846,8 @@ export default function App() {
                   <IconPin size={14} />
                 ) : selectedCamera ? (
                   <IconCamera size={14} />
+                ) : selectedPath ? (
+                  <IconPath size={14} />
                 ) : (
                   <IconPolygon size={14} />
                 )}

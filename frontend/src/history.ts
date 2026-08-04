@@ -28,12 +28,13 @@
  * own.
  */
 import { useCallback, useReducer } from "react";
-import type { MapCamera, MapPolygon, Pin } from "./types";
+import type { MapCamera, MapPath, MapPolygon, Pin } from "./types";
 
 /** Everything an undoable edit can touch. */
 export interface MapDoc {
   pins: Pin[];
   polygons: MapPolygon[];
+  paths: MapPath[];
   cameras: MapCamera[];
   /** The project's region key. In here because switching region clears every
    *  pin's count type — putting the pins back without the region that emptied
@@ -44,7 +45,13 @@ export interface MapDoc {
   region: string;
 }
 
-export const EMPTY_DOC: MapDoc = { pins: [], polygons: [], cameras: [], region: "" };
+export const EMPTY_DOC: MapDoc = {
+  pins: [],
+  polygons: [],
+  paths: [],
+  cameras: [],
+  region: "",
+};
 
 /** Steps kept — deeper than anyone reaches for, and bounded so a long session
  *  can't grow the stack without limit. */
@@ -155,6 +162,9 @@ export const withPins = (doc: MapDoc, pins: Pin[]): MapDoc =>
 
 export const withPolygons = (doc: MapDoc, polygons: MapPolygon[]): MapDoc =>
   polygons === doc.polygons ? doc : { ...doc, polygons };
+
+export const withPaths = (doc: MapDoc, paths: MapPath[]): MapDoc =>
+  paths === doc.paths ? doc : { ...doc, paths };
 
 export const withCameras = (doc: MapDoc, cameras: MapCamera[]): MapDoc =>
   cameras === doc.cameras ? doc : { ...doc, cameras };

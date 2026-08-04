@@ -13,7 +13,7 @@ def test_parse_sample_kmz_yields_11_source_pins_and_2_cameras(sample_input_kmz):
     what they are, so they come in as cameras rather than as pins for an analyst
     to classify.
     """
-    pins, _polygons, cameras, skipped = parse_upload("sample_input.kmz", sample_input_kmz)
+    pins, _polygons, _paths, cameras, skipped = parse_upload("sample_input.kmz", sample_input_kmz)
     assert len(pins) == 11
     assert skipped == 0
     assert all(p.type == "SOURCE" for p in pins)
@@ -34,7 +34,7 @@ def test_polygon_placemarks_become_display_overlays_not_pins():
         "<coordinates>-73.9,40.6,0 -73.8,40.6,0 -73.8,40.5,0 -73.9,40.6,0</coordinates>"
         "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
     )
-    pins, polygons, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, polygons, _paths, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert [p.orig_name for p in pins] == ["Pin A"]  # polygon is not a pin
     assert skipped == 0
     assert len(polygons) == 1
@@ -49,13 +49,13 @@ def test_polygon_with_too_few_points_is_dropped():
         "<coordinates>-73.9,40.6,0 -73.8,40.6,0</coordinates>"
         "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
     )
-    _pins, polygons, _cameras, _skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    _pins, polygons, _paths, _cameras, _skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert polygons == []
 
 
 def test_nameless_placemark_defaults_to_pin():
     body = "<Placemark><Point><coordinates>-73.9,40.6</coordinates></Point></Placemark>"
-    pins, _polygons, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].orig_name == "Pin"
     assert (pins[0].lon, pins[0].lat) == (-73.9, 40.6)
 
@@ -73,7 +73,7 @@ def test_older_app_export_recovers_types_names_fields_and_color():
         '</Point></Placemark>'
     )
 
-    pins, _polygons, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
 
     assert skipped == 0
     assert [pin.type for pin in pins] == ["TMC", "ATR", "OTHER"]
@@ -91,7 +91,7 @@ def test_unrecognized_external_kml_arrives_unclassified():
         '<Placemark><name>ATR-999</name><styleUrl>#some-red-style</styleUrl>'
         '<Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark>'
     )
-    pins, _polygons, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].type == "SOURCE"
     assert pins[0].orig_name == "ATR-999"
 
@@ -118,7 +118,7 @@ CLIENT_KML = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def test_client_kml_keeps_names_colors_folders_and_descriptions():
-    pins, _polygons, _cameras, skipped = parse_kml_text(CLIENT_KML)
+    pins, _polygons, _paths, _cameras, skipped = parse_kml_text(CLIENT_KML)
 
     assert skipped == 0
     assert [p.type for p in pins] == ["SOURCE", "SOURCE"]
@@ -142,7 +142,7 @@ def test_folder_name_containing_a_slash_stays_one_level():
         "<Placemark><name>A</name><Point><coordinates>-73.9,40.6,0</coordinates>"
         "</Point></Placemark></Folder>"
     )
-    pins, _polygons, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].source_folder == ["Counts due 7/9/26"]
 
 
@@ -151,7 +151,7 @@ def test_unnamed_folder_does_not_borrow_a_placemark_name():
         "<Folder><Placemark><name>A</name>"
         "<Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark></Folder>"
     )
-    pins, _polygons, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].source_folder == []
 
 
@@ -160,7 +160,7 @@ def test_malformed_coordinates_are_skipped_and_counted():
         "<Placemark><Point><coordinates>not,numbers</coordinates></Point></Placemark>"
         "<Placemark><Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark>"
     )
-    pins, _polygons, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert len(pins) == 1
     assert skipped == 1
 

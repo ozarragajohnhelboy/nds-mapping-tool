@@ -5,12 +5,13 @@ import {
   historyReducer,
   initialHistory,
   withCameras,
+  withPaths,
   withPins,
   withPolygons,
   type HistoryState,
   type MapDoc,
 } from "./history";
-import { newCamera, newPin, newPolygon } from "./types";
+import { newCamera, newPath, newPin, newPolygon } from "./types";
 
 const pin = (name: string) => newPin(1, 2, name, "blue");
 const area = (name: string) =>
@@ -23,6 +24,14 @@ const area = (name: string) =>
     name,
   );
 const cam = (name: string) => newCamera(0, 0, name);
+const path = (name: string) =>
+  newPath(
+    [
+      { lat: 0, lon: 0 },
+      { lat: 1, lon: 1 },
+    ],
+    name,
+  );
 
 const addPin = (name: string) => (doc: MapDoc) => ({ ...doc, pins: [...doc.pins, pin(name)] });
 
@@ -108,19 +117,22 @@ describe("historyReducer", () => {
       ...EMPTY_DOC,
       pins: [pin("A")],
       polygons: [area("Area 1")],
+      paths: [path("Path 1")],
       cameras: [cam("Camera 1")],
     };
     expect(withPins(doc, doc.pins)).toBe(doc);
     expect(withPolygons(doc, doc.polygons)).toBe(doc);
+    expect(withPaths(doc, doc.paths)).toBe(doc);
     expect(withCameras(doc, doc.cameras)).toBe(doc);
     expect(withPins(doc, []).pins).toEqual([]);
     expect(withPins(doc, []).polygons).toBe(doc.polygons);
+    expect(withPins(doc, []).paths).toBe(doc.paths);
     expect(withPins(doc, []).cameras).toBe(doc.cameras);
   });
 
-  // Cameras ride in the same document as the pins and the areas, so they need
-  // no undo machinery of their own — this is the check that they are actually
-  // in it rather than living in some state the step never snapshotted.
+  // Paths and cameras ride in the same document as the pins and the areas, so
+  // they need no undo machinery of their own — this is the check that they are
+  // actually in it rather than living in some state the step never snapshotted.
   it("walks a placed camera back with everything else", () => {
     let state = commit(fresh(), "adding A", addPin("A"));
     state = commit(state, "adding Camera 1", (d) => ({
@@ -133,6 +145,20 @@ describe("historyReducer", () => {
     expect(back.doc.cameras).toEqual([]);
     expect(names(back)).toEqual(["A"]);
     expect(redo(back).doc.cameras.map((c) => c.name)).toEqual(["Camera 1"]);
+  });
+
+  it("walks a drawn path back with everything else", () => {
+    let state = commit(fresh(), "adding A", addPin("A"));
+    state = commit(state, "drawing Path 1", (d) => ({
+      ...d,
+      paths: [...d.paths, path("Path 1")],
+    }));
+    expect(state.doc.paths.map((p) => p.name)).toEqual(["Path 1"]);
+
+    const back = undo(state);
+    expect(back.doc.paths).toEqual([]);
+    expect(names(back)).toEqual(["A"]);
+    expect(redo(back).doc.paths.map((p) => p.name)).toEqual(["Path 1"]);
   });
 
   describe("coalescing", () => {
