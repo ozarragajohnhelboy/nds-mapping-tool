@@ -134,23 +134,21 @@ const SELECTED_PIN_BORDER_PX = 3;
 const CAMERA_ICON_PX = 34;
 
 /**
- * Stacking for the pins that are singled out, and for the border that has to sit
- * behind one of them.
+ * Stacking for the markers that are singled out.
  *
  * These are explicit because Google's implicit ordering cannot be reasoned
  * against: a marker left on the default gets a zIndex derived from its latitude,
- * which is a large *negative* number anywhere north of the equator. A border
- * parked at -1 to be "below everything" therefore lands in front of the very pin
- * it outlines, and the pushpin vanishes behind a red silhouette. Everything that
- * has to stack in a known order is given a number from here instead, all of them
- * above MAX_ZINDEX so they clear every default-ordered marker.
+ * which is a large *negative* number anywhere north of the equator, so no small
+ * number means "above the rest". Everything that has to stack in a known order is
+ * given a number from here instead, all of them above MAX_ZINDEX so they clear
+ * every default-ordered marker.
  *
  * A function, not constants: this module is imported long before the Maps API
  * script has run, and MAX_ZINDEX does not exist until it has.
  */
 const markerZ = () => {
   const max = google.maps.Marker.MAX_ZINDEX;
-  return { border: max, selected: max + 1, hovered: max + 2, dragged: max + 3 };
+  return { selected: max, hovered: max + 1, dragged: max + 2 };
 };
 // Pixels at or below this alpha are treated as outside the pushpin. The stock
 // pushpins are anti-aliased and carry a faint shadow; taking everything with any
@@ -161,45 +159,61 @@ const PUSHPIN_ALPHA_CUTOFF = 128;
 const BORDER_STAMPS = 24;
 
 /**
- * A built outline: the image, the size to draw it at, and where the outlined
- * icon's own anchor ended up inside it. Growing the silhouette grows the canvas,
- * so that point moves by the border width and the border would sit low and left
- * if it were not carried through.
+ * A built highlight: the image, the size to draw it at, where the icon's own
+ * anchor ended up inside it, and how far in from the edges the icon itself sits.
+ * Growing the silhouette grows the canvas, so both the anchor and the label
+ * origin move by the border width and would sit low and left if that were not
+ * carried through.
  *
  * Every measurement is in the CSS pixels the marker is drawn at, not in the
  * source image's own pixels — an icon shown smaller than its PNG (the camera)
- * needs both numbers scaled to match, and the caller should not have to know
+ * needs the numbers scaled to match, and the caller should not have to know
  * which case it is in.
  */
-interface PinBorder {
+interface HighlightIcon {
   url: string;
   width: number;
   height: number;
   anchorX: number;
   anchorY: number;
+  /** Inset of the original icon inside the grown canvas. */
+  pad: number;
 }
 
 /**
- * Built outlines, keyed by the icon they came from and the size it is drawn at.
- * There are only a handful of stock PNGs, so this fills once and never again.
+ * Built highlights, keyed by the icon they came from and the size it is drawn
+ * at. There are only a handful of stock PNGs, so this fills once and never
+ * again.
  */
-const pinBorderCache = new Map<string, PinBorder | null>();
+const highlightIconCache = new Map<string, HighlightIcon | null>();
+
+const highlightKey = (iconUrl: string, displayWidth?: number) =>
+  `${iconUrl}@${displayWidth ?? "natural"}`;
 
 /**
- * Draw a red border that follows a pushpin's own outline.
+ * Draw a marker's icon wearing a red border that follows its own outline.
  *
  * There is no way to stroke a marker's PNG through the Maps API, so the border
  * is built from the image itself: threshold its alpha into a solid red
  * silhouette, then stamp that silhouette around a small circle. The union of the
  * stamps is the silhouette grown by the stamp radius — an outline that traces
- * the pin exactly, rather than a shape sitting near it. The real pushpin is then
- * drawn over the top by its own marker, leaving only the border showing.
+ * the icon exactly, rather than a shape sitting near it. The icon is then drawn
+ * back over the top, leaving only the border showing around it.
+ *
+ * Both halves land in *one* image, deliberately. Drawn as a second marker parked
+ * behind the first — which is how this used to work — the two are two icons the
+ * API scales and anchors independently, and they came apart every time the map
+ * re-rasterised its markers: the border drifted off the pin and changed size on
+ * zoom. One image cannot drift from itself.
  *
  * Returns a data URL, or null if the pixels can't be read (a cross-origin
- * refusal on the stock pushpin host) — in which case the pin simply goes
+ * refusal on the stock pushpin host) — in which case the marker simply goes
  * unmarked rather than wearing something misaligned.
  */
-function buildPinBorder(image: HTMLImageElement, displayWidth?: number): PinBorder | null {
+function buildHighlightIcon(
+  image: HTMLImageElement,
+  displayWidth?: number,
+): HighlightIcon | null {
   const w = image.naturalWidth;
   const h = image.naturalHeight;
   if (!w || !h) return null;
@@ -242,26 +256,40 @@ function buildPinBorder(image: HTMLImageElement, displayWidth?: number): PinBord
     const angle = (i / BORDER_STAMPS) * Math.PI * 2;
     ctx.drawImage(stamp, b + Math.cos(angle) * b, b + Math.sin(angle) * b);
   }
+  // The icon itself, back on top and centred in what the silhouette grew to, so
+  // only the border shows around it. Google Earth's own artwork either way — it
+  // is never restyled, only surrounded.
+  ctx.drawImage(image, b, b);
   // A marker anchors an icon at its bottom centre unless told otherwise, which
-  // is what the pins and the cameras both do — so the border's anchor is that
-  // same point, moved by the border it grew on the left and the bottom, and
-  // then brought back into the scale the icon is actually drawn at.
+  // is what the pins and the cameras both do — so the anchor is that same point,
+  // moved by the border grown on the left and the bottom, and then brought back
+  // into the scale the icon is actually drawn at.
   return {
     url: out.toDataURL("image/png"),
     width: (w + b * 2) / shrink,
     height: (h + b * 2) / shrink,
     anchorX: (w / 2 + b) / shrink,
     anchorY: (h + b) / shrink,
+    pad: b / shrink,
   };
 }
 
+/** The built highlight for an icon, if it has been traced already. */
+const cachedHighlightIcon = (
+  iconUrl: string,
+  displayWidth?: number,
+): HighlightIcon | null | undefined => highlightIconCache.get(highlightKey(iconUrl, displayWidth));
+
 /**
- * The border for an icon URL, built once and cached. `displayWidth` is the width
- * the icon is actually drawn at, left out when that is the PNG's own size.
+ * The highlight for an icon URL, built once and cached. `displayWidth` is the
+ * width the icon is actually drawn at, left out when that is the PNG's own size.
  */
-function pinBorderFor(iconUrl: string, displayWidth?: number): Promise<PinBorder | null> {
-  const key = `${iconUrl}@${displayWidth ?? "natural"}`;
-  const cached = pinBorderCache.get(key);
+function highlightIconFor(
+  iconUrl: string,
+  displayWidth?: number,
+): Promise<HighlightIcon | null> {
+  const key = highlightKey(iconUrl, displayWidth);
+  const cached = highlightIconCache.get(key);
   if (cached !== undefined) return Promise.resolve(cached);
   return new Promise((resolve) => {
     const image = new Image();
@@ -269,12 +297,12 @@ function pinBorderFor(iconUrl: string, displayWidth?: number): Promise<PinBorder
     // from; the stock icon host serves them cross-origin.
     image.crossOrigin = "anonymous";
     image.onload = () => {
-      const border = buildPinBorder(image, displayWidth);
-      pinBorderCache.set(key, border);
-      resolve(border);
+      const built = buildHighlightIcon(image, displayWidth);
+      highlightIconCache.set(key, built);
+      resolve(built);
     };
     // A failed load is not cached: a transient network blip should not cost the
-    // border for the rest of the session.
+    // highlight for the rest of the session.
     image.onerror = () => resolve(null);
     image.src = iconUrl;
   });
@@ -286,10 +314,29 @@ function pinBorderFor(iconUrl: string, displayWidth?: number): Promise<PinBorder
 // distance clear of the 64px pushpin instead of creeping over it.
 const LABEL_ORIGIN = { x: 54, y: 22 };
 
-function pinMarkerIcon(pin: Pin, defaultOtherKey: string): google.maps.Icon {
+/**
+ * A pin's icon, optionally wearing the picked-out border. The border grows the
+ * image, so the label origin moves in step with it — the name chip has to hang
+ * the same distance clear of the pushpin whether it is picked or not.
+ *
+ * Falls back to the plain pushpin while the highlight is still being traced,
+ * which is only ever the first pick of a given colour.
+ */
+function pinMarkerIcon(
+  pin: Pin,
+  defaultOtherKey: string,
+  highlighted: boolean,
+): google.maps.Icon {
+  const url = pinIconUrl(pin, defaultOtherKey);
+  const built = highlighted ? cachedHighlightIcon(url) : null;
+  if (!built) {
+    return { url, labelOrigin: new google.maps.Point(LABEL_ORIGIN.x, LABEL_ORIGIN.y) };
+  }
   return {
-    url: pinIconUrl(pin, defaultOtherKey),
-    labelOrigin: new google.maps.Point(LABEL_ORIGIN.x, LABEL_ORIGIN.y),
+    url: built.url,
+    scaledSize: new google.maps.Size(built.width, built.height),
+    anchor: new google.maps.Point(built.anchorX, built.anchorY),
+    labelOrigin: new google.maps.Point(LABEL_ORIGIN.x + built.pad, LABEL_ORIGIN.y + built.pad),
   };
 }
 
@@ -303,21 +350,34 @@ const labelOnDark = (mapTheme: "light" | "dark", mapView: "roadmap" | "satellite
 
 /**
  * The camera marker's icon: Google Earth's own movie-camera shape, scaled to
- * sit comfortably beside the pushpins. No anchor is given because the API's
- * default — bottom centre — is the same place the exported KML's hotSpot puts
- * it, so the camera stands on its point in both programs.
+ * sit comfortably beside the pushpins, and optionally wearing the picked-out
+ * border. Plain, no anchor is given because the API's default — bottom centre —
+ * is the same place the exported KML's hotSpot puts it, so the camera stands on
+ * its point in both programs; the border grows the image around that point, so
+ * the picked one has to name it rather than inherit it.
  *
  * Built per call rather than kept as a constant: this module is imported long
  * before the Maps API script has run, and google.maps.Size does not exist
  * until it has.
  */
-function cameraMarkerIcon(): google.maps.Icon {
+function cameraMarkerIcon(highlighted: boolean): google.maps.Icon {
+  // Clear of the icon's right edge, level with its middle — the same treatment
+  // the pushpin labels get, so every name on the map hangs alike.
+  const labelX = CAMERA_ICON_PX + 4;
+  const labelY = CAMERA_ICON_PX / 2;
+  const built = highlighted ? cachedHighlightIcon(CAMERA_ICON_URL, CAMERA_ICON_PX) : null;
+  if (!built) {
+    return {
+      url: CAMERA_ICON_URL,
+      scaledSize: new google.maps.Size(CAMERA_ICON_PX, CAMERA_ICON_PX),
+      labelOrigin: new google.maps.Point(labelX, labelY),
+    };
+  }
   return {
-    url: CAMERA_ICON_URL,
-    scaledSize: new google.maps.Size(CAMERA_ICON_PX, CAMERA_ICON_PX),
-    // Clear of the icon's right edge, level with its middle — the same
-    // treatment the pushpin labels get, so every name on the map hangs alike.
-    labelOrigin: new google.maps.Point(CAMERA_ICON_PX + 4, CAMERA_ICON_PX / 2),
+    url: built.url,
+    scaledSize: new google.maps.Size(built.width, built.height),
+    anchor: new google.maps.Point(built.anchorX, built.anchorY),
+    labelOrigin: new google.maps.Point(labelX + built.pad, labelY + built.pad),
   };
 }
 
@@ -525,8 +585,9 @@ export function MapCanvas({
   // only thing that ever happens to it is setMap(map) or setMap(null).
   const referenceOverlaysRef = useRef<ReferenceOverlay[]>([]);
   const referenceKeyRef = useRef<string>("");
-  // The ring drawn behind the picked camera. One marker, moved about.
-  const cameraSelectionRef = useRef<google.maps.Marker | null>(null);
+  // Bumped when a picked marker's red border finishes tracing, to run the sync
+  // pass that puts it on. See the effect that fills the highlight cache.
+  const [highlightTick, setHighlightTick] = useState(0);
   // In-progress polygon being traced in draw mode: the committed corners plus
   // the live preview line and vertex dots that visualise them.
   const draftRef = useRef<LatLon[]>([]);
@@ -538,9 +599,6 @@ export function MapCanvas({
   const focusAnimationRef = useRef<number | null>(null);
   const pulseAnimationRef = useRef<number | null>(null);
   const pulseCircleRef = useRef<google.maps.Circle | null>(null);
-  // The border drawn behind the picked pin. One marker, moved about, rather than
-  // one created and destroyed per selection.
-  const selectionBorderRef = useRef<google.maps.Marker | null>(null);
   const pulseDelayRef = useRef<number | null>(null);
   const markerRevealAnimationRef = useRef<number | null>(null);
   const previousPanelOpenRef = useRef(false);
@@ -796,7 +854,7 @@ export function MapCanvas({
           position: { lat: pin.lat, lng: pin.lon },
           map,
           draggable: true,
-          icon: pinMarkerIcon(pin, defaultOtherKey),
+          icon: pinMarkerIcon(pin, defaultOtherKey, pin.id === selectedPinId),
           label: pinMarkerLabel(currentName, onDark),
           title: currentName,
           opacity: 0,
@@ -826,7 +884,7 @@ export function MapCanvas({
         marker.addListener("click", () => clickRef.current(pin.id));
         markers.set(pin.id, marker);
       } else {
-        existing.setIcon(pinMarkerIcon(pin, defaultOtherKey));
+        existing.setIcon(pinMarkerIcon(pin, defaultOtherKey, pin.id === selectedPinId));
         existing.setLabel(pinMarkerLabel(currentName, onDark));
         existing.setTitle(currentName);
         const position = existing.getPosition();
@@ -881,10 +939,13 @@ export function MapCanvas({
     }
   }
 
+  // selectedPinId is in here because the pick is drawn into the pin's own icon
+  // now, and highlightTick because tracing that icon has to load an image — the
+  // first pick of a colour lands one frame after this pass, and needs another.
   useEffect(() => {
     syncMarkers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pins, mapsStatus]);
+  }, [pins, selectedPinId, highlightTick, mapsStatus]);
 
   // Name chips are themed off the basemap, and syncMarkers() only reruns when
   // the pins change — so switching the map's theme or view has to repaint the
@@ -1198,15 +1259,22 @@ export function MapCanvas({
 
     for (const camera of cameras) {
       seen.add(camera.id);
+      const picked = camera.id === selectedCameraId;
       const existing = markers.get(camera.id);
       if (!existing) {
         const marker = new google.maps.Marker({
           position: { lat: camera.lat, lng: camera.lon },
           map,
           draggable: true,
-          icon: cameraMarkerIcon(),
+          icon: cameraMarkerIcon(picked),
           label: pinMarkerLabel(camera.name, onDark),
           title: camera.name,
+          // The camera is the one icon on the map drawn smaller than its PNG, and
+          // Google's batched marker canvas is where a scaled icon gets rounded
+          // about as the map re-rasterises. There are only ever a handful of
+          // these, so each gets an element of its own and holds its size.
+          optimized: false,
+          zIndex: picked ? markerZ().selected : undefined,
         });
         // Reported during the drag as well as at the end, so the marker and the
         // stored position never disagree while it is being moved.
@@ -1219,6 +1287,10 @@ export function MapCanvas({
         marker.addListener("click", () => cameraSelectRef.current(camera.id));
         markers.set(camera.id, marker);
       } else {
+        existing.setIcon(cameraMarkerIcon(picked));
+        // Lifted so the picked camera's border is never cut into by a neighbour
+        // sitting on Google's own latitude ordering.
+        existing.setZIndex(picked ? markerZ().selected : undefined);
         existing.setLabel(pinMarkerLabel(camera.name, onDark));
         existing.setTitle(camera.name);
         const position = existing.getPosition();
@@ -1246,48 +1318,31 @@ export function MapCanvas({
   useEffect(() => {
     syncCameras();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cameras, mapTheme, mapView, mapsStatus]);
+  }, [cameras, selectedCameraId, highlightTick, mapTheme, mapView, mapsStatus]);
 
-  // A picked camera wears the same traced red border a picked pin does — the
-  // same code, the same red, so the two read as one state. The icon itself is
-  // Google Earth's own PNG and must not be restyled; the border only has to
-  // peek out from behind it.
+  // A picked pin and a picked camera both wear a red border traced from their
+  // own outline, in the same red a picked area wears, so all three read as one
+  // state. Tracing it means loading the icon and reading its pixels, so the
+  // highlight is asked for here and the sync passes above pick it up from the
+  // cache on the run this tick provokes. Every icon is traced once per session:
+  // only the first pick of a given pushpin colour waits a frame, and a pick made
+  // before the trace lands simply shows the plain icon until it does.
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const border = (cameraSelectionRef.current ??= new google.maps.Marker({
-      clickable: false,
-      // Directly below the marker it outlines — see markerZ() for why "behind
-      // everything" cannot be expressed as a small number here.
-      zIndex: markerZ().border,
-    }));
-    // Which is also why the picked camera has to be lifted explicitly: left on
-    // Google's latitude ordering it would sit behind its own border.
-    for (const [id, marker] of cameraMarkersRef.current) {
-      marker.setZIndex(id === selectedCameraId ? markerZ().selected : undefined);
-    }
-    const camera = cameras.find((c) => c.id === selectedCameraId);
-    if (!camera) {
-      border.setMap(null);
-      return;
-    }
-    // Every camera wears the one icon, so this is traced once for the session
-    // and settles in the same frame from the second pick onwards.
+    if (mapsStatus !== "ready") return;
+    const pin = selectedPinId ? pins.find((p) => p.id === selectedPinId) : undefined;
+    const wanted: [string, number?][] = [];
+    if (pin) wanted.push([pinIconUrl(pin, defaultOtherKey)]);
+    if (selectedCameraId) wanted.push([CAMERA_ICON_URL, CAMERA_ICON_PX]);
+    const missing = wanted.filter(([url, px]) => cachedHighlightIcon(url, px) === undefined);
+    if (missing.length === 0) return;
     let stale = false;
-    void pinBorderFor(CAMERA_ICON_URL, CAMERA_ICON_PX).then((built) => {
-      if (stale || !built) return;
-      border.setIcon({
-        url: built.url,
-        scaledSize: new google.maps.Size(built.width, built.height),
-        anchor: new google.maps.Point(built.anchorX, built.anchorY),
-      });
-      border.setPosition({ lat: camera.lat, lng: camera.lon });
-      border.setMap(map);
+    void Promise.all(missing.map(([url, px]) => highlightIconFor(url, px))).then(() => {
+      if (!stale) setHighlightTick((n) => n + 1);
     });
     return () => {
       stale = true;
     };
-  }, [selectedCameraId, cameras, mapsStatus]);
+  }, [selectedPinId, selectedCameraId, pins, defaultOtherKey, mapsStatus]);
 
   // Clicking bare map clears the pick, the same way clicking off a selection
   // does anywhere else. Only bound while something is picked, and never in the
@@ -1307,49 +1362,6 @@ export function MapCanvas({
     anyClickMode,
     mapsStatus,
   ]);
-
-  // A picked pin wears a red border, the same red the picked area wears so both
-  // read as one state. It is a marker of its own, sat behind the pin: the pin's
-  // own icon carries its study colour and must not be disturbed, and the border
-  // only has to peek out from behind it.
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const border = (selectionBorderRef.current ??= new google.maps.Marker({
-      clickable: false,
-      // Directly below the pin it outlines — see markerZ() for why this is a
-      // number and not "behind everything".
-      zIndex: markerZ().border,
-    }));
-    const pin = selectedPinId ? pins.find((p) => p.id === selectedPinId) : undefined;
-    const position = selectedPinId
-      ? markersRef.current.get(selectedPinId)?.getPosition()
-      : null;
-    if (!pin || !position) {
-      border.setMap(null);
-      return;
-    }
-    // The border is cached after the first pick of a given pushpin colour, so
-    // this settles in the same frame from then on; only the first one waits on
-    // the image loading.
-    let stale = false;
-    void pinBorderFor(pinIconUrl(pin, defaultOtherKey)).then((built) => {
-      if (stale || !built) return;
-      border.setIcon({
-        url: built.url,
-        scaledSize: new google.maps.Size(built.width, built.height),
-        anchor: new google.maps.Point(built.anchorX, built.anchorY),
-      });
-      border.setPosition(position);
-      border.setMap(map);
-    });
-    return () => {
-      stale = true;
-    };
-    // `pins` keeps the border under a marker being dragged: each drag frame
-    // writes the new position back to app state, which lands here as a fresh
-    // run. It also covers a pin being retyped into a different pushpin colour.
-  }, [selectedPinId, pins, defaultOtherKey, mapsStatus]);
 
   // Placing a pin or a camera, or tracing a new shape, must be able to click
   // "through" what is already drawn, so areas and paths stop intercepting
@@ -1786,8 +1798,6 @@ export function MapCanvas({
     if (pulseAnimationRef.current !== null) window.cancelAnimationFrame(pulseAnimationRef.current);
     if (pulseDelayRef.current !== null) window.clearTimeout(pulseDelayRef.current);
     pulseCircleRef.current?.setMap(null);
-    selectionBorderRef.current?.setMap(null);
-    cameraSelectionRef.current?.setMap(null);
     polygonOverlaysRef.current.forEach((overlay) => {
       google.maps.event.clearInstanceListeners(overlay);
       overlay.setMap(null);

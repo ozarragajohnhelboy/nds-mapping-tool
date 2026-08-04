@@ -866,7 +866,10 @@ export default function App() {
     // be replayable — the id comes from a random uuid.
     const camera = newCamera(lat, lon, nextCameraName(cameras));
     commit(`adding ${camera.name}`, (d) => ({ ...d, cameras: [...d.cameras, camera] }));
-    selectCamera(camera.id);
+    // Left unpicked, the way a dropped pin, a traced area and a drawn path all
+    // are. Picking is what arms Delete, and placing something is not asking to
+    // delete it — a camera placed in a run of several would otherwise leave the
+    // last one wearing the highlight for no reason.
   };
 
   // Dragged across the map. Positions arrive every frame, so they coalesce into
