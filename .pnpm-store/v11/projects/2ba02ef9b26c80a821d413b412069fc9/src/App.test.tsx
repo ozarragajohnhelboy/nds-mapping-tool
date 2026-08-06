@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App, { isTextEntry, nextCameraName } from "./App";
 import type { AppConfig, MapCamera, ServerPin } from "./types";
@@ -359,10 +359,20 @@ describe("the national pricing map", () => {
     expect(fetchReferenceLayer).toHaveBeenCalledTimes(1);
   });
 
-  it("remembers being left on", async () => {
+  // Every session starts on the map being built. The toggle is deliberately not
+  // remembered: a backdrop switched on once used to come back up over the work
+  // on every reload, until somebody found the button again and switched it off.
+  it("comes back off after a reload, however it was left", async () => {
     await renderApp();
     await userEvent.click(pricingToggle());
-    await waitFor(() => expect(localStorage.getItem("mappingTool_pricingMap")).toBe("true"));
+    await waitFor(() => expect(pricingToggle()).toHaveAttribute("aria-pressed", "true"));
+
+    cleanup(); // a refresh: the app is rebuilt, browser storage is not cleared
+    await renderApp();
+
+    expect(pricingToggle()).toHaveAttribute("aria-pressed", "false");
+    // And nothing was fetched to put it back up.
+    expect(fetchReferenceLayer).toHaveBeenCalledTimes(1);
   });
 
   it("says so when the folder holds no pricing map", async () => {

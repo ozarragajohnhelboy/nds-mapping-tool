@@ -79,7 +79,6 @@ const THEME_KEY = "mappingTool_theme";
 const MAP_THEME_KEY = "mappingTool_mapTheme";
 const MAP_VIEW_KEY = "mappingTool_mapView";
 const SIDEBAR_KEY = "mappingTool_sidebarCollapsed";
-const PRICING_MAP_KEY = "mappingTool_pricingMap";
 
 const initialTheme = (): Theme => {
   const saved = localStorage.getItem(THEME_KEY);
@@ -101,11 +100,6 @@ const initialMapView = (): MapView =>
 
 const initialSidebarCollapsed = (): boolean =>
   localStorage.getItem(SIDEBAR_KEY) === "true";
-
-// Whether the national pricing map was left switched on. Remembered because it
-// is a way of working, not a one-off look: somebody checking pins against tiers
-// wants it up every session, and it costs a fetch to turn back on.
-const initialPricingMap = (): boolean => localStorage.getItem(PRICING_MAP_KEY) === "true";
 
 interface UploadState {
   loaded: boolean;
@@ -234,7 +228,11 @@ export default function App() {
   // The national pricing map: a reference backdrop, not part of the document
   // above. It lives outside `doc` on purpose — that is what keeps it out of the
   // undo history and out of the export, which only ever serialise `doc`.
-  const [pricingMapOn, setPricingMapOn] = useState(initialPricingMap);
+  //
+  // It always starts off, and is deliberately not remembered across reloads: it
+  // covers the work rather than sitting beside it, so a session should begin on
+  // the map you are building, not on a backdrop left up from last time.
+  const [pricingMapOn, setPricingMapOn] = useState(false);
   const [pricingMap, setPricingMap] = useState<ReferenceLayer | null>(null);
   const [pricingMapState, setPricingMapState] = useState<"idle" | "loading" | "missing" | "error">(
     "idle",
@@ -328,10 +326,6 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(SIDEBAR_KEY, String(sidebarCollapsed));
   }, [sidebarCollapsed]);
-
-  useEffect(() => {
-    localStorage.setItem(PRICING_MAP_KEY, String(pricingMapOn));
-  }, [pricingMapOn]);
 
   // Fetch the pricing map the first time it is switched on, and keep it after
   // that — it is a few hundred KB that changes a few times a year, so switching
