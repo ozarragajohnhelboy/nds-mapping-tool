@@ -51,6 +51,32 @@ export const IconPolygon = (p: IconProps) =>
     p,
   );
 
+/** An open line through three points — the counterpart to IconPolygon's closed
+ *  ring, matching Google Earth's own Add Path / Add Polygon pairing. */
+export const IconPath = (p: IconProps) =>
+  base(
+    <>
+      <path d="M4 18c4.5 0 3.5-9 8-9s3.5 6.5 8 6.5" />
+      <circle cx="4" cy="18" r="1.6" />
+      <circle cx="12" cy="9" r="1.6" />
+      <circle cx="20" cy="15.5" r="1.6" />
+    </>,
+    p,
+  );
+
+/** A movie camera — the app's stand-in for Google Earth's stock "movies" icon,
+ *  which is what a camera marker actually draws with on the map and in the export. */
+export const IconCamera = (p: IconProps) =>
+  base(
+    <>
+      <rect x="2" y="11" width="14" height="9" rx="2" />
+      <circle cx="6.5" cy="6.5" r="3.3" />
+      <circle cx="13.5" cy="6.5" r="3.3" />
+      <path d="M16 14.2 21 11.5v9L16 17.8Z" />
+    </>,
+    p,
+  );
+
 export const IconSearch = (p: IconProps) =>
   base(
     <>
@@ -120,6 +146,23 @@ export const IconChevronLeft = (p: IconProps) =>
 export const IconChevronRight = (p: IconProps) =>
   base(<path d="m9 18 6-6-6-6" />, p);
 
+export const IconChevronDown = (p: IconProps) =>
+  base(<path d="m6 9 6 6 6-6" />, p);
+
+/** The map-tools menu trigger — a crosshair reads as "act on the map". */
+export const IconTarget = (p: IconProps) =>
+  base(
+    <>
+      <circle cx="12" cy="12" r="8" />
+      <circle cx="12" cy="12" r="2.5" />
+      <path d="M12 2v3" />
+      <path d="M12 19v3" />
+      <path d="M2 12h3" />
+      <path d="M19 12h3" />
+    </>,
+    p,
+  );
+
 export const IconLock = (p: IconProps) =>
   base(
     <>
@@ -156,6 +199,15 @@ export const IconRotateCcw = (p: IconProps) =>
     <>
       <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
       <path d="M3 3v5h5" />
+    </>,
+    p,
+  );
+
+export const IconRotateCw = (p: IconProps) =>
+  base(
+    <>
+      <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8" />
+      <path d="M21 3v5h-5" />
     </>,
     p,
   );

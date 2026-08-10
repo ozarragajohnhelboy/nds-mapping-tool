@@ -20,9 +20,10 @@ from .constants import (
     REGIONS,
 )
 from .database import record_file_activity
-from .kml_io import ParseError, parse_csv_bytes, parse_upload
+from .kml_io import ParseError, parse_csv_bytes, parse_location_file, parse_upload
 from .kmz_builder import build_kmz
 from .models import GenerateRequest, ParseCsvResponse, ParseResponse, UsageEvent
+from .reference_layer import ReferenceLayerError, get_layer
 
 router = APIRouter(prefix="/api")
 logger = logging.getLogger(__name__)
@@ -86,6 +87,34 @@ def config() -> dict:
     }
 
 
+@router.get("/reference-layer")
+def reference_layer() -> Response:
+    """The national pricing map, as geometry the browser can draw.
+
+    Reference data only: it is never part of the user's map, so nothing here is
+    editable and nothing here reaches /api/generate. The response is deliberately
+    a plain Response — the payload is a few hundred KB of coordinates and
+    round-tripping it through a Pydantic model would cost more than it checks.
+
+    204 when the folder holds no file: the toggle then reports the layer as
+    unavailable instead of failing, which is the honest reading of "nobody has
+    put a pricing map in yet".
+    """
+    try:
+        payload = get_layer()
+    except ReferenceLayerError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if payload is None:
+        return Response(status_code=204)
+    return Response(
+        content=json.dumps(payload, separators=(",", ":")),
+        media_type="application/json",
+        # The file changes a few times a year, so let the browser keep it for a
+        # session and revalidate rather than re-download it on every reload.
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
 async def _read_limited(file: UploadFile) -> bytes:
     data = await file.read()
     if len(data) > MAX_UPLOAD_BYTES:
@@ -141,7 +170,7 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
     data = await _read_limited(file)
     filename = _plain_filename(file.filename, "unnamed-upload")
     try:
-        pins, polygons, skipped = parse_upload(filename, data)
+        pins, polygons, paths, cameras, skipped = parse_upload(filename, data)
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _record_file_activity(
@@ -152,7 +181,12 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
         content=data,
     )
     return ParseResponse(
-        pins=pins, polygons=polygons, file_name=filename, skipped=skipped
+        pins=pins,
+        polygons=polygons,
+        paths=paths,
+        cameras=cameras,
+        file_name=filename,
+        skipped=skipped,
     )
 
 
@@ -176,12 +210,34 @@ async def parse_csv(request: Request, file: UploadFile = File(...)) -> ParseCsvR
     return response
 
 
+@router.post("/parse-route-file", response_model=ParseCsvResponse)
+async def parse_route_file(request: Request, file: UploadFile = File(...)) -> ParseCsvResponse:
+    """Parse a CSV/XLSX beginning or ending list into address rows for routing."""
+    data = await _read_limited(file)
+    filename = _plain_filename(file.filename, "unnamed-route-file")
+    try:
+        response = ParseCsvResponse(rows=parse_location_file(filename, data))
+    except ParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _record_file_activity(
+        request,
+        filename=filename,
+        file_type=_file_type(filename),
+        action="upload",
+        content=data,
+    )
+    return response
+
+
 @router.post("/generate")
 def generate(payload: GenerateRequest, request: Request) -> Response:
     """Build the KMZ and return it as a download."""
-    if not payload.pins:
-        raise HTTPException(status_code=422, detail="No pins to export.")
-    kmz = build_kmz(payload.pins, payload.polygons)
+    # Pins are the usual content, but a map carrying only cameras, paths or
+    # study areas is still a map worth a file — only an empty one has nothing
+    # to say.
+    if not (payload.pins or payload.cameras or payload.polygons or payload.paths):
+        raise HTTPException(status_code=422, detail="Nothing to export.")
+    kmz = build_kmz(payload.pins, payload.polygons, payload.cameras, payload.paths)
     filename = f"{payload.file_name or 'Output'}.kmz"
     _record_file_activity(
         request,

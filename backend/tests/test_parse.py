@@ -1,21 +1,32 @@
+import io
+import zipfile
+
 import pytest
 
-from app.kml_io import ParseError, parse_csv_bytes, parse_kml_text, parse_upload
+from app.kml_io import ParseError, parse_csv_bytes, parse_kml_text, parse_upload, parse_xlsx_bytes
 
 KML_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>"""
 
 
-def test_parse_sample_kmz_yields_13_unclassified_source_pins(sample_input_kmz):
-    pins, _polygons, skipped = parse_upload("sample_input.kmz", sample_input_kmz)
-    assert len(pins) == 13
+def test_parse_sample_kmz_yields_11_source_pins_and_2_cameras(sample_input_kmz):
+    """The sample is a real client file: 13 points, two of them cameras.
+
+    Those two wear Google Earth's stock camera icon, which is the client saying
+    what they are, so they come in as cameras rather than as pins for an analyst
+    to classify.
+    """
+    pins, _polygons, _paths, cameras, skipped = parse_upload("sample_input.kmz", sample_input_kmz)
+    assert len(pins) == 11
     assert skipped == 0
     assert all(p.type == "SOURCE" for p in pins)
     assert all(p.persons == 1 and not p.speed_request for p in pins)
     assert pins[0].orig_name == "TMC-001"
-    # The file's own folders, kept level for level.
+    # The file's own folders, kept level for level — for the cameras too.
     assert pins[0].source_folder[-1] == "TMC"
     assert pins[-1].source_folder[-1] == "CAM"
+    assert [c.name for c in cameras] == ["CAM-001", "CAM-002"]
+    assert all(c.source_folder[-1] == "CAM" for c in cameras)
 
 
 def test_polygon_placemarks_become_display_overlays_not_pins():
@@ -26,7 +37,7 @@ def test_polygon_placemarks_become_display_overlays_not_pins():
         "<coordinates>-73.9,40.6,0 -73.8,40.6,0 -73.8,40.5,0 -73.9,40.6,0</coordinates>"
         "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
     )
-    pins, polygons, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, polygons, _paths, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert [p.orig_name for p in pins] == ["Pin A"]  # polygon is not a pin
     assert skipped == 0
     assert len(polygons) == 1
@@ -41,13 +52,13 @@ def test_polygon_with_too_few_points_is_dropped():
         "<coordinates>-73.9,40.6,0 -73.8,40.6,0</coordinates>"
         "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
     )
-    _pins, polygons, _skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    _pins, polygons, _paths, _cameras, _skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert polygons == []
 
 
 def test_nameless_placemark_defaults_to_pin():
     body = "<Placemark><Point><coordinates>-73.9,40.6</coordinates></Point></Placemark>"
-    pins, _polygons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].orig_name == "Pin"
     assert (pins[0].lon, pins[0].lat) == (-73.9, 40.6)
 
@@ -65,7 +76,7 @@ def test_older_app_export_recovers_types_names_fields_and_color():
         '</Point></Placemark>'
     )
 
-    pins, _polygons, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
 
     assert skipped == 0
     assert [pin.type for pin in pins] == ["TMC", "ATR", "OTHER"]
@@ -83,7 +94,7 @@ def test_unrecognized_external_kml_arrives_unclassified():
         '<Placemark><name>ATR-999</name><styleUrl>#some-red-style</styleUrl>'
         '<Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark>'
     )
-    pins, _polygons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].type == "SOURCE"
     assert pins[0].orig_name == "ATR-999"
 
@@ -110,7 +121,7 @@ CLIENT_KML = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def test_client_kml_keeps_names_colors_folders_and_descriptions():
-    pins, _polygons, skipped = parse_kml_text(CLIENT_KML)
+    pins, _polygons, _paths, _cameras, skipped = parse_kml_text(CLIENT_KML)
 
     assert skipped == 0
     assert [p.type for p in pins] == ["SOURCE", "SOURCE"]
@@ -134,7 +145,7 @@ def test_folder_name_containing_a_slash_stays_one_level():
         "<Placemark><name>A</name><Point><coordinates>-73.9,40.6,0</coordinates>"
         "</Point></Placemark></Folder>"
     )
-    pins, _polygons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].source_folder == ["Counts due 7/9/26"]
 
 
@@ -143,7 +154,7 @@ def test_unnamed_folder_does_not_borrow_a_placemark_name():
         "<Folder><Placemark><name>A</name>"
         "<Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark></Folder>"
     )
-    pins, _polygons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].source_folder == []
 
 
@@ -152,7 +163,7 @@ def test_malformed_coordinates_are_skipped_and_counted():
         "<Placemark><Point><coordinates>not,numbers</coordinates></Point></Placemark>"
         "<Placemark><Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark>"
     )
-    pins, _polygons, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert len(pins) == 1
     assert skipped == 1
 
@@ -189,3 +200,57 @@ def test_csv_utf8_bom_and_blank_cells():
 
 def test_csv_empty_file():
     assert parse_csv_bytes(b"") == []
+
+
+def make_simple_xlsx() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>""",
+        )
+        archive.writestr(
+            "xl/workbook.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>""",
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>""",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Street</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>City</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>State</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>Creek Rd &amp; CR 40</t></is></c>
+      <c r="B2" t="inlineStr"><is><t>Hyde Park</t></is></c>
+      <c r="C2" t="inlineStr"><is><t>NY</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>""",
+        )
+    return out.getvalue()
+
+
+def test_xlsx_basic_rows_and_header_skip():
+    rows = parse_xlsx_bytes(make_simple_xlsx())
+    assert len(rows) == 1
+    assert rows[0].street == "Creek Rd & CR 40"
+    assert rows[0].address == "Creek Rd & CR 40, Hyde Park, NY"

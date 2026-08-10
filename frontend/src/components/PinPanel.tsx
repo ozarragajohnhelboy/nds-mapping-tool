@@ -5,7 +5,7 @@ import type { AppConfig, Pin, PinType, RegionInfo } from "../types";
 import { pinAccentHex } from "../types";
 import { buildAppNames, buildNames } from "../naming";
 import { PinCard } from "./PinCard";
-import { IconTrash, IconX } from "./icons";
+import { IconPath, IconTrash, IconX } from "./icons";
 
 interface Props {
   open: boolean;
@@ -22,6 +22,7 @@ interface Props {
   onPatchPin: (id: string, patch: Partial<Pin>) => void;
   onTypeChange: (id: string, type: PinType) => void;
   onDeletePin: (id: string) => void;
+  onDeleteRoute: (routeFolder: string) => void;
   onMovePin: (fromIndex: number, toIndex: number) => void;
   /** An export-name edit settled: adopt its typed number, moving the pin there. */
   onCommitNumbers: (id: string) => void;
@@ -57,6 +58,19 @@ interface DropChip {
   ms: number;
 }
 
+interface PinEntry {
+  pin: Pin;
+  index: number;
+  name: string;
+  appName: string;
+}
+
+interface RouteGroup {
+  folder: string;
+  beginning?: PinEntry;
+  ending?: PinEntry;
+}
+
 /** Matches the .pin-card margin-bottom in styles.css. */
 const CARD_GAP = 10;
 /** Pointer travel before a press becomes a drag (so clicks still focus). */
@@ -78,6 +92,14 @@ const DROP_MAX_MS = 550;
 const SHIFT_TRANSITION = "transform 200ms cubic-bezier(0.2, 0, 0, 1)";
 /** Length of the .is-renumbered pulse in styles.css. */
 const RENUMBER_PULSE_MS = 620;
+
+const isRoutePin = (pin: Pin): boolean => pin.sourceFolder[0] === "Routes" && Boolean(pin.sourceFolder[1]);
+
+const routeRole = (pin: Pin): "beginning" | "ending" | null => {
+  if (pin.description.startsWith("Beginning:")) return "beginning";
+  if (pin.description.startsWith("Ending:")) return "ending";
+  return null;
+};
 
 /** Distance-scaled drop duration, clamped to the reference min/max. */
 function dropDuration(distance: number): number {
@@ -119,6 +141,69 @@ function edgeSpeed(depth: number): number {
   return Math.min(MAX_SCROLL_SPEED, Math.max(1, (depth / EDGE_ZONE) * MAX_SCROLL_SPEED));
 }
 
+function RouteGroupCard({
+  group,
+  onFocus,
+  onDelete,
+}: {
+  group: RouteGroup;
+  onFocus: (id: string) => void;
+  onDelete: () => void;
+}) {
+  const beginning = group.beginning;
+  const ending = group.ending;
+
+  return (
+    <div className="route-card" data-route-folder={group.folder}>
+      <div className="route-card-head">
+        <span className="route-card-icon">
+          <IconPath size={15} />
+        </span>
+        <div className="route-card-title">
+          <strong>{group.folder}</strong>
+          <span>
+            {beginning?.name ?? "Beginning"} to {ending?.name ?? "Ending"}
+          </span>
+        </div>
+        <button
+          className="icon-btn icon-btn-danger"
+          title="Remove this route"
+          aria-label={`Remove ${group.folder}`}
+          onClick={onDelete}
+        >
+          <IconX size={13} />
+        </button>
+      </div>
+      <div className="route-card-points">
+        {beginning && (
+          <button
+            type="button"
+            className="route-point route-point-beginning"
+            data-route-pin-id={beginning.pin.id}
+            onClick={() => onFocus(beginning.pin.id)}
+          >
+            <span>Beginning</span>
+            <strong>{beginning.name}</strong>
+            <small>{beginning.pin.lat.toFixed(6)}, {beginning.pin.lon.toFixed(6)}</small>
+          </button>
+        )}
+        {ending && (
+          <button
+            type="button"
+            className="route-point route-point-ending"
+            data-route-pin-id={ending.pin.id}
+            onClick={() => onFocus(ending.pin.id)}
+          >
+            <span>Ending</span>
+            <strong>{ending.name}</strong>
+            <small>{ending.pin.lat.toFixed(6)}, {ending.pin.lon.toFixed(6)}</small>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function PinPanel({
   open,
   pins,
@@ -134,6 +219,7 @@ export function PinPanel({
   onPatchPin,
   onTypeChange,
   onDeletePin,
+  onDeleteRoute,
   onMovePin,
   onCommitNumbers,
   onPinHover,
@@ -146,8 +232,34 @@ export function PinPanel({
   // cards of pins that are still wearing the name a client's file gave them.
   const appNames = buildAppNames(pins);
 
-  const selectedCount = pins.reduce((n, p) => (selectedIds.has(p.id) ? n + 1 : n), 0);
-  const allSelected = pins.length > 0 && selectedCount === pins.length;
+  const entries = pins.map((pin, index) => ({
+    pin,
+    index,
+    name: names[index],
+    appName: appNames[index],
+  }));
+  const normalEntries = entries.filter(({ pin }) => !isRoutePin(pin));
+  const routeGroups = Array.from(
+    entries
+      .filter(({ pin }) => isRoutePin(pin))
+      .reduce((groups, entry) => {
+        const folder = entry.pin.sourceFolder[1];
+        const group = groups.get(folder) ?? { folder };
+        const role = routeRole(entry.pin);
+        if (role === "beginning") group.beginning = entry;
+        else if (role === "ending") group.ending = entry;
+        else if (!group.beginning) group.beginning = entry;
+        else if (!group.ending) group.ending = entry;
+        groups.set(folder, group);
+        return groups;
+      }, new Map<string, RouteGroup>())
+      .values(),
+  ).sort((a, b) => a.folder.localeCompare(b.folder, undefined, { numeric: true }));
+
+  const selectedCount = normalEntries.reduce((n, { pin }) => (selectedIds.has(pin.id) ? n + 1 : n), 0);
+  const allSelected = normalEntries.length > 0 && selectedCount === normalEntries.length;
+  const orderIndexesRef = useRef<number[]>([]);
+  orderIndexesRef.current = normalEntries.map(({ index }) => index);
   // Show the "some but not all" tick state on the Select-all checkbox.
   const selectAllRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -335,7 +447,15 @@ export function PinPanel({
       // slot. The cards have mostly slid there already during the drag, so this
       // is what absorbs the reflow when renumbering changes a card's height.
       const firstTops = captureTops();
-      if (to !== info.from) onMovePinRef.current(info.from, to);
+      if (to !== info.from) {
+        const orderIndexes = orderIndexesRef.current;
+        const fromFull = orderIndexes[info.from];
+        const toFull =
+          to >= orderIndexes.length
+            ? (orderIndexes[orderIndexes.length - 1] ?? pinsRef.current.length - 1)
+            : orderIndexes[to];
+        onMovePinRef.current(fromFull, toFull);
+      }
       setDragId(null);
       setScrollShift(0);
       requestAnimationFrame(() => playFlip(firstTops));
@@ -372,9 +492,9 @@ export function PinPanel({
     if (target.closest("input, select, textarea, button, label, a, option")) return;
     const list = listRef.current;
     if (!list) return;
-    const from = pinsRef.current.findIndex((p) => p.id === id);
+    const from = normalEntries.findIndex(({ pin }) => pin.id === id);
     const cards = Array.from(list.querySelectorAll<HTMLElement>("[data-pin-id]"));
-    if (from < 0 || cards.length !== pinsRef.current.length) return;
+    if (from < 0 || cards.length !== normalEntries.length) return;
     // Measured plainly, with no attempt to suspend the cards' `content-visibility`
     // first: toggling that while forcing synchronous layout crashes the Chrome
     // renderer, and this runs on every pointerdown, plain clicks included. Cards
@@ -426,7 +546,9 @@ export function PinPanel({
   // Scroll the clicked marker's card into view, flash it, then clear.
   useEffect(() => {
     if (!open || !highlightId) return;
-    const card = listRef.current?.querySelector(`[data-pin-id="${highlightId}"]`);
+    const card = listRef.current?.querySelector(
+      `[data-pin-id="${highlightId}"], [data-route-pin-id="${highlightId}"]`,
+    );
     card?.scrollIntoView({ behavior: "smooth", block: "center" });
     const timer = window.setTimeout(onHighlightDone, 1600);
     return () => window.clearTimeout(timer);
@@ -435,7 +557,7 @@ export function PinPanel({
   useEffect(() => {
     if (!open || !draggingId) return;
     listRef.current
-      ?.querySelector(`[data-pin-id="${draggingId}"]`)
+      ?.querySelector(`[data-pin-id="${draggingId}"], [data-route-pin-id="${draggingId}"]`)
       ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [open, draggingId]);
 
@@ -459,7 +581,9 @@ export function PinPanel({
         <div>
           <div className="pin-panel-title">Location details</div>
           <div className="pin-panel-sub">
-            {pins.length} pin{pins.length !== 1 ? "s" : ""} · drag to reorder · click to focus
+            {routeGroups.length > 0
+              ? `${routeGroups.length} route${routeGroups.length !== 1 ? "s" : ""} · ${pins.length} pin${pins.length !== 1 ? "s" : ""} · click to focus`
+              : `${pins.length} pin${pins.length !== 1 ? "s" : ""} · drag to reorder · click to focus`}
           </div>
         </div>
         <div className="pin-panel-actions">
@@ -471,28 +595,38 @@ export function PinPanel({
           </button>
         </div>
       </div>
-      <div className="pin-panel-selectbar">
-        <label className="select-all-toggle">
-          <input
-            ref={selectAllRef}
-            type="checkbox"
-            checked={allSelected}
-            disabled={pins.length === 0}
-            onChange={(event) => onToggleSelectAll(event.target.checked)}
-          />
-          <span>Select all</span>
-        </label>
-        <span className="selected-count" aria-live="polite">
-          {selectedCount} selected
-        </span>
-      </div>
+      {normalEntries.length > 0 && (
+        <div className="pin-panel-selectbar">
+          <label className="select-all-toggle">
+            <input
+              ref={selectAllRef}
+              type="checkbox"
+              checked={allSelected}
+              disabled={normalEntries.length === 0}
+              onChange={(event) => onToggleSelectAll(event.target.checked)}
+            />
+            <span>Select all</span>
+          </label>
+          <span className="selected-count" aria-live="polite">
+            {selectedCount} selected
+          </span>
+        </div>
+      )}
       <div className={`pin-panel-list ${active ? "is-dragging-list" : ""}`} ref={listRef}>
-        {pins.map((pin, index) => (
+        {routeGroups.map((group) => (
+          <RouteGroupCard
+            key={group.folder}
+            group={group}
+            onFocus={onPinFocus}
+            onDelete={() => onDeleteRoute(group.folder)}
+          />
+        ))}
+        {normalEntries.map(({ pin, name, appName }, visibleIndex) => (
           <PinCard
             key={pin.id}
             pin={pin}
-            name={names[index]}
-            appName={appNames[index]}
+            name={name}
+            appName={appName}
             region={region}
             presets={config.otherPinPresets}
             defaultOtherKey={config.defaultOtherKey}
@@ -501,7 +635,7 @@ export function PinPanel({
             reordering={dragId === pin.id}
             selected={selectedIds.has(pin.id)}
             onToggleSelect={() => onToggleSelect(pin.id)}
-            dragStyle={dragStyleFor(index)}
+            dragStyle={dragStyleFor(visibleIndex)}
             onPatch={(patch) => onPatchPin(pin.id, patch)}
             onTypeChange={(type) => onTypeChange(pin.id, type)}
             onDelete={() => onDeletePin(pin.id)}

@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-APP_VERSION = "4.1"
+APP_VERSION = "5.0"
 
 
 def resolve_gcp_credentials_path(
@@ -109,6 +109,11 @@ class Settings(BaseSettings):
     # Where anonymous usage events are appended (JSONL). Once DATABASE_URL is
     # in use, usage logging is the natural first thing to move into the DB.
     usage_log_path: str = "data/usage_logs.jsonl"
+
+    # Folder holding the national pricing map KMZ drawn as a reference layer.
+    # Empty means "look in national_pricing_map/ next to the backend or at the
+    # repo root", which is what both Docker and a local checkout want.
+    reference_layer_dir: str = ""
 
     @property
     def cors_origin_list(self) -> list[str]:

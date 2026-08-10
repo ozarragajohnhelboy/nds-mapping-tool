@@ -37,6 +37,45 @@ def client(tmp_path, monkeypatch, request):
     get_settings.cache_clear()
 
 
+def _simple_route_xlsx() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "xl/workbook.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>""",
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Target="worksheets/sheet1.xml"/>
+</Relationships>""",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Street</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>City</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>State</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>Creek Rd &amp; CR 40</t></is></c>
+      <c r="B2" t="inlineStr"><is><t>Hyde Park</t></is></c>
+      <c r="C2" t="inlineStr"><is><t>NY</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>""",
+        )
+    return out.getvalue()
+
+
 def test_health(client):
     body = client.get("/api/health").json()
     assert body["status"] == "ok"
@@ -62,13 +101,17 @@ def test_parse_endpoint_roundtrip(client, sample_input_kmz):
     )
     assert response.status_code == 200
     body = response.json()
-    assert len(body["pins"]) == 13
+    assert len(body["pins"]) == 11
     assert body["pins"][0]["origName"] == "TMC-001"
     # Not the app's own file, so it arrives unclassified with its own name,
     # color and folder intact for an analyst to work from.
     assert body["pins"][0]["type"] == "SOURCE"
     assert body["pins"][0]["sourceColorKey"] == "ylw"
     assert body["pins"][0]["sourceFolder"][-1] == "TMC"
+    # The file's two camera placemarks come back on their own list, so the map
+    # can draw them with the icon the client gave them.
+    assert [c["name"] for c in body["cameras"]] == ["CAM-001", "CAM-002"]
+    assert body["cameras"][0]["sourceFolder"][-1] == "CAM"
 
 
 def test_parse_rejects_garbage(client):
@@ -88,6 +131,30 @@ def test_parse_csv_endpoint(client):
     assert response.json()["rows"] == [
         {"street": "Main St", "city": "Austin", "state": "TX",
          "address": "Main St, Austin, TX"}
+    ]
+
+
+def test_parse_route_file_endpoint_accepts_xlsx(client):
+    xlsx_bytes = _simple_route_xlsx()
+    response = client.post(
+        "/api/parse-route-file",
+        files={
+            "file": (
+                "beginning.xlsx",
+                xlsx_bytes,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == [
+        {
+            "street": "Creek Rd & CR 40",
+            "city": "Hyde Park",
+            "state": "NY",
+            "address": "Creek Rd & CR 40, Hyde Park, NY",
+        }
     ]
 
 
@@ -172,8 +239,23 @@ def test_flag_off_records_activity_without_file_content(client):
     )
 
 
-def test_generate_rejects_empty_pin_list(client):
+def test_generate_rejects_an_empty_map(client):
     assert client.post("/api/generate", json={"pins": []}).status_code == 422
+
+
+def test_generate_accepts_a_map_of_nothing_but_cameras(client):
+    """A job that is only equipment placements is still a map worth a file."""
+    payload = {
+        "pins": [],
+        "cameras": [{"name": "Camera 1", "lat": 40.6, "lon": -73.9}],
+        "fileName": "Cameras only",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        kml = archive.read("doc.kml").decode("utf-8")
+    assert "<name>Camera 1</name>" in kml
+    assert "movies.png" in kml
 
 
 def test_generate_rejects_bad_region(client):

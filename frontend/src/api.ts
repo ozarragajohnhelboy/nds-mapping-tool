@@ -1,5 +1,18 @@
 import { authFetch } from "./auth";
-import type { AppConfig, CsvRow, CurrentUser, MapPolygon, Pin, ServerPin, ServerPolygon } from "./types";
+import type {
+  AppConfig,
+  CsvRow,
+  CurrentUser,
+  MapCamera,
+  MapPath,
+  MapPolygon,
+  Pin,
+  ReferenceLayer,
+  ServerCamera,
+  ServerPath,
+  ServerPin,
+  ServerPolygon,
+} from "./types";
 
 async function fail(response: Response): Promise<never> {
   let detail = `${response.status} ${response.statusText}`;
@@ -18,9 +31,31 @@ export async function fetchConfig(): Promise<AppConfig> {
   return response.json();
 }
 
-export async function parseFile(
-  file: File,
-): Promise<{ pins: ServerPin[]; polygons: ServerPolygon[]; fileName: string; skipped: number }> {
+/**
+ * The national pricing map, as geometry to draw behind the user's pins.
+ *
+ * null means the folder holds no file — the toggle then says the layer is
+ * unavailable rather than reporting a failure, which is the honest reading of
+ * "nobody has put a pricing map in national_pricing_map/ yet".
+ *
+ * A few hundred KB over the wire, so callers fetch it once, lazily, the first
+ * time somebody turns the layer on.
+ */
+export async function fetchReferenceLayer(): Promise<ReferenceLayer | null> {
+  const response = await authFetch("/api/reference-layer");
+  if (response.status === 204) return null;
+  if (!response.ok) await fail(response);
+  return response.json();
+}
+
+export async function parseFile(file: File): Promise<{
+  pins: ServerPin[];
+  polygons: ServerPolygon[];
+  paths: ServerPath[];
+  cameras: ServerCamera[];
+  fileName: string;
+  skipped: number;
+}> {
   const form = new FormData();
   form.append("file", file);
   const response = await authFetch("/api/parse", { method: "POST", body: form });
@@ -36,19 +71,47 @@ export async function parseCsvFile(file: File): Promise<{ rows: CsvRow[] }> {
   return response.json();
 }
 
+export async function parseRouteFile(file: File): Promise<{ rows: CsvRow[] }> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await authFetch("/api/parse-route-file", { method: "POST", body: form });
+  if (!response.ok) await fail(response);
+  return response.json();
+}
+
 export async function generateKmz(
   pins: Pin[],
   polygons: MapPolygon[],
+  paths: MapPath[],
+  cameras: MapCamera[],
   region: string,
   fileName: string,
 ): Promise<Blob> {
-  // The client-side polygon id is presentation-only — send just the boundary
-  // the backend needs, so the wire contract stays {name, ring}.
+  // The client-side ids are presentation-only — send just what the backend
+  // needs: the geometry, plus the folder each shape has to be put back into.
   const wirePolygons = polygons.map(({ name, ring }) => ({ name, ring }));
+  const wirePaths = paths.map(({ name, points, sourceFolder }) => ({
+    name,
+    points,
+    sourceFolder,
+  }));
+  const wireCameras = cameras.map(({ name, lat, lon, sourceFolder }) => ({
+    name,
+    lat,
+    lon,
+    sourceFolder,
+  }));
   const response = await authFetch("/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pins, polygons: wirePolygons, region, fileName }),
+    body: JSON.stringify({
+      pins,
+      polygons: wirePolygons,
+      paths: wirePaths,
+      cameras: wireCameras,
+      region,
+      fileName,
+    }),
   });
   if (!response.ok) await fail(response);
   return response.blob();

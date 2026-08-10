@@ -1,0 +1,449 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import App, { isTextEntry, nextCameraName } from "./App";
+import type { AppConfig, MapCamera, ServerPin } from "./types";
+
+vi.mock("./api", () => ({
+  fetchConfig: vi.fn(),
+  fetchCurrentUser: vi.fn(async () => null),
+  fetchReferenceLayer: vi.fn(async () => null),
+  parseFile: vi.fn(),
+  parseCsvFile: vi.fn(),
+  generateKmz: vi.fn(),
+  postUsage: vi.fn(),
+}));
+
+// The map itself needs the live Google Maps API, which these tests do not have.
+// Refusing to load leaves MapCanvas showing its "map unavailable" card, and the
+// rest of the app — the pin drawer, the toolbar, the undo history — carries on.
+vi.mock("./maps", () => ({
+  loadGoogleMaps: vi.fn(async () => {
+    throw new Error("no Google Maps in tests");
+  }),
+}));
+
+import { fetchConfig, fetchReferenceLayer, parseFile } from "./api";
+
+const CONFIG: AppConfig = {
+  version: "4.0.0-test",
+  googleMapsApiKey: "test-key",
+  defaultRegion: "",
+  defaultFilenameTemplate: "Project_Locations",
+  defaultOtherKey: "blue",
+  otherPinPresets: [{ key: "blue", label: "Blue", hex: "#4a7fe7" }],
+  regions: [
+    {
+      key: "ne",
+      label: "Northeast",
+      atrSubtypes: ["Class"],
+      filenameTemplate: "NE_Locations",
+      hideAtrDuration: false,
+      allowSpeedToggle: true,
+    },
+  ],
+};
+
+const serverPin = (origName: string): ServerPin => ({
+  lat: 40,
+  lon: -74,
+  origName,
+  type: "TMC",
+  label: "",
+  nameOverride: "",
+  persons: 1,
+  tmcDuration: "",
+  atrSubtypeSelect: "",
+  atrDurationCustom: "",
+  speedRequest: false,
+  otherColorKey: "blue",
+  otherSuffix: "",
+  sourceName: "",
+  sourceColorKey: "",
+  sourceFolder: [],
+  description: "",
+});
+
+const undoButton = () => screen.getByRole("button", { name: /^(Undo|Nothing to undo)/ });
+const redoButton = () => screen.getByRole("button", { name: /^(Redo|Nothing to redo)/ });
+const pinDrawer = () => screen.getByRole("complementary", { name: "Pin list" });
+const pinNames = () =>
+  Array.from(pinDrawer().querySelectorAll(".pin-name")).map((el) => el.textContent);
+
+/** Load two pins in through the upload panel, the one route into the app that
+ *  works without a live map. */
+async function importTwoPins(): Promise<void> {
+  vi.mocked(parseFile).mockResolvedValue({
+    pins: [serverPin("First Street"), serverPin("Second Street")],
+    polygons: [],
+    paths: [],
+    cameras: [],
+    fileName: "study.kmz",
+    skipped: 0,
+  });
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  fireEvent.change(input, {
+    target: { files: [new File(["<kml/>"], "study.kmz", { type: "application/vnd.google-earth.kmz" })] },
+  });
+  // The upload panel's status line and the toast both say so.
+  await screen.findAllByText(/Loaded 2 pins from study.kmz/);
+}
+
+beforeAll(() => {
+  // jsdom implements neither usefully, and App reads both on mount.
+  window.matchMedia = ((query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as unknown as typeof window.matchMedia;
+  Element.prototype.scrollIntoView ??= () => {};
+});
+
+async function renderApp(): Promise<void> {
+  vi.mocked(fetchConfig).mockResolvedValue(CONFIG);
+  render(<App />);
+  await screen.findByText("Build your KMZ");
+}
+
+/**
+ * Undo is the map's single way back — a pin deleted, an import that landed on
+ * top of existing work, a bulk retype — so it is wired to the whole document
+ * rather than to any one action. These drive the real App to check that the
+ * wiring holds end to end: an edit, the step it records, and the state it goes
+ * back to.
+ */
+describe("undo and redo", () => {
+  beforeEach(renderApp);
+
+  it("has nothing to walk back on a fresh map", () => {
+    expect(undoButton()).toBeDisabled();
+    expect(redoButton()).toBeDisabled();
+  });
+
+  it("names the step it would reverse", async () => {
+    await importTwoPins();
+    expect(undoButton()).toHaveAccessibleName("Undo importing study.kmz");
+  });
+
+  it("brings back a deleted pin", async () => {
+    const user = userEvent.setup();
+    await importTwoPins();
+    expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+
+    await user.click(within(pinDrawer()).getByRole("button", { name: "Remove pin TMC-001" }));
+    expect(pinNames()).toEqual(["TMC-002"]);
+    expect(undoButton()).toHaveAccessibleName("Undo deleting TMC-001");
+
+    await user.click(undoButton());
+    await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+    expect(screen.getByText("Undid deleting TMC-001.")).toBeInTheDocument();
+  });
+
+  it("walks back and forward again on Ctrl+Z and Ctrl+Shift+Z", async () => {
+    const user = userEvent.setup();
+    await importTwoPins();
+    await user.click(within(pinDrawer()).getByRole("button", { name: "Remove pin TMC-002" }));
+    expect(pinNames()).toEqual(["TMC-001"]);
+
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+
+    fireEvent.keyDown(window, { key: "Z", ctrlKey: true, shiftKey: true });
+    await waitFor(() => expect(pinNames()).toEqual(["TMC-001"]));
+  });
+
+  // The whole import is one step, so replacing a project by mistake costs one
+  // press to put back — not one per pin it brought in.
+  it("takes an import back in a single step", async () => {
+    const user = userEvent.setup();
+    await importTwoPins();
+
+    await user.click(undoButton());
+    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Pin list" })).toBeNull());
+    expect(undoButton()).toBeDisabled();
+    expect(redoButton()).toHaveAccessibleName("Redo importing study.kmz");
+  });
+
+  // A name field has an undo stack of its own; taking Ctrl+Z away from it to
+  // remove a pin somewhere else in the app would be startling.
+  it("leaves Ctrl+Z alone while a field has the focus", async () => {
+    const user = userEvent.setup();
+    await importTwoPins();
+    await user.click(within(pinDrawer()).getByRole("button", { name: "Remove pin TMC-001" }));
+    expect(pinNames()).toEqual(["TMC-002"]);
+
+    const field = screen.getByLabelText("Output filename");
+    field.focus();
+    fireEvent.keyDown(field, { key: "z", ctrlKey: true });
+    expect(pinNames()).toEqual(["TMC-002"]);
+  });
+});
+
+/**
+ * A client's KMZ routinely carries more than pins: areas, paths and cameras
+ * they drew in Google Earth. All of it has to arrive, and the map has to say
+ * so — an import that quietly drops the paths, or reports "nothing found" over
+ * a file full of them, is the failure worth guarding.
+ */
+describe("importing a file's shapes", () => {
+  beforeEach(renderApp);
+
+  const legend = () => screen.getByLabelText("What's on the map").textContent;
+
+  const upload = (name: string) => {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: { files: [new File(["<kml/>"], name, { type: "application/vnd.google-earth.kmz" })] },
+    });
+  };
+
+  it("brings a client's paths and cameras in alongside the pins", async () => {
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: [serverPin("First Street")],
+      polygons: [],
+      paths: [
+        {
+          name: "Untitled Path",
+          points: [
+            { lat: 40.6, lon: -73.9 },
+            { lat: 40.61, lon: -73.91 },
+          ],
+          sourceFolder: ["CAM"],
+        },
+      ],
+      cameras: [{ name: "CAM-001", lat: 40.6, lon: -73.9, sourceFolder: ["CAM"] }],
+      fileName: "client.kmz",
+      skipped: 0,
+    });
+    upload("client.kmz");
+
+    await screen.findAllByText(/Loaded 1 pin, 1 path, 1 camera from client.kmz/);
+    expect(legend()).toContain("Paths");
+    expect(legend()).toContain("Cameras");
+  });
+
+  // The paths are on the map either way; what this pins down is that the panel
+  // does not call a file it read perfectly well a file it could not read.
+  it("does not call a file of nothing but paths an unreadable one", async () => {
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: [],
+      polygons: [],
+      paths: [
+        {
+          name: "Untitled Path",
+          points: [
+            { lat: 40.6, lon: -73.9 },
+            { lat: 40.61, lon: -73.91 },
+          ],
+          sourceFolder: [],
+        },
+      ],
+      cameras: [],
+      fileName: "routes.kmz",
+      skipped: 0,
+    });
+    upload("routes.kmz");
+
+    await screen.findAllByText(/Loaded 1 path from routes.kmz/);
+    expect(screen.queryByText(/Nothing we can map/)).toBeNull();
+    expect(legend()).toContain("Paths");
+  });
+
+  it("still says so when a file really has nothing in it", async () => {
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: [],
+      polygons: [],
+      paths: [],
+      cameras: [],
+      fileName: "empty.kmz",
+      skipped: 0,
+    });
+    upload("empty.kmz");
+
+    await screen.findByText(/Nothing we can map found in empty.kmz/);
+  });
+});
+
+/**
+ * The map's Delete/Backspace shortcut is bound on the window, so it sees every
+ * keystroke in the app — including the ones meant for the pin drawer's name and
+ * label fields. This is the guard that keeps Backspace editing text there
+ * instead of deleting the pin behind it.
+ */
+describe("isTextEntry", () => {
+  const el = (html: string): HTMLElement => {
+    const host = document.createElement("div");
+    host.innerHTML = html;
+    return host.firstElementChild as HTMLElement;
+  };
+
+  it("claims the key for the fields the pin drawer is built from", () => {
+    expect(isTextEntry(el('<input type="text" />'))).toBe(true);
+    expect(isTextEntry(el("<textarea></textarea>"))).toBe(true);
+    expect(isTextEntry(el("<select><option>a</option></select>"))).toBe(true);
+  });
+
+  it("claims the key inside a contenteditable region", () => {
+    const editable = el('<div contenteditable="true"></div>');
+    // jsdom does not implement isContentEditable off the attribute.
+    Object.defineProperty(editable, "isContentEditable", { value: true });
+    expect(isTextEntry(editable)).toBe(true);
+  });
+
+  it("leaves the key alone everywhere else", () => {
+    expect(isTextEntry(el("<div></div>"))).toBe(false);
+    expect(isTextEntry(el("<button></button>"))).toBe(false);
+    expect(isTextEntry(el("<span></span>"))).toBe(false);
+    expect(isTextEntry(document.body)).toBe(false);
+  });
+
+  // Keystrokes that reach the window with nothing focused report a null target,
+  // and window itself is what listens — neither is a field.
+  it("treats a missing or non-element target as fair game", () => {
+    expect(isTextEntry(null)).toBe(false);
+    expect(isTextEntry(window)).toBe(false);
+    expect(isTextEntry(document)).toBe(false);
+  });
+});
+
+/**
+ * The national pricing map is a backdrop, not part of the map being built. The
+ * promises it has to keep are that it costs nothing until somebody asks for it,
+ * that it survives a reload, and — above all — that it never becomes the user's
+ * content. The last one is structural: the layer is held outside `doc`, so the
+ * export and the undo history cannot see it. These check the visible half.
+ */
+describe("the national pricing map", () => {
+  const pricingToggle = () => screen.getByRole("button", { name: /Pricing map/ });
+
+  const LAYER = {
+    name: "National Pricing Map updated 3.2.2026",
+    fileName: "pricing.kmz",
+    updatedAt: 1_700_000_000,
+    features: [{ kind: "point" as const, at: [-83.9, 35.9] as [number, number] }],
+  };
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.mocked(fetchReferenceLayer).mockReset().mockResolvedValue(LAYER);
+  });
+
+  it("is off, and unfetched, until it is asked for", async () => {
+    await renderApp();
+    expect(pricingToggle()).toHaveAttribute("aria-pressed", "false");
+    expect(fetchReferenceLayer).not.toHaveBeenCalled();
+  });
+
+  it("fetches the layer the first time it is switched on", async () => {
+    await renderApp();
+    await userEvent.click(pricingToggle());
+
+    await waitFor(() => expect(fetchReferenceLayer).toHaveBeenCalledTimes(1));
+    expect(pricingToggle()).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps the layer when it is switched off, rather than re-downloading it", async () => {
+    await renderApp();
+    await userEvent.click(pricingToggle());
+    await waitFor(() => expect(fetchReferenceLayer).toHaveBeenCalledTimes(1));
+
+    await userEvent.click(pricingToggle());
+    await userEvent.click(pricingToggle());
+
+    expect(pricingToggle()).toHaveAttribute("aria-pressed", "true");
+    expect(fetchReferenceLayer).toHaveBeenCalledTimes(1);
+  });
+
+  // Every session starts on the map being built. The toggle is deliberately not
+  // remembered: a backdrop switched on once used to come back up over the work
+  // on every reload, until somebody found the button again and switched it off.
+  it("comes back off after a reload, however it was left", async () => {
+    await renderApp();
+    await userEvent.click(pricingToggle());
+    await waitFor(() => expect(pricingToggle()).toHaveAttribute("aria-pressed", "true"));
+
+    cleanup(); // a refresh: the app is rebuilt, browser storage is not cleared
+    await renderApp();
+
+    expect(pricingToggle()).toHaveAttribute("aria-pressed", "false");
+    // And nothing was fetched to put it back up.
+    expect(fetchReferenceLayer).toHaveBeenCalledTimes(1);
+  });
+
+  it("says so when the folder holds no pricing map", async () => {
+    vi.mocked(fetchReferenceLayer).mockResolvedValue(null);
+    await renderApp();
+
+    await userEvent.click(pricingToggle());
+
+    await screen.findByText(/No pricing map file found/);
+  });
+
+  it("reports a file it cannot read without breaking the map", async () => {
+    vi.mocked(fetchReferenceLayer).mockRejectedValue(new Error("not a readable KMZ"));
+    await renderApp();
+
+    await userEvent.click(pricingToggle());
+
+    await screen.findByText(/Could not load the national pricing map: not a readable KMZ/);
+    // The rest of the map is untouched — the layer was only ever a backdrop —
+    // and the toggle stays live, so switching it off and on retries the fetch.
+    expect(pricingToggle()).toBeEnabled();
+    expect(undoButton()).toBeInTheDocument();
+  });
+
+  it("never becomes part of the map being built", async () => {
+    await renderApp();
+    await importTwoPins();
+    const namesBefore = pinNames();
+
+    await userEvent.click(pricingToggle());
+    await waitFor(() => expect(fetchReferenceLayer).toHaveBeenCalledTimes(1));
+    await userEvent.click(pricingToggle());
+
+    // Switching a backdrop on and off is not an edit: it leaves no undo step
+    // and adds nothing to the map. That is the same fact the export relies on —
+    // the layer is held outside the document generateKmz is built from, so
+    // there is no argument it could ride out on.
+    expect(pinNames()).toEqual(namesBefore);
+    // Still the import — the toggle added no step of its own on top of it.
+    expect(undoButton()).toHaveAccessibleName("Undo importing study.kmz");
+  });
+});
+
+/**
+ * A camera's name is exported and read in Google Earth, so two cameras must
+ * never end up wearing the same one — which counting the list would allow as
+ * soon as one in the middle is deleted.
+ */
+describe("nextCameraName", () => {
+  const cam = (name: string): MapCamera => ({
+    id: name,
+    name,
+    lat: 0,
+    lon: 0,
+    sourceFolder: [],
+  });
+
+  it("starts at one on an empty map", () => {
+    expect(nextCameraName([])).toBe("Camera 1");
+  });
+
+  it("counts on from the highest already placed", () => {
+    expect(nextCameraName([cam("Camera 1"), cam("Camera 2")])).toBe("Camera 3");
+  });
+
+  it("does not hand a number out twice after one in the middle is deleted", () => {
+    expect(nextCameraName([cam("Camera 1"), cam("Camera 3")])).toBe("Camera 4");
+  });
+
+  it("passes over names that carry no number of ours", () => {
+    expect(nextCameraName([cam("SE corner cam"), cam("Camera 2")])).toBe("Camera 3");
+    expect(nextCameraName([cam("Route-66 cam")])).toBe("Camera 1");
+  });
+});

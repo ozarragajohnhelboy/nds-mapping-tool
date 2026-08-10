@@ -6,6 +6,13 @@ document that arrived — folder tree, placemark names, pushpin colors, order an
 coordinates — because nothing has been classified yet. `expected_doc.kml` is
 that output, with the ExtendedData and BalloonStyle the app adds stripped out.
 
+The one departure from arrival order is the sample's cameras and paths: they
+come in as cameras and paths rather than as pins (the app recognises Google
+Earth's stock camera icon, and reads LineStrings), keep their "CAM" folder, and
+are written after that folder's pins instead of interleaved with them. That is
+the trade for showing them at all — before, the cameras came back as plain
+yellow pushpins and the paths were dropped from the document entirely.
+
 This replaces an earlier golden that asserted v3-macro parity: the macro
 collapsed every re-imported placemark into one TMC folder renamed TMC-001…,
 which is exactly the behavior the client-KMZ requirement asked us to drop.
@@ -21,7 +28,7 @@ import zipfile
 
 from app.kml_io import parse_kml_text, parse_kmz_bytes
 from app.kmz_builder import build_kml, build_kmz
-from app.models import LatLon, MapPolygon, Pin
+from app.models import LatLon, MapCamera, MapPath, MapPolygon, Pin
 from app.naming import build_names
 
 FLOAT_RE = re.compile(r"-?\d+\.\d+")
@@ -36,9 +43,9 @@ def canon(text: str) -> str:
 def test_golden_untouched_upload_exports_as_the_document_it_arrived_as(
     sample_input_kmz, expected_doc_kml
 ):
-    pins, polygons, skipped = parse_kmz_bytes(sample_input_kmz)
+    pins, polygons, paths, cameras, skipped = parse_kmz_bytes(sample_input_kmz)
     assert skipped == 0
-    generated = build_kml(pins, polygons)
+    generated = build_kml(pins, polygons, cameras, paths)
     # v4 adds standard KML ExtendedData so edited pins can be re-imported, plus
     # a BalloonStyle that keeps that metadata out of the Google Earth popup.
     generated_without_metadata = HIDE_BALLOON_RE.sub(
@@ -182,7 +189,7 @@ def test_source_pin_state_roundtrips_through_export():
             description="Speed humps present",
         )
     ]
-    restored, _polygons, skipped = parse_kml_text(build_kml(pins))
+    restored, _polygons, _paths, _cameras, skipped = parse_kml_text(build_kml(pins))
     assert skipped == 0
     assert [p.model_dump() for p in restored] == [p.model_dump() for p in pins]
 
@@ -217,7 +224,7 @@ def test_name_override_drives_placemark_name_and_is_escaped():
 
 def test_name_override_roundtrips_through_metadata():
     pins = [Pin(lat=40.0, lon=-73.0, type="TMC", name_override="TMC-005")]
-    restored, _polygons, skipped = parse_kml_text(build_kml(pins))
+    restored, _polygons, _paths, _cameras, skipped = parse_kml_text(build_kml(pins))
     assert skipped == 0
     assert restored[0].name_override == "TMC-005"
 
@@ -254,7 +261,7 @@ def test_generated_kml_roundtrips_complete_editor_state():
         ),
     ]
 
-    restored, _polygons, skipped = parse_kml_text(build_kml(pins))
+    restored, _polygons, _paths, _cameras, skipped = parse_kml_text(build_kml(pins))
 
     assert skipped == 0
     assert [pin.model_dump() for pin in restored] == [pin.model_dump() for pin in pins]
@@ -357,11 +364,201 @@ def test_nested_and_loose_polygons_both_survive_a_round_trip():
     )
     kml = build_kml([Pin(lat=40.5, lon=-73.5)], [drawn(), elsewhere])
     assert "<Folder><name>Polygons</name>" in kml  # the loose one still lands here
-    _pins, restored, skipped = parse_kml_text(kml)
+    _pins, restored, _paths, _cameras, skipped = parse_kml_text(kml)
     assert skipped == 0
     # Rings survive intact; the names do not — both come back as exported.
     assert [p.name for p in restored] == ["Untitled Polygon"] * 2
     assert [(p.lat, p.lon) for p in restored[0].ring] == [(p.lat, p.lon) for p in SQUARE]
+
+
+# ── Paths ───────────────────────────────────────────────────────────────
+# Google Earth's "Add Path": an open line, which is a LineString and never a
+# ring. Everything here is about it staying open and staying visible.
+
+
+def line(*points: tuple[float, float]) -> MapPath:
+    return MapPath(name="Path 1", points=[LatLon(lat=la, lon=lo) for la, lo in points])
+
+
+def test_paths_export_as_an_open_linestring():
+    kml = build_kml([Pin(lat=40.5, lon=-73.5)], None, None, [line((40.5, -73.5), (40.6, -73.4))])
+    assert "<LineString><tessellate>1</tessellate>" in kml
+    assert "<coordinates>-73.5,40.5,0 -73.4,40.6,0</coordinates>" in kml
+    # Never closed back to the start — that would be a ring, not a path.
+    assert "<LinearRing>" not in kml
+    assert "<name>Untitled Path</name>" in kml
+
+
+def test_paths_draw_green_so_a_route_reads_apart_from_a_study_area():
+    kml = build_kml([], None, None, [line((40.5, -73.5), (40.6, -73.4))])
+    assert '<Style id="mapPath">' in kml
+    # AABBGGRR, so this is opaque pure green — not the yellow the areas carry.
+    assert "<LineStyle><color>ff00ff00</color><width>3</width></LineStyle>" in kml
+    assert "<styleUrl>#mapPath</styleUrl>" in kml
+
+
+def test_a_project_with_no_paths_carries_no_path_style():
+    kml = build_kml([Pin(lat=40.5, lon=-73.5)])
+    assert "mapPath" not in kml
+
+
+def test_paths_survive_a_round_trip_with_their_points_in_order():
+    drawn = line((40.5, -73.5), (40.55, -73.45), (40.6, -73.4))
+    kml = build_kml([Pin(lat=40.5, lon=-73.5)], None, None, [drawn])
+    pins, polygons, restored, _cameras, skipped = parse_kml_text(kml)
+    assert skipped == 0
+    # A line is not a pin and not an area — the two mistakes worth guarding.
+    assert len(pins) == 1
+    assert polygons == []
+    assert [(p.lat, p.lon) for p in restored[0].points] == [
+        (40.5, -73.5),
+        (40.55, -73.45),
+        (40.6, -73.4),
+    ]
+
+
+def test_an_uploaded_path_goes_back_into_the_folder_it_came_from():
+    uploaded = MapPath(
+        name="Untitled Path",
+        points=[LatLon(lat=40.5, lon=-73.5), LatLon(lat=40.6, lon=-73.4)],
+        source_folder=["CAM"],
+    )
+    kml = build_kml([], None, None, [uploaded, line((41.0, -74.0), (41.1, -74.1))])
+    assert kml.index("<Folder><name>CAM</name>") < kml.index("<Folder><name>Paths</name>")
+    # The client's is inside their folder; ours is in the trailing one.
+    assert kml.split("<Folder><name>Paths</name>")[1].count("<LineString>") == 1
+
+
+def test_a_two_point_line_is_a_path_but_a_one_point_one_is_not():
+    body_ok = "<Placemark><LineString><coordinates>-73.5,40.5,0 -73.4,40.6,0</coordinates></LineString></Placemark>"
+    body_short = "<Placemark><LineString><coordinates>-73.5,40.5,0</coordinates></LineString></Placemark>"
+    template = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>'
+    )
+    _pins, _polys, ok, _cams, _skipped = parse_kml_text(template.format(body=body_ok))
+    _pins, _polys, short, _cams, _skipped = parse_kml_text(template.format(body=body_short))
+    assert len(ok) == 1
+    assert short == []
+
+
+def test_a_polygons_boundary_is_never_read_as_a_path():
+    """A ring is a LinearRing, not a LineString — they must not cross over."""
+    body = (
+        "<Placemark><name>Untitled Polygon</name><Polygon><outerBoundaryIs><LinearRing>"
+        "<coordinates>-73.9,40.6,0 -73.8,40.6,0 -73.8,40.5,0 -73.9,40.6,0</coordinates>"
+        "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
+    )
+    kml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>'
+    )
+    _pins, polygons, paths, _cameras, _skipped = parse_kml_text(kml)
+    assert len(polygons) == 1
+    assert paths == []
+
+
+# ── Cameras ─────────────────────────────────────────────────────────────
+# A camera has to survive two journeys: into Google Earth Pro, where it is only
+# visible if the stock movie-camera icon is what the placemark points at, and
+# back into the app, where it must come home as a camera rather than as one more
+# of somebody's unclassified pins.
+
+
+def camera(name: str = "Camera 1", lat: float = 40.5, lon: float = -73.5) -> MapCamera:
+    return MapCamera(name=name, lat=lat, lon=lon)
+
+
+def test_cameras_export_with_google_earths_stock_camera_icon():
+    kml = build_kml([Pin(lat=40.5, lon=-73.5)], None, [camera()])
+    assert "<href>http://maps.google.com/mapfiles/kml/shapes/movies.png</href>" in kml
+    assert '<Style id="cameraMarker">' in kml
+    assert "<styleUrl>#cameraMarker</styleUrl>" in kml
+    # Scale and anchor as Google Earth Pro writes them for this icon, so a
+    # camera we place stands where one placed there does.
+    assert "<scale>1.2</scale>" in kml
+    assert '<hotSpot x="0.5" y="0" xunits="fraction" yunits="fraction"/>' in kml
+
+
+def test_a_project_with_no_cameras_carries_no_camera_style():
+    """The style block is unchanged for the projects that have never used one."""
+    kml = build_kml([Pin(lat=40.5, lon=-73.5)])
+    assert "cameraMarker" not in kml
+    assert "movies.png" not in kml
+
+
+def test_cameras_placed_in_the_app_are_gathered_in_their_own_folder():
+    kml = build_kml([Pin(lat=40.5, lon=-73.5, type="TMC")], None, [camera(), camera("Camera 2")])
+    assert kml.index("<Folder><name>TMC</name>") < kml.index("<Folder><name>Cameras</name>")
+    assert kml.count('<name>Camera 1</name>') == 1
+    assert '<Placemark id="camera-001"' in kml
+    assert '<Placemark id="camera-002"' in kml
+
+
+def test_cameras_survive_a_round_trip_as_cameras_not_pins():
+    cameras = [camera("Camera 1", 40.5, -73.5), camera("SE corner cam", 41.0, -74.0)]
+    kml = build_kml([Pin(lat=40.6, lon=-73.6, type="ATR")], None, cameras)
+    pins, _polygons, _paths, restored, skipped = parse_kml_text(kml)
+    assert skipped == 0
+    # The camera is not one of the pins — the point of it being its own thing.
+    assert len(pins) == 1
+    assert [(c.name, c.lat, c.lon) for c in restored] == [
+        ("Camera 1", 40.5, -73.5),
+        ("SE corner cam", 41.0, -74.0),
+    ]
+
+
+def test_a_camera_placed_in_google_earth_pro_comes_in_as_a_camera():
+    """Clients mark cameras by hand with the same stock icon.
+
+    Picking the movie camera out of Google Earth's own Icon picker is the user
+    saying what that point is, so it arrives here as a camera — visible as one
+    on the map, and re-exported still wearing the icon rather than downgraded
+    to a plain pushpin. It keeps the folder it came in, through a StyleMap,
+    which is how Google Earth actually references its styles.
+    """
+    kml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
+        '<Style id="sn_movies"><IconStyle><Icon>'
+        "<href>http://maps.google.com/mapfiles/kml/shapes/movies.png</href>"
+        "</Icon></IconStyle></Style>"
+        '<StyleMap id="msn_movies"><Pair><key>normal</key>'
+        "<styleUrl>#sn_movies</styleUrl></Pair></StyleMap>"
+        "<Folder><name>CAM</name>"
+        "<Placemark><name>CAM-001</name><styleUrl>#msn_movies</styleUrl>"
+        "<Point><coordinates>-73.5,40.5,0</coordinates></Point></Placemark>"
+        "</Folder></Document></kml>"
+    )
+    pins, _polygons, _paths, cameras, skipped = parse_kml_text(kml)
+    assert skipped == 0
+    assert pins == []
+    assert [(c.name, c.source_folder) for c in cameras] == [("CAM-001", ["CAM"])]
+
+
+def test_an_uploaded_camera_goes_back_into_the_folder_it_came_from():
+    uploaded = MapCamera(name="CAM-001", lat=40.5, lon=-73.5, source_folder=["CAM"])
+    kml = build_kml([Pin(lat=40.6, lon=-73.6, type="TMC")], None, [uploaded, camera()])
+    # The client's folder is rebuilt around their camera; ours has nowhere to go
+    # back to and lands in the trailing folder instead.
+    assert kml.index("<Folder><name>CAM</name>") < kml.index("<name>CAM-001</name>")
+    assert kml.index("<Folder><name>Cameras</name>") < kml.index("<name>Camera 1</name>")
+    assert "<name>CAM-001</name>" not in kml.split("<Folder><name>Cameras</name>")[1]
+
+
+def test_an_uploaded_camera_keeps_its_folder_through_a_full_round_trip():
+    uploaded = MapCamera(name="CAM-001", lat=40.5, lon=-73.5, source_folder=["CAM"])
+    _pins, _polygons, _paths, restored, skipped = parse_kml_text(build_kml([], None, [uploaded]))
+    assert skipped == 0
+    assert [(c.name, c.source_folder) for c in restored] == [("CAM-001", ["CAM"])]
+
+
+def test_cameras_reach_the_kmz_as_well_as_the_kml():
+    data = build_kmz([Pin(lat=40.5, lon=-73.5)], None, [camera()])
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        doc = archive.read("doc.kml").decode("utf-8")
+    assert "movies.png" in doc
+    assert "<name>Camera 1</name>" in doc
 
 
 def test_uploaded_polygons_roundtrip_through_export():
@@ -373,7 +570,7 @@ def test_uploaded_polygons_roundtrip_through_export():
     ]
     polygons = [MapPolygon(name="Untitled Polygon", ring=ring)]
     kml = build_kml([Pin(lat=40.6, lon=-73.9, type="ATR")], polygons)
-    _pins, restored_polys, skipped = parse_kml_text(kml)
+    _pins, restored_polys, _paths, _cameras, skipped = parse_kml_text(kml)
     assert skipped == 0
     assert len(restored_polys) == 1
     assert restored_polys[0].name == "Untitled Polygon"

@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   fetchConfig,
   fetchCurrentUser,
+  fetchReferenceLayer,
   generateKmz,
   parseCsvFile,
   parseFile,
+  parseRouteFile,
   postUsage,
 } from "./api";
 import { authFetch } from "./auth";
@@ -101,6 +103,45 @@ describe("parseCsvFile", () => {
   });
 });
 
+describe("parseRouteFile", () => {
+  it("posts to the route file endpoint and returns the rows", async () => {
+    const rows = [{ street: "A", city: "Hyde Park", state: "NY", address: "A, Hyde Park, NY" }];
+    authFetchMock.mockResolvedValue(jsonResponse({ rows }));
+    const file = new File(["street,city,state"], "beginning.csv", { type: "text/csv" });
+
+    await expect(parseRouteFile(file)).resolves.toEqual({ rows });
+    expect(authFetchMock.mock.calls[0][0]).toBe("/api/parse-route-file");
+  });
+});
+
+describe("fetchReferenceLayer", () => {
+  it("returns the parsed pricing map", async () => {
+    const layer = {
+      name: "National Pricing Map",
+      fileName: "pricing.kmz",
+      updatedAt: 1_700_000_000,
+      features: [{ kind: "point", at: [-83.9, 35.9] }],
+    };
+    authFetchMock.mockResolvedValue(jsonResponse(layer));
+    await expect(fetchReferenceLayer()).resolves.toMatchObject({ fileName: "pricing.kmz" });
+    expect(authFetchMock).toHaveBeenCalledWith("/api/reference-layer");
+  });
+
+  it("returns null when no file is configured", async () => {
+    // 204, not an error: an empty national_pricing_map/ folder is a state the
+    // toggle reports, not a failure it has to recover from.
+    authFetchMock.mockResolvedValue({ ok: true, status: 204 } as Response);
+    await expect(fetchReferenceLayer()).resolves.toBeNull();
+  });
+
+  it("throws the server's detail message when the file cannot be read", async () => {
+    authFetchMock.mockResolvedValue(
+      jsonResponse({ detail: "pricing.kmz is not a readable KMZ." }, { status: 422 }),
+    );
+    await expect(fetchReferenceLayer()).rejects.toThrow("not a readable KMZ");
+  });
+});
+
 describe("generateKmz", () => {
   const pins = [newPin(41.5, -81.7, "orig", "blue")];
 
@@ -110,24 +151,52 @@ describe("generateKmz", () => {
     const polygons = [
       { id: "poly-1", name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] },
     ];
-    const blob = await generateKmz(pins, polygons, "OHIO", "study.kmz");
+    const cameras = [
+      { id: "cam-1", name: "Camera 1", lat: 41.51, lon: -81.71, sourceFolder: ["CAM"] },
+    ];
+    const paths = [
+      {
+        id: "path-1",
+        name: "Path 1",
+        points: [
+          { lat: 41.5, lon: -81.7 },
+          { lat: 41.52, lon: -81.72 },
+        ],
+        sourceFolder: [],
+      },
+    ];
+    const blob = await generateKmz(pins, polygons, paths, cameras, "OHIO", "study.kmz");
 
     expect(blob).toBeInstanceOf(Blob);
     const [url, init] = authFetchMock.mock.calls[0];
     expect(url).toBe("/api/generate");
     expect(init?.method).toBe("POST");
-    // The client-only polygon id is stripped; the wire keeps just {name, ring}.
+    // The client-only ids are stripped; the wire keeps the boundary and the
+    // camera's own placement, folder included so the export can put it back.
     expect(JSON.parse(init?.body as string)).toEqual({
       pins: JSON.parse(JSON.stringify(pins)),
       polygons: [{ name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] }],
+      paths: [
+        {
+          name: "Path 1",
+          points: [
+            { lat: 41.5, lon: -81.7 },
+            { lat: 41.52, lon: -81.72 },
+          ],
+          sourceFolder: [],
+        },
+      ],
+      cameras: [{ name: "Camera 1", lat: 41.51, lon: -81.71, sourceFolder: ["CAM"] }],
       region: "OHIO",
       fileName: "study.kmz",
     });
   });
 
   it("throws rather than handing back an error page as a download", async () => {
-    authFetchMock.mockResolvedValue(jsonResponse({ detail: "No pins to export." }, { status: 400 }));
-    await expect(generateKmz([], [], "OHIO", "study.kmz")).rejects.toThrow("No pins to export.");
+    authFetchMock.mockResolvedValue(jsonResponse({ detail: "Nothing to export." }, { status: 400 }));
+    await expect(generateKmz([], [], [], [], "OHIO", "study.kmz")).rejects.toThrow(
+      "Nothing to export.",
+    );
   });
 });
 

@@ -11,6 +11,12 @@ filename templates can never drift between client and server.
 KML_POLY_FILL = "4d00ffff"
 KML_POLY_BORDER = "ff00ffff"
 
+# Paths (Google Earth's "Add Path") draw as an open green line — green so a
+# route reads apart from the yellow study areas at a glance. KML colors are
+# AABBGGRR, so this is opaque pure green rather than the RRGGBB it looks like.
+KML_PATH_COLOR = "ff00ff00"
+KML_PATH_WIDTH = "3"
+
 DEFAULT_FILENAME_TEMPLATE = "MAP-[mm.dd.yyyy] [client name]- [email subject] [city, state]"
 SOUTH_CENTRAL_FILENAME_TEMPLATE = "MAP_(Firm)_(Client)_(City, State)_(yyyy-mm-dd)_v#"
 
@@ -112,3 +118,17 @@ SOURCE_PIN_FALLBACK_KEY = "ylw"
 # http:// (not https) on purpose: matches v3 output byte-for-byte and is what
 # Google Earth expects in stock style URLs.
 PUSHPIN_URL = "http://maps.google.com/mapfiles/kml/pushpin/{key}-pushpin.png"
+
+# Camera markers use Google Earth's own stock "movies" shape — the same icon the
+# Icon picker offers there — so an exported camera draws in Google Earth Pro as
+# the icon it was placed with, with no dependency on anything we host.
+CAMERA_ICON_URL = "http://maps.google.com/mapfiles/kml/shapes/movies.png"
+# Scale and anchor exactly as Google Earth Pro writes them when a placemark is
+# given this icon from its own Icon picker — bottom-centre (a KML hotSpot is
+# measured from the lower-left, so y=0 is the foot of the image), which stands
+# the camera on its point the same way a pushpin stands on its tip.
+CAMERA_ICON_SCALE = "1.2"
+CAMERA_ICON_HOTSPOT = '<hotSpot x="0.5" y="0" xunits="fraction" yunits="fraction"/>'
+# ExtendedData key marking a placemark as a camera of ours. Written by the
+# builder, read by the parser — here so the two can never drift apart on it.
+CAMERA_MARKER = "ndsMappingToolCamera"

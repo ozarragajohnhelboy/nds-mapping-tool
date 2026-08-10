@@ -1,0 +1,381 @@
+/** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
+ *  KMZ/KML that still wears that file's name, pushpin color and folder until an
+ *  analyst picks a study type for it. */
+export type PinType = "TMC" | "ATR" | "OTHER" | "SOURCE";
+
+export interface Pin {
+  /** Client-side id for React keys and marker bookkeeping (not sent meaning to backend). */
+  id: string;
+  lat: number;
+  lon: number;
+  origName: string;
+  type: PinType;
+  label: string;
+  /** The pin's number within its type group (the "-NNN" in the export name).
+   *  Owned per pin so a manually-typed number can leave a gap and the list can
+   *  auto-sort by it; assigned by the ordering helpers, never by list position.
+   *  Undefined on freshly-built pins — buildNames then falls back to position. */
+  seq?: number;
+  /** Full export-name override. When non-blank it is used verbatim as the
+   *  pin's name, replacing the auto-composed "<label|type>-NNN …". */
+  nameOverride: string;
+  persons: number;
+  tmcDuration: string;
+  atrSubtypeSelect: string;
+  atrDurationCustom: string;
+  speedRequest: boolean;
+  otherColorKey: string;
+  /** Optional suffix override after the dash, used only for OTHER pins. */
+  otherSuffix: string;
+  /** The placemark's name in the file this pin was uploaded from. Non-blank
+   *  means "this pin is the client's", and it is the pin's name — through a
+   *  study type change and all — until a nameOverride is typed over it. Empty
+   *  for pins created in the app, which compose a name from type and label. */
+  sourceName: string;
+  /** Stock pushpin color this pin had in the file it was uploaded from
+   *  ("red", "wht", …); "" when the file used an icon we don't recognize. */
+  sourceColorKey: string;
+  /** Folder path the pin sat in, one entry per level (["North Points"]). Kept
+   *  for the export, so a client gets their own folder tree back. Empty for
+   *  pins created in the app, which are filed by study type instead. */
+  sourceFolder: string[];
+  /** The placemark's description from the uploaded file. Carried through the
+   *  export verbatim — it is the client's note about the location, not ours. */
+  description: string;
+}
+
+/** Pin as returned by POST /api/parse (no client id yet). */
+export type ServerPin = Omit<Pin, "id">;
+
+export interface LatLon {
+  lat: number;
+  lon: number;
+}
+
+/** A polygon's outer boundary drawn on the map (editable) and carried into the export. */
+export interface MapPolygon {
+  /** Client-side id for React keys and overlay reconciliation (not sent to the backend). */
+  id: string;
+  name: string;
+  ring: LatLon[];
+}
+
+/** Polygon as returned by POST /api/parse (no client id yet). */
+export type ServerPolygon = Omit<MapPolygon, "id">;
+
+/**
+ * An open line drawn on the map — Google Earth's "Add Path".
+ *
+ * A polygon's ring closes and encloses an area; a path does neither. It is a
+ * route, a kerb line, a run of cable: two points make one, and the last never
+ * joins back to the first.
+ */
+export interface MapPath {
+  /** Client-side id for React keys and overlay reconciliation (not sent to the backend). */
+  id: string;
+  name: string;
+  points: LatLon[];
+  /** Folder path this line sat in in the file it was uploaded from. Carried
+   *  into the export so a client gets their own folder tree back. Empty for
+   *  paths drawn in the app. */
+  sourceFolder: string[];
+  /** Generated routes can carry hundreds of vertices. When locked, the map
+   *  draws the line without edit handles and skips vertex-change listeners. */
+  locked?: boolean;
+}
+
+/** Path as returned by POST /api/parse (no client id yet). */
+export type ServerPath = Omit<MapPath, "id">;
+
+/**
+ * A camera marked on the map.
+ *
+ * Deliberately not a Pin: a camera is a piece of field equipment, not a study
+ * location, so it carries none of the study type / duration / numbering
+ * machinery and never appears in the pin list. It is placed, dragged and
+ * deleted on the map, and exports as a point placemark wearing Google Earth's
+ * stock movie-camera icon.
+ */
+export interface MapCamera {
+  /** Client-side id for React keys and marker reconciliation (not sent to the backend). */
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  /** Folder path this camera sat in in the file it was uploaded from, one entry
+   *  per level (["CAM"]). Carried into the export so a client gets their own
+   *  folder tree back. Empty for cameras placed in the app. */
+  sourceFolder: string[];
+}
+
+/** Camera as returned by POST /api/parse (no client id yet). */
+export type ServerCamera = Omit<MapCamera, "id">;
+
+export interface RegionInfo {
+  key: string;
+  label: string;
+  atrSubtypes: string[];
+  filenameTemplate: string;
+  hideAtrDuration: boolean;
+  allowSpeedToggle: boolean;
+}
+
+export interface OtherPreset {
+  key: string;
+  label: string;
+  hex: string;
+}
+
+export interface AppConfig {
+  version: string;
+  googleMapsApiKey: string;
+  defaultRegion: string;
+  defaultFilenameTemplate: string;
+  defaultOtherKey: string;
+  otherPinPresets: OtherPreset[];
+  regions: RegionInfo[];
+}
+
+export interface CsvRow {
+  street: string;
+  city: string;
+  state: string;
+  address: string;
+}
+
+export type RouteLocationRow = CsvRow;
+
+export interface PendingPlace {
+  lat: number;
+  lon: number;
+  name: string;
+}
+
+/** Profile carried by the auth-server's JWT (NTLM/LDAP validated). */
+export interface AuthUser {
+  username: string;
+  name: string;
+  email: string;
+}
+
+/** The signed-in Windows user from GET /api/me (JWT verified + LDAP). */
+export interface CurrentUser {
+  authenticated: boolean;
+  /** Full name from Active Directory (e.g. "Gabriel Ayra Reyes"), if found. */
+  displayName: string | null;
+  /** Windows account name (e.g. "nds-26013"). */
+  samAccountName: string | null;
+  remoteUser: string | null;
+  source: string | null;
+  createdBy: string | null;
+  email: string;
+  distinguishedName: string | null;
+  memberOf: string[];
+}
+
+export const TYPE_ACCENTS: Record<PinType, string> = {
+  TMC: "#FFD700",
+  ATR: "#e05555",
+  OTHER: "#8E44AD",
+  // Unclassified pins wear the color they were uploaded with; this is only the
+  // fallback for a file whose icon we couldn't place.
+  SOURCE: "#8a93a6",
+};
+
+/** Google Earth's own default pushpin — what an unrecognized icon falls back to. */
+export const SOURCE_FALLBACK_KEY = "ylw";
+
+/** How a study type is written in prose ("Set 60 pins to unassigned"). */
+export const TYPE_LABELS: Record<PinType, string> = {
+  TMC: "TMC",
+  ATR: "ATR",
+  OTHER: "OTHER",
+  SOURCE: "unassigned",
+};
+
+const newId = (): string =>
+  typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `pin-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+export function newPin(
+  lat: number,
+  lon: number,
+  origName: string,
+  defaultOtherKey: string,
+): Pin {
+  return {
+    id: newId(),
+    lat,
+    lon,
+    origName,
+    type: "TMC",
+    label: "",
+    nameOverride: "",
+    persons: 1,
+    tmcDuration: "",
+    atrSubtypeSelect: "",
+    atrDurationCustom: "",
+    speedRequest: false,
+    otherColorKey: defaultOtherKey,
+    otherSuffix: "",
+    sourceName: "",
+    sourceColorKey: "",
+    sourceFolder: [],
+    description: "",
+  };
+}
+
+/**
+ * Switch a pin to another study type, dropping the settings that belonged to
+ * the old one. The label and name override are cleared so the name falls back
+ * to the new type (an ATR pin left named "asd-1" would still export that way);
+ * the duration / count-type / suffix fields are cleared for the same reason.
+ * `otherColorKey` survives — it is only a color preference, and OTHER needs
+ * a valid key whenever the pin comes back to that type. So does everything the
+ * pin was uploaded with (name, color, folder, description): that is where the
+ * pin came from, which no amount of classifying changes — a client's pin keeps
+ * the client's name until somebody deliberately types a new one.
+ */
+export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin {
+  return {
+    ...pin,
+    type,
+    label: "",
+    nameOverride: "",
+    speedRequest: false,
+    persons: type === "TMC" ? pin.persons : 1,
+    tmcDuration: type === "TMC" ? pin.tmcDuration : "",
+    atrSubtypeSelect: type === "ATR" ? pin.atrSubtypeSelect : "",
+    atrDurationCustom: type === "ATR" ? pin.atrDurationCustom : "",
+    otherSuffix: type === "OTHER" ? pin.otherSuffix : "",
+    otherColorKey: pin.otherColorKey || defaultOtherKey,
+  };
+}
+
+export function preferAppNameForClassifiedImport(pin: Pin, appName: string): Pin {
+  if (pin.type === "SOURCE" || !pin.sourceName.trim()) return pin;
+  return { ...pin, nameOverride: appName };
+}
+
+export function withClientId(pin: ServerPin): Pin {
+  return {
+    ...pin,
+    otherSuffix: pin.otherSuffix ?? "",
+    nameOverride: pin.nameOverride ?? "",
+    sourceName: pin.sourceName ?? "",
+    sourceColorKey: pin.sourceColorKey ?? "",
+    sourceFolder: pin.sourceFolder ?? [],
+    description: pin.description ?? "",
+    id: newId(),
+  };
+}
+
+/** A freshly drawn polygon: a client id plus its clicked boundary ring. */
+export function newPolygon(ring: LatLon[], name: string): MapPolygon {
+  return { id: newId(), name, ring };
+}
+
+/** Attach a client id to a polygon parsed from an uploaded KMZ/KML. */
+export function withPolygonClientId(polygon: ServerPolygon): MapPolygon {
+  return { ...polygon, id: newId() };
+}
+
+/** A freshly traced path from its clicked points. */
+export function newPath(points: LatLon[], name: string): MapPath {
+  return { id: newId(), name, points, sourceFolder: [] };
+}
+
+/** Attach a client id to a path parsed from an uploaded KMZ/KML. */
+export function withPathClientId(path: ServerPath): MapPath {
+  return { ...path, sourceFolder: path.sourceFolder ?? [], locked: true, id: newId() };
+}
+
+/** A freshly placed camera at a clicked point. */
+export function newCamera(lat: number, lon: number, name: string): MapCamera {
+  return { id: newId(), name, lat, lon, sourceFolder: [] };
+}
+
+/** Attach a client id to a camera parsed from an uploaded KMZ/KML. */
+export function withCameraClientId(camera: ServerCamera): MapCamera {
+  return { ...camera, sourceFolder: camera.sourceFolder ?? [], id: newId() };
+}
+
+/**
+ * The national pricing map: company reference geometry drawn under the user's
+ * work, parsed from the KMZ in national_pricing_map/ by GET /api/reference-layer.
+ *
+ * Deliberately not a MapPolygon/MapPath: those are the user's map — editable,
+ * undoable, exported. Nothing in this layer is any of those things, and keeping
+ * the types apart is what guarantees it. It cannot reach the export because
+ * generateKmz() only ever sees pins, polygons, paths and cameras.
+ */
+export interface ReferenceStyle {
+  strokeColor?: string;
+  strokeOpacity?: number;
+  strokeWeight?: number;
+  fillColor?: string;
+  fillOpacity?: number;
+  icon?: string;
+  iconScale?: number;
+  /** Google Earth's LabelStyle scale 0 — placed, but its name is not drawn. */
+  hideLabel?: boolean;
+}
+
+/** [lon, lat], the order KML writes and the backend passes straight through. */
+export type ReferencePoint = [number, number];
+
+interface ReferenceFeatureBase {
+  name?: string;
+  /** Folder path from the KML tree, outermost first. */
+  folder?: string[];
+  style?: ReferenceStyle;
+}
+
+export type ReferenceFeature =
+  | (ReferenceFeatureBase & { kind: "point"; at: ReferencePoint })
+  | (ReferenceFeatureBase & { kind: "line"; path: ReferencePoint[] })
+  | (ReferenceFeatureBase & { kind: "polygon"; rings: ReferencePoint[][] });
+
+export interface ReferenceLayer {
+  /** The KML document's own title, shown in the toggle's tooltip. */
+  name: string;
+  fileName: string;
+  /** The source file's mtime — what "updated" means for a swapped-in KMZ. */
+  updatedAt: number;
+  features: ReferenceFeature[];
+}
+
+/** Google Earth stock pushpin, used for both the live map and the exported KMZ. */
+export function pushpinUrl(key: string): string {
+  return `https://maps.google.com/mapfiles/kml/pushpin/${key}-pushpin.png`;
+}
+
+/**
+ * Google Earth's stock movie-camera shape — the icon the Icon picker in Google
+ * Earth Pro offers, and the one the backend writes into the export, so a camera
+ * looks the same on our map as it does when the KMZ is opened there.
+ *
+ * https here where the KML says http: the app is served over https and a plain
+ * http image would be refused as mixed content.
+ */
+export const CAMERA_ICON_URL = "https://maps.google.com/mapfiles/kml/shapes/movies.png";
+
+export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
+  if (pin.type === "SOURCE") return pushpinUrl(pin.sourceColorKey || SOURCE_FALLBACK_KEY);
+  if (pin.type === "OTHER") return pushpinUrl(pin.otherColorKey || defaultOtherKey);
+  if (pin.type === "TMC") return pushpinUrl("ylw");
+  return pushpinUrl(pin.speedRequest ? "grn" : "red");
+}
+
+/** Accent color for a pin's card border / legend chip. */
+export function pinAccentHex(pin: Pin, presets: OtherPreset[], defaultOtherKey: string): string {
+  if (pin.type === "TMC") return TYPE_ACCENTS.TMC;
+  if (pin.type === "ATR") return pin.speedRequest ? "#3db87a" : "#e05555";
+  if (pin.type === "SOURCE") {
+    // Match the marker on the map, so the card and the pin read as one thing.
+    return presets.find((p) => p.key === pin.sourceColorKey)?.hex ?? TYPE_ACCENTS.SOURCE;
+  }
+  const key = pin.otherColorKey || defaultOtherKey;
+  return presets.find((p) => p.key === key)?.hex ?? TYPE_ACCENTS.OTHER;
+}

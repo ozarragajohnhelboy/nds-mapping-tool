@@ -63,6 +63,54 @@ export interface MapPolygon {
 /** Polygon as returned by POST /api/parse (no client id yet). */
 export type ServerPolygon = Omit<MapPolygon, "id">;
 
+/**
+ * An open line drawn on the map — Google Earth's "Add Path".
+ *
+ * A polygon's ring closes and encloses an area; a path does neither. It is a
+ * route, a kerb line, a run of cable: two points make one, and the last never
+ * joins back to the first.
+ */
+export interface MapPath {
+  /** Client-side id for React keys and overlay reconciliation (not sent to the backend). */
+  id: string;
+  name: string;
+  points: LatLon[];
+  /** Folder path this line sat in in the file it was uploaded from. Carried
+   *  into the export so a client gets their own folder tree back. Empty for
+   *  paths drawn in the app. */
+  sourceFolder: string[];
+  /** Generated routes can carry hundreds of vertices. When locked, the map
+   *  draws the line without edit handles and skips vertex-change listeners. */
+  locked?: boolean;
+}
+
+/** Path as returned by POST /api/parse (no client id yet). */
+export type ServerPath = Omit<MapPath, "id">;
+
+/**
+ * A camera marked on the map.
+ *
+ * Deliberately not a Pin: a camera is a piece of field equipment, not a study
+ * location, so it carries none of the study type / duration / numbering
+ * machinery and never appears in the pin list. It is placed, dragged and
+ * deleted on the map, and exports as a point placemark wearing Google Earth's
+ * stock movie-camera icon.
+ */
+export interface MapCamera {
+  /** Client-side id for React keys and marker reconciliation (not sent to the backend). */
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  /** Folder path this camera sat in in the file it was uploaded from, one entry
+   *  per level (["CAM"]). Carried into the export so a client gets their own
+   *  folder tree back. Empty for cameras placed in the app. */
+  sourceFolder: string[];
+}
+
+/** Camera as returned by POST /api/parse (no client id yet). */
+export type ServerCamera = Omit<MapCamera, "id">;
+
 export interface RegionInfo {
   key: string;
   label: string;
@@ -94,6 +142,8 @@ export interface CsvRow {
   state: string;
   address: string;
 }
+
+export type RouteLocationRow = CsvRow;
 
 export interface PendingPlace {
   lat: number;
@@ -231,10 +281,85 @@ export function withPolygonClientId(polygon: ServerPolygon): MapPolygon {
   return { ...polygon, id: newId() };
 }
 
+/** A freshly traced path from its clicked points. */
+export function newPath(points: LatLon[], name: string): MapPath {
+  return { id: newId(), name, points, sourceFolder: [] };
+}
+
+/** Attach a client id to a path parsed from an uploaded KMZ/KML. */
+export function withPathClientId(path: ServerPath): MapPath {
+  return { ...path, sourceFolder: path.sourceFolder ?? [], locked: true, id: newId() };
+}
+
+/** A freshly placed camera at a clicked point. */
+export function newCamera(lat: number, lon: number, name: string): MapCamera {
+  return { id: newId(), name, lat, lon, sourceFolder: [] };
+}
+
+/** Attach a client id to a camera parsed from an uploaded KMZ/KML. */
+export function withCameraClientId(camera: ServerCamera): MapCamera {
+  return { ...camera, sourceFolder: camera.sourceFolder ?? [], id: newId() };
+}
+
+/**
+ * The national pricing map: company reference geometry drawn under the user's
+ * work, parsed from the KMZ in national_pricing_map/ by GET /api/reference-layer.
+ *
+ * Deliberately not a MapPolygon/MapPath: those are the user's map — editable,
+ * undoable, exported. Nothing in this layer is any of those things, and keeping
+ * the types apart is what guarantees it. It cannot reach the export because
+ * generateKmz() only ever sees pins, polygons, paths and cameras.
+ */
+export interface ReferenceStyle {
+  strokeColor?: string;
+  strokeOpacity?: number;
+  strokeWeight?: number;
+  fillColor?: string;
+  fillOpacity?: number;
+  icon?: string;
+  iconScale?: number;
+  /** Google Earth's LabelStyle scale 0 — placed, but its name is not drawn. */
+  hideLabel?: boolean;
+}
+
+/** [lon, lat], the order KML writes and the backend passes straight through. */
+export type ReferencePoint = [number, number];
+
+interface ReferenceFeatureBase {
+  name?: string;
+  /** Folder path from the KML tree, outermost first. */
+  folder?: string[];
+  style?: ReferenceStyle;
+}
+
+export type ReferenceFeature =
+  | (ReferenceFeatureBase & { kind: "point"; at: ReferencePoint })
+  | (ReferenceFeatureBase & { kind: "line"; path: ReferencePoint[] })
+  | (ReferenceFeatureBase & { kind: "polygon"; rings: ReferencePoint[][] });
+
+export interface ReferenceLayer {
+  /** The KML document's own title, shown in the toggle's tooltip. */
+  name: string;
+  fileName: string;
+  /** The source file's mtime — what "updated" means for a swapped-in KMZ. */
+  updatedAt: number;
+  features: ReferenceFeature[];
+}
+
 /** Google Earth stock pushpin, used for both the live map and the exported KMZ. */
 export function pushpinUrl(key: string): string {
   return `https://maps.google.com/mapfiles/kml/pushpin/${key}-pushpin.png`;
 }
+
+/**
+ * Google Earth's stock movie-camera shape — the icon the Icon picker in Google
+ * Earth Pro offers, and the one the backend writes into the export, so a camera
+ * looks the same on our map as it does when the KMZ is opened there.
+ *
+ * https here where the KML says http: the app is served over https and a plain
+ * http image would be refused as mixed content.
+ */
+export const CAMERA_ICON_URL = "https://maps.google.com/mapfiles/kml/shapes/movies.png";
 
 export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
   if (pin.type === "SOURCE") return pushpinUrl(pin.sourceColorKey || SOURCE_FALLBACK_KEY);
