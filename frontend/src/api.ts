@@ -71,6 +71,14 @@ export async function parseCsvFile(file: File): Promise<{ rows: CsvRow[] }> {
   return response.json();
 }
 
+export async function parseRouteFile(file: File): Promise<{ rows: CsvRow[] }> {
+  const form = new FormData();
+  form.append("file", file);
+  const response = await authFetch("/api/parse-route-file", { method: "POST", body: form });
+  if (!response.ok) await fail(response);
+  return response.json();
+}
+
 export async function generateKmz(
   pins: Pin[],
   polygons: MapPolygon[],

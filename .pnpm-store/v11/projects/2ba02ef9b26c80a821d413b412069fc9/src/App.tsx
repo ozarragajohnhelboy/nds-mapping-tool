@@ -6,6 +6,7 @@ import {
   generateKmz,
   parseCsvFile,
   parseFile,
+  parseRouteFile,
   postUsage,
 } from "./api";
 import { useMapHistory, withCameras, withPaths, withPins, withPolygons } from "./history";
@@ -28,6 +29,7 @@ import type {
   Pin,
   PinType,
   ReferenceLayer,
+  RouteLocationRow,
 } from "./types";
 import {
   newCamera,
@@ -49,6 +51,7 @@ import { PinPanel } from "./components/PinPanel";
 import { SearchPanel } from "./components/SearchPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Toasts, type Toast, type ToastKind } from "./components/Toasts";
+import { RouteUploadPanel } from "./components/RouteUploadPanel";
 import { UploadPanel } from "./components/UploadPanel";
 import {
   IconAlert,
@@ -74,6 +77,7 @@ import {
 type MapsStatus = "loading" | "ready" | "error";
 type Theme = "light" | "dark";
 type MapView = "roadmap" | "satellite";
+type WorkflowMode = "pins" | "routes";
 
 const THEME_KEY = "mappingTool_theme";
 const MAP_THEME_KEY = "mappingTool_mapTheme";
@@ -108,11 +112,31 @@ interface UploadState {
   message: string;
 }
 
+interface RouteUploadState {
+  beginningFile: File | null;
+  endingFile: File | null;
+  beginningName: string;
+  endingName: string;
+  busy: boolean;
+  error: boolean;
+  message: string;
+}
+
 const IDLE_UPLOAD: UploadState = {
   loaded: false,
   busy: false,
   error: false,
   message: "No file selected. CSV format: Street, City, State.",
+};
+
+const IDLE_ROUTE_UPLOAD: RouteUploadState = {
+  beginningFile: null,
+  endingFile: null,
+  beginningName: "",
+  endingName: "",
+  busy: false,
+  error: false,
+  message: "Choose beginning and ending files. Rows are paired by row number.",
 };
 
 const errText = (err: unknown): string =>
@@ -170,6 +194,91 @@ function reverseGeocode(
     });
   });
 }
+
+function routeLocationName(row: RouteLocationRow): string {
+  return row.street.trim() || row.address.trim() || "Route point";
+}
+
+function routePointPin(
+  row: RouteLocationRow,
+  lat: number,
+  lon: number,
+  role: "Beginning" | "Ending",
+  routeNumber: number,
+  defaultOtherKey: string,
+): Pin {
+  const name = routeLocationName(row);
+  return {
+    ...newPin(lat, lon, name, defaultOtherKey),
+    type: "SOURCE",
+    sourceName: name,
+    sourceColorKey: role === "Beginning" ? "grn" : "red",
+    sourceFolder: ["Routes", `Route ${String(routeNumber).padStart(3, "0")}`],
+    description: `${role}: ${row.address}`,
+  };
+}
+
+async function fetchOsmRoute(start: LatLon, end: LatLon): Promise<LatLon[] | null> {
+  const coordinates = `${start.lon},${start.lat};${end.lon},${end.lat}`;
+  const params = new URLSearchParams({ overview: "full", geometries: "geojson" });
+  const response = await fetch(
+    `https://router.project-osrm.org/route/v1/driving/${coordinates}?${params}`,
+  );
+  if (!response.ok) return null;
+  const body = (await response.json()) as {
+    routes?: { geometry?: { coordinates?: [number, number][] } }[];
+  };
+  const points = body.routes?.[0]?.geometry?.coordinates;
+  if (!points || points.length < 2) return null;
+  return points.map(([lon, lat]) => ({ lat, lon }));
+}
+
+function pointLineDistance(point: LatLon, start: LatLon, end: LatLon): number {
+  const latScale = 111_320;
+  const lonScale = Math.cos(((start.lat + end.lat) / 2) * (Math.PI / 180)) * latScale;
+  const px = point.lon * lonScale;
+  const py = point.lat * latScale;
+  const ax = start.lon * lonScale;
+  const ay = start.lat * latScale;
+  const bx = end.lon * lonScale;
+  const by = end.lat * latScale;
+  const dx = bx - ax;
+  const dy = by - ay;
+  if (dx === 0 && dy === 0) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function simplifyRoutePoints(points: LatLon[], toleranceMeters = 12): LatLon[] {
+  if (points.length <= 2) return points;
+  let farthest = 0;
+  let index = 0;
+  const start = points[0];
+  const end = points[points.length - 1];
+  for (let i = 1; i < points.length - 1; i++) {
+    const distance = pointLineDistance(points[i], start, end);
+    if (distance > farthest) {
+      farthest = distance;
+      index = i;
+    }
+  }
+  if (farthest <= toleranceMeters) return [start, end];
+  const left = simplifyRoutePoints(points.slice(0, index + 1), toleranceMeters);
+  const right = simplifyRoutePoints(points.slice(index), toleranceMeters);
+  return [...left.slice(0, -1), ...right];
+}
+
+function capRoutePoints(points: LatLon[], maxPoints = 120): LatLon[] {
+  if (points.length <= maxPoints) return points;
+  const capped: LatLon[] = [];
+  for (let i = 0; i < maxPoints; i++) {
+    const index = Math.round((i * (points.length - 1)) / (maxPoints - 1));
+    capped.push(points[index]);
+  }
+  return capped;
+}
+
+const isGeneratedRoutePin = (pin: Pin): boolean => pin.sourceFolder[0] === "Routes";
 
 /**
  * What the next camera is called.
@@ -273,7 +382,9 @@ export default function App() {
   const panelBeforeTraceRef = useRef(false);
   // Ids of pins ticked in the list; the bulk "set study" action applies to these.
   const [selectedPinIds, setSelectedPinIds] = useState<Set<string>>(new Set());
+  const [workflowMode, setWorkflowMode] = useState<WorkflowMode>("pins");
   const [uploadState, setUploadState] = useState<UploadState>(IDLE_UPLOAD);
+  const [routeUploadState, setRouteUploadState] = useState<RouteUploadState>(IDLE_ROUTE_UPLOAD);
   const [generating, setGenerating] = useState(false);
   const [successMessage, setSuccessMessage] = useState("");
 
@@ -850,6 +961,19 @@ export default function App() {
     commit(`deleting ${name}`, (d) => withPaths(d, d.paths.filter((p) => p.id !== id)));
   };
 
+  const deleteRoute = (routeFolder: string) => {
+    commit(`deleting ${routeFolder}`, (d) => ({
+      ...d,
+      pins: d.pins.filter(
+        (pin) => !(pin.sourceFolder[0] === "Routes" && pin.sourceFolder[1] === routeFolder),
+      ),
+      paths: d.paths.filter(
+        (path) => !(path.sourceFolder[0] === "Routes" && path.sourceFolder[1] === routeFolder),
+      ),
+    }));
+    toast("info", `Removed ${routeFolder}.`);
+  };
+
   // ── Camera operations ───────────────────────────────────────────────
   // A camera marks a piece of field equipment rather than a study location, so
   // it never enters the pin list: it is placed, nudged and removed on the map,
@@ -1083,12 +1207,12 @@ export default function App() {
 
   // "Select all" in the list header: tick every pin, or clear the selection.
   const toggleSelectAllPins = (checked: boolean) => {
-    setSelectedPinIds(checked ? new Set(pins.map((p) => p.id)) : new Set());
+    setSelectedPinIds(checked ? new Set(pins.filter((p) => !isGeneratedRoutePin(p)).map((p) => p.id)) : new Set());
   };
 
   const bulkApply = (type: PinType, otherColorKey: string, otherLabel: string) => {
     const targetIds = new Set(
-      pins.filter((p) => selectedPinIds.has(p.id)).map((p) => p.id),
+      pins.filter((p) => selectedPinIds.has(p.id) && !isGeneratedRoutePin(p)).map((p) => p.id),
     );
     const count = targetIds.size;
     if (count === 0) return;
@@ -1156,6 +1280,7 @@ export default function App() {
           cameras: [],
         }));
         setUploadState(IDLE_UPLOAD);
+        setRouteUploadState(IDLE_ROUTE_UPLOAD);
         setSuccessMessage("");
         setPanelOpen(false);
       },
@@ -1325,6 +1450,184 @@ export default function App() {
       toast(failed.length > 0 ? "info" : "success", message.replace(/^✓ /, ""));
     } catch (err) {
       setUploadState({ loaded: false, busy: false, error: true, message: `⚠ ${errText(err)}` });
+      toast("error", errText(err));
+    }
+  }
+
+  // Route upload handling: paired beginning/ending rows become named pins and paths.
+  const handleRouteFile = (kind: "beginning" | "ending", file: File) => {
+    if (routeUploadState.busy) return;
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith(".csv") && !lower.endsWith(".xlsx")) {
+      setRouteUploadState((prev) => ({
+        ...prev,
+        error: true,
+        message: "Unsupported route file type - please use .csv or .xlsx",
+      }));
+      return;
+    }
+
+    const beginningFile = kind === "beginning" ? file : routeUploadState.beginningFile;
+    const endingFile = kind === "ending" ? file : routeUploadState.endingFile;
+    setRouteUploadState((prev) => ({
+      ...prev,
+      beginningFile,
+      endingFile,
+      beginningName: kind === "beginning" ? file.name : prev.beginningName,
+      endingName: kind === "ending" ? file.name : prev.endingName,
+      error: false,
+      message:
+        beginningFile && endingFile
+          ? "Reading route files..."
+          : "Choose the other file to build routes.",
+    }));
+
+    if (beginningFile && endingFile) void importRoutePair(beginningFile, endingFile);
+  };
+
+  async function importRoutePair(beginningFile: File, endingFile: File) {
+    if (mapsStatus !== "ready") {
+      setRouteUploadState((prev) => ({
+        ...prev,
+        busy: false,
+        error: true,
+        message: "Google Maps isn't available yet - route geocoding needs it. Try again shortly.",
+      }));
+      return;
+    }
+
+    setRouteUploadState((prev) => ({
+      ...prev,
+      busy: true,
+      error: false,
+      message: `Reading ${beginningFile.name} and ${endingFile.name}...`,
+    }));
+
+    try {
+      const [beginning, ending] = await Promise.all([
+        parseRouteFile(beginningFile),
+        parseRouteFile(endingFile),
+      ]);
+      const pairCount = Math.min(beginning.rows.length, ending.rows.length);
+      if (pairCount === 0) {
+        setRouteUploadState((prev) => ({
+          ...prev,
+          busy: false,
+          error: true,
+          message: "No paired route rows found. Both files need Street, City, State rows.",
+        }));
+        return;
+      }
+
+      const geocoder = new google.maps.Geocoder();
+      const addedPins: Pin[] = [];
+      const addedPaths: ReturnType<typeof newPath>[] = [];
+      const failed: string[] = [];
+      let routeFallbacks = 0;
+
+      for (let i = 0; i < pairCount; i++) {
+        const beginningRow = beginning.rows[i];
+        const endingRow = ending.rows[i];
+        const routeLabel = `${routeLocationName(beginningRow)} to ${routeLocationName(endingRow)}`;
+        setRouteUploadState((prev) => ({
+          ...prev,
+          busy: true,
+          error: false,
+          message: `Routing ${i + 1}/${pairCount}: ${routeLabel}`,
+        }));
+
+        const start = await geocodeAddress(geocoder, beginningRow.address);
+        await sleep(120);
+        const end = await geocodeAddress(geocoder, endingRow.address);
+        if (!start.ok || !end.ok) {
+          failed.push(routeLabel);
+          await sleep(200);
+          continue;
+        }
+
+        let routePoints: LatLon[] | null = null;
+        try {
+          routePoints = await fetchOsmRoute(
+            { lat: start.lat, lon: start.lon },
+            { lat: end.lat, lon: end.lon },
+          );
+        } catch {
+          routePoints = null;
+        }
+        if (!routePoints) {
+          routeFallbacks += 1;
+          routePoints = [
+            { lat: start.lat, lon: start.lon },
+            { lat: end.lat, lon: end.lon },
+          ];
+        } else {
+          routePoints = capRoutePoints(simplifyRoutePoints(routePoints));
+        }
+
+        const routeNumber = i + 1;
+        const routeFolder = `Route ${String(routeNumber).padStart(3, "0")}`;
+        addedPins.push(
+          routePointPin(
+            beginningRow,
+            start.lat,
+            start.lon,
+            "Beginning",
+            routeNumber,
+            config!.defaultOtherKey,
+          ),
+          routePointPin(
+            endingRow,
+            end.lat,
+            end.lon,
+            "Ending",
+            routeNumber,
+            config!.defaultOtherKey,
+          ),
+        );
+        addedPaths.push({
+          ...newPath(routePoints, routeLabel),
+          sourceFolder: ["Routes", routeFolder],
+          locked: true,
+        });
+        await sleep(200);
+      }
+
+      if (addedPins.length > 0 || addedPaths.length > 0) {
+        commit(`adding ${addedPaths.length} route${addedPaths.length !== 1 ? "s" : ""}`, (d) => ({
+          ...d,
+          pins: [...d.pins, ...addedPins],
+          paths: [...d.paths, ...addedPaths],
+        }));
+        setPanelOpen(true);
+      }
+
+      const extraRows = Math.abs(beginning.rows.length - ending.rows.length);
+      let message = `${addedPaths.length} route${addedPaths.length !== 1 ? "s" : ""} added.`;
+      if (failed.length > 0) {
+        message += ` ${failed.length} failed: ${failed.slice(0, 2).join("; ")}${
+          failed.length > 2 ? "..." : ""
+        }`;
+      }
+      if (routeFallbacks > 0) {
+        message += ` ${routeFallbacks} used a straight connector because OSM routing was unavailable.`;
+      }
+      if (extraRows > 0) {
+        message += ` ${extraRows} unpaired row${extraRows !== 1 ? "s were" : " was"} ignored.`;
+      }
+      setRouteUploadState((prev) => ({
+        ...prev,
+        busy: false,
+        error: failed.length > 0,
+        message,
+      }));
+      toast(failed.length > 0 ? "info" : "success", message);
+    } catch (err) {
+      setRouteUploadState((prev) => ({
+        ...prev,
+        busy: false,
+        error: true,
+        message: errText(err),
+      }));
       toast("error", errText(err));
     }
   }
@@ -1512,14 +1815,40 @@ export default function App() {
           <div className="sidebar-intro" aria-hidden={sidebarIsCollapsed} inert={sidebarIsCollapsed}>
             <div className="sidebar-intro-copy">
               <span className="eyebrow">Project setup</span>
-              <h2>From locations to KMZ</h2>
-              <p>Add locations, choose their study types, then export a file ready for Google Earth.</p>
+              <h2>{workflowMode === "pins" ? "From locations to KMZ" : "From pairs to routes"}</h2>
+              <p>
+                {workflowMode === "pins"
+                  ? "Add locations, choose their study types, then export a file ready for Google Earth."
+                  : "Upload beginning and ending lists, then draw street routes between paired rows."}
+              </p>
+            </div>
+            <div className="workflow-mode-toggle" role="tablist" aria-label="Import mode">
+              <button
+                type="button"
+                role="tab"
+                className={workflowMode === "pins" ? "is-active" : ""}
+                aria-selected={workflowMode === "pins"}
+                onClick={() => setWorkflowMode("pins")}
+              >
+                <IconPin size={14} />
+                Pins
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className={workflowMode === "routes" ? "is-active" : ""}
+                aria-selected={workflowMode === "routes"}
+                onClick={() => setWorkflowMode("routes")}
+              >
+                <IconPath size={14} />
+                Routes
+              </button>
             </div>
             <div className="progress-track" aria-label="Two-step workflow">
               <span className="progress-line" />
               <div className="progress-step is-active">
                 <span>1</span>
-                <small>Locations</small>
+                <small>{workflowMode === "pins" ? "Locations" : "Routes"}</small>
               </div>
               <div className={`progress-step ${pins.length > 0 ? "is-active" : ""}`}>
                 <span>2</span>
@@ -1534,16 +1863,32 @@ export default function App() {
                 <span className="step-num">1</span>
                 <div>
                   <strong>Add locations</strong>
-                  <small>Search on the map, or import a file</small>
+                  <small>
+                    {workflowMode === "pins"
+                      ? "Search on the map, or import a file"
+                      : "Upload beginning and ending files"}
+                  </small>
                 </div>
               </div>
-              <UploadPanel
-                loaded={uploadState.loaded}
-                busy={uploadState.busy}
-                statusMessage={uploadState.message}
-                statusIsError={uploadState.error}
-                onFile={handleFile}
-              />
+              {workflowMode === "pins" ? (
+                <UploadPanel
+                  loaded={uploadState.loaded}
+                  busy={uploadState.busy}
+                  statusMessage={uploadState.message}
+                  statusIsError={uploadState.error}
+                  onFile={handleFile}
+                />
+              ) : (
+                <RouteUploadPanel
+                  beginningName={routeUploadState.beginningName}
+                  endingName={routeUploadState.endingName}
+                  busy={routeUploadState.busy}
+                  statusMessage={routeUploadState.message}
+                  statusIsError={routeUploadState.error}
+                  onBeginningFile={(file) => handleRouteFile("beginning", file)}
+                  onEndingFile={(file) => handleRouteFile("ending", file)}
+                />
+              )}
             </div>
 
             <div
@@ -2056,6 +2401,7 @@ export default function App() {
               onPatchPin={patchPin}
               onTypeChange={changePinType}
               onDeletePin={deletePin}
+              onDeleteRoute={deleteRoute}
               onMovePin={movePinTo}
               onCommitNumbers={commitPinNumbers}
               onPinHover={setHoveredPinId}

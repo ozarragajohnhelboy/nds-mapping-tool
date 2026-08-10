@@ -79,6 +79,9 @@ export interface MapPath {
    *  into the export so a client gets their own folder tree back. Empty for
    *  paths drawn in the app. */
   sourceFolder: string[];
+  /** Generated routes can carry hundreds of vertices. When locked, the map
+   *  draws the line without edit handles and skips vertex-change listeners. */
+  locked?: boolean;
 }
 
 /** Path as returned by POST /api/parse (no client id yet). */
@@ -139,6 +142,8 @@ export interface CsvRow {
   state: string;
   address: string;
 }
+
+export type RouteLocationRow = CsvRow;
 
 export interface PendingPlace {
   lat: number;
@@ -283,7 +288,7 @@ export function newPath(points: LatLon[], name: string): MapPath {
 
 /** Attach a client id to a path parsed from an uploaded KMZ/KML. */
 export function withPathClientId(path: ServerPath): MapPath {
-  return { ...path, sourceFolder: path.sourceFolder ?? [], id: newId() };
+  return { ...path, sourceFolder: path.sourceFolder ?? [], locked: true, id: newId() };
 }
 
 /** A freshly placed camera at a clicked point. */

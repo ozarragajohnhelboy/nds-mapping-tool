@@ -1,6 +1,9 @@
+import io
+import zipfile
+
 import pytest
 
-from app.kml_io import ParseError, parse_csv_bytes, parse_kml_text, parse_upload
+from app.kml_io import ParseError, parse_csv_bytes, parse_kml_text, parse_upload, parse_xlsx_bytes
 
 KML_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>"""
@@ -197,3 +200,57 @@ def test_csv_utf8_bom_and_blank_cells():
 
 def test_csv_empty_file():
     assert parse_csv_bytes(b"") == []
+
+
+def make_simple_xlsx() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>""",
+        )
+        archive.writestr(
+            "xl/workbook.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>""",
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>""",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Street</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>City</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>State</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>Creek Rd &amp; CR 40</t></is></c>
+      <c r="B2" t="inlineStr"><is><t>Hyde Park</t></is></c>
+      <c r="C2" t="inlineStr"><is><t>NY</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>""",
+        )
+    return out.getvalue()
+
+
+def test_xlsx_basic_rows_and_header_skip():
+    rows = parse_xlsx_bytes(make_simple_xlsx())
+    assert len(rows) == 1
+    assert rows[0].street == "Creek Rd & CR 40"
+    assert rows[0].address == "Creek Rd & CR 40, Hyde Park, NY"

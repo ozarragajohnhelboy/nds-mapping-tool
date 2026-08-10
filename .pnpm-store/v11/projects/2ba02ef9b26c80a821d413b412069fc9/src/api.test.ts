@@ -6,6 +6,7 @@ import {
   generateKmz,
   parseCsvFile,
   parseFile,
+  parseRouteFile,
   postUsage,
 } from "./api";
 import { authFetch } from "./auth";
@@ -99,6 +100,17 @@ describe("parseCsvFile", () => {
   it("surfaces a malformed CSV error", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ detail: "No usable rows." }, { status: 400 }));
     await expect(parseCsvFile(new File([""], "x.csv"))).rejects.toThrow("No usable rows.");
+  });
+});
+
+describe("parseRouteFile", () => {
+  it("posts to the route file endpoint and returns the rows", async () => {
+    const rows = [{ street: "A", city: "Hyde Park", state: "NY", address: "A, Hyde Park, NY" }];
+    authFetchMock.mockResolvedValue(jsonResponse({ rows }));
+    const file = new File(["street,city,state"], "beginning.csv", { type: "text/csv" });
+
+    await expect(parseRouteFile(file)).resolves.toEqual({ rows });
+    expect(authFetchMock.mock.calls[0][0]).toBe("/api/parse-route-file");
   });
 });
 

@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-APP_VERSION = "4.1"
+APP_VERSION = "5.0"
 
 
 def resolve_gcp_credentials_path(

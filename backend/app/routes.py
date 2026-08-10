@@ -20,7 +20,7 @@ from .constants import (
     REGIONS,
 )
 from .database import record_file_activity
-from .kml_io import ParseError, parse_csv_bytes, parse_upload
+from .kml_io import ParseError, parse_csv_bytes, parse_location_file, parse_upload
 from .kmz_builder import build_kmz
 from .models import GenerateRequest, ParseCsvResponse, ParseResponse, UsageEvent
 from .reference_layer import ReferenceLayerError, get_layer
@@ -204,6 +204,25 @@ async def parse_csv(request: Request, file: UploadFile = File(...)) -> ParseCsvR
         request,
         filename=filename,
         file_type=_file_type(filename, "CSV"),
+        action="upload",
+        content=data,
+    )
+    return response
+
+
+@router.post("/parse-route-file", response_model=ParseCsvResponse)
+async def parse_route_file(request: Request, file: UploadFile = File(...)) -> ParseCsvResponse:
+    """Parse a CSV/XLSX beginning or ending list into address rows for routing."""
+    data = await _read_limited(file)
+    filename = _plain_filename(file.filename, "unnamed-route-file")
+    try:
+        response = ParseCsvResponse(rows=parse_location_file(filename, data))
+    except ParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _record_file_activity(
+        request,
+        filename=filename,
+        file_type=_file_type(filename),
         action="upload",
         content=data,
     )

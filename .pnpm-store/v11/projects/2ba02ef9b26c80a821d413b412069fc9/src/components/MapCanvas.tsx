@@ -393,6 +393,8 @@ function pinMarkerLabel(name: string, onDark: boolean): google.maps.MarkerLabel 
   };
 }
 
+const isRoutePin = (pin: Pin): boolean => pin.sourceFolder[0] === "Routes";
+
 /* ── The national pricing map ────────────────────────────────────────────────
  *
  * A read-only backdrop: reference geometry the analyst needs to see their pins
@@ -853,7 +855,7 @@ export function MapCanvas({
         const marker = new google.maps.Marker({
           position: { lat: pin.lat, lng: pin.lon },
           map,
-          draggable: true,
+          draggable: !isRoutePin(pin),
           icon: pinMarkerIcon(pin, defaultOtherKey, pin.id === selectedPinId),
           label: pinMarkerLabel(currentName, onDark),
           title: currentName,
@@ -884,6 +886,7 @@ export function MapCanvas({
         marker.addListener("click", () => clickRef.current(pin.id));
         markers.set(pin.id, marker);
       } else {
+        existing.setDraggable(!isRoutePin(pin));
         existing.setIcon(pinMarkerIcon(pin, defaultOtherKey, pin.id === selectedPinId));
         existing.setLabel(pinMarkerLabel(currentName, onDark));
         existing.setTitle(currentName);
@@ -1193,21 +1196,22 @@ export function MapCanvas({
     for (const item of paths) {
       seen.add(item.id);
       const existing = overlays.get(item.id);
+      const locked = item.locked === true;
       if (!existing) {
         const overlay = new google.maps.Polyline({
           map,
           path: item.points.map((pt) => ({ lat: pt.lat, lng: pt.lon })),
-          editable: true,
+          editable: !locked,
           clickable: !anyClickMode,
         });
         applyPathStyle(overlay, item.id === selectedPathId);
-        attachPathListeners(item.id, overlay, emitPathChange);
+        if (!locked) attachPathListeners(item.id, overlay, emitPathChange);
         // Right-clicking a vertex drops it (never below the two points that
         // make a line); right-clicking the line itself removes the whole path,
         // the same gestures an area answers to.
         overlay.addListener("rightclick", (event: google.maps.PolyMouseEvent) => {
           const line = overlay.getPath();
-          if (event.vertex != null) {
+          if (!locked && event.vertex != null) {
             if (line.getLength() > 2) line.removeAt(event.vertex);
           } else if (event.edge != null) {
             pathRemoveRef.current(item.id);
@@ -1220,7 +1224,10 @@ export function MapCanvas({
       } else if (!ringsEqual(readRing(existing), item.points)) {
         google.maps.event.clearInstanceListeners(existing.getPath());
         existing.setPath(item.points.map((pt) => ({ lat: pt.lat, lng: pt.lon })));
-        attachPathListeners(item.id, existing, emitPathChange);
+        existing.setEditable(!locked);
+        if (!locked) attachPathListeners(item.id, existing, emitPathChange);
+      } else {
+        existing.setEditable(!locked);
       }
     }
 

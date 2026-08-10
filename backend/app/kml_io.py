@@ -35,6 +35,8 @@ from .constants import CAMERA_MARKER
 from .models import CsvRow, LatLon, MapCamera, MapPath, MapPolygon, Pin
 
 _CSV_HEADER_RE = re.compile(r"street|city|state", re.IGNORECASE)
+_XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_XLSX_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _APP_PIN_ID_RE = re.compile(r"^(tmc|atr|other)-pin-\d+$", re.IGNORECASE)
 _GENERATED_NAME_RE = re.compile(r"^(.*)-(\d{3})(?:\s+(.*))?$")
 _PERSONS_RE = re.compile(r"\s+\((\d+)\s+PERSON\)$", re.IGNORECASE)
@@ -454,8 +456,45 @@ def parse_upload(filename: str, data: bytes) -> ParsedFile:
     raise ParseError("Unsupported file type — please use .kmz or .kml")
 
 
-def parse_csv_bytes(data: bytes) -> list[CsvRow]:
+def _header_index(header: list[str], name: str) -> int | None:
+    for index, value in enumerate(header):
+        if value.strip().lower() == name:
+            return index
+    return None
+
+
+def _cell(raw: list[str], index: int | None) -> str:
+    return raw[index].strip() if index is not None and index < len(raw) else ""
+
+
+def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
     """(Street, City, State) rows; skips blank lines and a detected header row."""
+    if raw_rows and _CSV_HEADER_RE.search(" ".join(raw_rows[0])):
+        header = [cell.strip().lower() for cell in raw_rows[0]]
+        street_index = _header_index(header, "street")
+        city_index = _header_index(header, "city")
+        state_index = _header_index(header, "state")
+        street_index = 0 if street_index is None else street_index
+        city_index = 1 if city_index is None else city_index
+        state_index = 2 if state_index is None else state_index
+        raw_rows = raw_rows[1:]
+    else:
+        street_index, city_index, state_index = 0, 1, 2
+
+    rows: list[CsvRow] = []
+    for raw in raw_rows:
+        street = _cell(raw, street_index)
+        city = _cell(raw, city_index)
+        state = _cell(raw, state_index)
+        if not (street or city or state):
+            continue
+        address = ", ".join(part for part in (street, city, state) if part)
+        rows.append(CsvRow(street=street, city=city, state=state, address=address))
+    return rows
+
+
+def parse_csv_bytes(data: bytes) -> list[CsvRow]:
+    """Parse a CSV location list into geocodable rows."""
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -465,15 +504,108 @@ def parse_csv_bytes(data: bytes) -> list[CsvRow]:
         row for row in csv.reader(io.StringIO(text))
         if any(cell.strip() for cell in row)
     ]
-    if raw_rows and _CSV_HEADER_RE.search(" ".join(raw_rows[0])):
-        raw_rows = raw_rows[1:]
+    return _location_rows(raw_rows)
 
-    rows: list[CsvRow] = []
-    for raw in raw_rows:
-        cells = [c.strip() for c in raw[:3]] + [""] * (3 - len(raw))
-        street, city, state = cells[0], cells[1], cells[2]
-        if not (street or city or state):
-            continue
-        address = ", ".join(part for part in (street, city, state) if part)
-        rows.append(CsvRow(street=street, city=city, state=state, address=address))
-    return rows
+
+def _xlsx_text(elem: Any) -> str:
+    return "".join((node.text or "") for node in elem.iter() if _local(node.tag) == "t")
+
+
+def _xlsx_shared_strings(archive: zipfile.ZipFile) -> list[str]:
+    try:
+        data = archive.read("xl/sharedStrings.xml")
+    except KeyError:
+        return []
+    root = fromstring(data)
+    return [_xlsx_text(item) for item in root.iter() if item.tag == f"{_XLSX_NS}si"]
+
+
+def _xlsx_first_sheet_path(archive: zipfile.ZipFile) -> str:
+    try:
+        workbook = fromstring(archive.read("xl/workbook.xml"))
+        rels = fromstring(archive.read("xl/_rels/workbook.xml.rels"))
+    except (KeyError, XmlParseError) as exc:
+        raise ParseError("Not a readable XLSX workbook.") from exc
+
+    first_sheet = next((item for item in workbook.iter() if _local(item.tag) == "sheet"), None)
+    if first_sheet is None:
+        raise ParseError("The XLSX workbook has no sheets.")
+    rel_id = first_sheet.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+    if not rel_id:
+        raise ParseError("The XLSX workbook's first sheet is missing its relationship id.")
+
+    targets = {
+        rel.attrib.get("Id"): rel.attrib.get("Target", "")
+        for rel in rels.iter()
+        if rel.tag == f"{_XLSX_REL_NS}Relationship"
+    }
+    target = targets.get(rel_id, "").replace("\\", "/")
+    if not target:
+        raise ParseError("The XLSX workbook's first sheet could not be found.")
+    if target.startswith("/"):
+        return target.lstrip("/")
+    if target.startswith("xl/"):
+        return target
+    return f"xl/{target}"
+
+
+def _xlsx_col_index(ref: str) -> int:
+    letters = "".join(ch for ch in ref if ch.isalpha()).upper()
+    total = 0
+    for ch in letters:
+        total = total * 26 + (ord(ch) - ord("A") + 1)
+    return max(total - 1, 0)
+
+
+def _xlsx_cell_value(cell: Any, shared: list[str]) -> str:
+    kind = cell.attrib.get("t", "")
+    if kind == "inlineStr":
+        return _xlsx_text(cell).strip()
+
+    raw = next((child.text for child in cell if _local(child.tag) == "v"), None)
+    if raw is None:
+        return ""
+    if kind == "s":
+        try:
+            return shared[int(raw)].strip()
+        except (ValueError, IndexError):
+            return ""
+    return raw.strip()
+
+
+def parse_xlsx_bytes(data: bytes) -> list[CsvRow]:
+    """Parse the first sheet of an XLSX location list into geocodable rows."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise ParseError("Not a valid XLSX workbook.") from exc
+
+    with archive:
+        shared = _xlsx_shared_strings(archive)
+        sheet_path = _xlsx_first_sheet_path(archive)
+        try:
+            sheet = fromstring(archive.read(sheet_path))
+        except (KeyError, XmlParseError) as exc:
+            raise ParseError("The XLSX workbook's first sheet could not be read.") from exc
+
+    raw_rows: list[list[str]] = []
+    for row in (item for item in sheet.iter() if _local(item.tag) == "row"):
+        values: list[str] = []
+        for cell in (item for item in row if _local(item.tag) == "c"):
+            index = _xlsx_col_index(cell.attrib.get("r", "A1"))
+            while len(values) <= index:
+                values.append("")
+            values[index] = _xlsx_cell_value(cell, shared)
+        if any(value.strip() for value in values):
+            raw_rows.append(values)
+    return _location_rows(raw_rows)
+
+
+def parse_location_file(filename: str, data: bytes) -> list[CsvRow]:
+    """Parse a CSV or XLSX location list into geocodable rows."""
+    lower = filename.lower()
+    if lower.endswith(".csv"):
+        return parse_csv_bytes(data)
+    if lower.endswith(".xlsx"):
+        return parse_xlsx_bytes(data)
+    raise ParseError("Unsupported route file type - please use .csv or .xlsx")
