@@ -38,6 +38,7 @@ from starlette.responses import JSONResponse, Response
 
 from .config import get_settings
 from .database import record_user_activity
+from .http_headers import encode_header_text
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +124,7 @@ class JwtAuthMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         response.headers["X-Request-ID"] = correlation_id
         if name:
-            response.headers["X-Created-By"] = name
+            response.headers["X-Created-By"] = encode_header_text(name)
         return response
 
     @staticmethod

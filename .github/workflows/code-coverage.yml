@@ -52,7 +52,7 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         # requirements-dev.txt pulls in requirements.txt plus the test-only
-        # dependencies (httpx, which Starlette's TestClient needs).
+        # dependencies (httpx2, which Starlette's TestClient needs).
         if [ -f requirements-dev.txt ]; then pip install -r requirements-dev.txt;
         elif [ -f requirements.txt ]; then pip install -r requirements.txt; fi
         pip install pytest pytest-cov
