@@ -20,6 +20,7 @@ import {
 } from "./history";
 import { loadGoogleMaps } from "./maps";
 import { buildAppNames, buildNames, countByType, pad, seqInName } from "./naming";
+import { SPREAD_METRES, spreadCoincidentEndpoints } from "./routeEndpoints";
 import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
 import {
   applyTypedNumber,
@@ -133,6 +134,26 @@ interface RouteUploadState {
   message: string;
 }
 
+/**
+ * One row pair, geocoded and routed but not yet turned into pins.
+ *
+ * Held back because whether an endpoint is shared with another route is a fact
+ * about the whole batch, not about one row — it cannot be known until every
+ * pair has a coordinate. See spreadCoincidentEndpoints.
+ */
+interface RoutedPair {
+  beginningRow: RouteLocationRow;
+  endingRow: RouteLocationRow;
+  beginning: LatLon;
+  ending: LatLon;
+  /** The drawn line, on the road and never nudged with the pins. */
+  points: LatLon[];
+  label: string;
+  /** Row number, so a pair that failed to geocode leaves a gap in the folders
+   *  rather than shifting every route after it up one. */
+  number: number;
+}
+
 const IDLE_UPLOAD: UploadState = {
   loaded: false,
   busy: false,
@@ -212,15 +233,14 @@ function routeLocationName(row: RouteLocationRow): string {
 
 function routePointPin(
   row: RouteLocationRow,
-  lat: number,
-  lon: number,
+  at: LatLon,
   role: "Beginning" | "Ending",
   routeNumber: number,
   defaultOtherKey: string,
 ): Pin {
   const name = routeLocationName(row);
   return {
-    ...newPin(lat, lon, name, defaultOtherKey),
+    ...newPin(at.lat, at.lon, name, defaultOtherKey),
     type: "SOURCE",
     sourceName: name,
     sourceColorKey: role === "Beginning" ? "grn" : "red",
@@ -1644,8 +1664,7 @@ export default function App() {
       }
 
       const geocoder = new google.maps.Geocoder();
-      const addedPins: Pin[] = [];
-      const addedPaths: ReturnType<typeof newPath>[] = [];
+      const routed: RoutedPair[] = [];
       const failed: string[] = [];
       let routeFallbacks = 0;
 
@@ -1688,33 +1707,51 @@ export default function App() {
           routePoints = capRoutePoints(simplifyRoutePoints(routePoints));
         }
 
-        const routeNumber = i + 1;
-        const routeFolder = `Route ${String(routeNumber).padStart(3, "0")}`;
+        routed.push({
+          beginningRow,
+          endingRow,
+          beginning: { lat: start.lat, lon: start.lon },
+          ending: { lat: end.lat, lon: end.lon },
+          points: routePoints,
+          label: routeLabel,
+          number: i + 1,
+        });
+        await sleep(200);
+      }
+
+      // Now that every pair has a coordinate, the junctions two routes share can
+      // be found and their pins fanned apart — so a location that is one route's
+      // beginning and another's ending shows the two pins it really has instead
+      // of hiding one under the other. The lines stay on the road.
+      const { points: placed, sharedLocations } = spreadCoincidentEndpoints(
+        routed.flatMap((route) => [route.beginning, route.ending]),
+      );
+      const addedPins: Pin[] = [];
+      const addedPaths: ReturnType<typeof newPath>[] = [];
+      routed.forEach((route, index) => {
+        const routeFolder = `Route ${String(route.number).padStart(3, "0")}`;
         addedPins.push(
           routePointPin(
-            beginningRow,
-            start.lat,
-            start.lon,
+            route.beginningRow,
+            placed[index * 2],
             "Beginning",
-            routeNumber,
+            route.number,
             config!.defaultOtherKey,
           ),
           routePointPin(
-            endingRow,
-            end.lat,
-            end.lon,
+            route.endingRow,
+            placed[index * 2 + 1],
             "Ending",
-            routeNumber,
+            route.number,
             config!.defaultOtherKey,
           ),
         );
         addedPaths.push({
-          ...newPath(routePoints, routeLabel),
+          ...newPath(route.points, route.label),
           sourceFolder: ["Routes", routeFolder],
           locked: true,
         });
-        await sleep(200);
-      }
+      });
 
       if (addedPins.length > 0 || addedPaths.length > 0) {
         commit(`adding ${addedPaths.length} route${addedPaths.length !== 1 ? "s" : ""}`, (d) => ({
@@ -1734,6 +1771,11 @@ export default function App() {
       }
       if (routeFallbacks > 0) {
         message += ` ${routeFallbacks} used a straight connector because OSM routing was unavailable.`;
+      }
+      if (sharedLocations > 0) {
+        message += ` ${sharedLocations} junction${
+          sharedLocations !== 1 ? "s are" : " is"
+        } shared between routes - their pins were moved ${SPREAD_METRES}m apart so each stays visible.`;
       }
       if (extraRows > 0) {
         message += ` ${extraRows} unpaired row${extraRows !== 1 ? "s were" : " was"} ignored.`;
