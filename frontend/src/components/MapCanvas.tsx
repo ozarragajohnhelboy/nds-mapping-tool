@@ -393,8 +393,6 @@ function pinMarkerLabel(name: string, onDark: boolean): google.maps.MarkerLabel 
   };
 }
 
-const isRoutePin = (pin: Pin): boolean => pin.sourceFolder[0] === "Routes";
-
 /* ── The national pricing map ────────────────────────────────────────────────
  *
  * A read-only backdrop: reference geometry the analyst needs to see their pins
@@ -577,6 +575,9 @@ export function MapCanvas({
   const polygonOverlaysRef = useRef(new Map<string, google.maps.Polygon>());
   // The same for paths, which are the identical idea left open.
   const pathOverlaysRef = useRef(new Map<string, google.maps.Polyline>());
+  // The path object each overlay was last built from, so a sync pass can tell
+  // "this one is untouched" from its reference alone. See syncPaths.
+  const syncedPathsRef = useRef(new Map<string, MapPath>());
   // Camera markers, keyed by camera id — reconciled the same way the pins are.
   const cameraMarkersRef = useRef(new Map<string, google.maps.Marker>());
   // The national pricing map's overlays. Built once from the fetched layer and
@@ -855,7 +856,11 @@ export function MapCanvas({
         const marker = new google.maps.Marker({
           position: { lat: pin.lat, lng: pin.lon },
           map,
-          draggable: !isRoutePin(pin),
+          // Every pin, route endpoints included: a generated endpoint lands
+          // wherever its address geocoded to, which is regularly the wrong side
+          // of the junction, and nudging it is the whole repair. The route's
+          // line follows it — see followRouteEndpoint in App.tsx.
+          draggable: true,
           icon: pinMarkerIcon(pin, defaultOtherKey, pin.id === selectedPinId),
           label: pinMarkerLabel(currentName, onDark),
           title: currentName,
@@ -886,7 +891,6 @@ export function MapCanvas({
         marker.addListener("click", () => clickRef.current(pin.id));
         markers.set(pin.id, marker);
       } else {
-        existing.setDraggable(!isRoutePin(pin));
         existing.setIcon(pinMarkerIcon(pin, defaultOtherKey, pin.id === selectedPinId));
         existing.setLabel(pinMarkerLabel(currentName, onDark));
         existing.setTitle(currentName);
@@ -1221,6 +1225,13 @@ export function MapCanvas({
           if (event.vertex == null) pathSelectRef.current(item.id);
         });
         overlays.set(item.id, overlay);
+      } else if (syncedPathsRef.current.get(item.id) === item) {
+        // The very object last synced, so nothing about this line can have
+        // changed and reading its vertices back to find that out is pure cost.
+        // Worth the bookkeeping because dragging a route endpoint runs this pass
+        // every frame: one path is rebuilt and every other one lands here, where
+        // a map full of imported routes would otherwise re-read a few thousand
+        // vertices per frame to conclude that none of them moved.
       } else if (!ringsEqual(readRing(existing), item.points)) {
         google.maps.event.clearInstanceListeners(existing.getPath());
         existing.setPath(item.points.map((pt) => ({ lat: pt.lat, lng: pt.lon })));
@@ -1229,6 +1240,7 @@ export function MapCanvas({
       } else {
         existing.setEditable(!locked);
       }
+      syncedPathsRef.current.set(item.id, item);
     }
 
     for (const [id, overlay] of overlays) {
@@ -1236,6 +1248,7 @@ export function MapCanvas({
         google.maps.event.clearInstanceListeners(overlay);
         overlay.setMap(null);
         overlays.delete(id);
+        syncedPathsRef.current.delete(id);
       }
     }
   }

@@ -1,8 +1,9 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import App, { cameraFor, isTextEntry } from "./App";
-import type { AppConfig, MapCamera, Pin, ServerPin } from "./types";
+import App, { cameraFor, followRouteEndpoint, isTextEntry } from "./App";
+import { EMPTY_DOC, type MapDoc } from "./history";
+import type { AppConfig, MapCamera, MapPath, Pin, ServerPin } from "./types";
 
 vi.mock("./api", () => ({
   fetchConfig: vi.fn(),
@@ -413,6 +414,115 @@ describe("the national pricing map", () => {
     expect(pinNames()).toEqual(namesBefore);
     // Still the import — the toggle added no step of its own on top of it.
     expect(undoButton()).toHaveAccessibleName("Undo importing study.kmz");
+  });
+});
+
+/**
+ * A route's line is tied to the two pins that end it, so dragging one of them
+ * takes the line with it. The drag itself only re-anchors the end it moved —
+ * the drop then re-drives the whole route along the roads — so what is checked
+ * here is that the right end follows, that the rest of the driven line is left
+ * alone, and that nothing outside that one route is touched.
+ */
+describe("followRouteEndpoint", () => {
+  const MOVED = { lat: 41.5, lon: -73.5 };
+
+  const endpoint = (id: string, role: "Beginning" | "Ending", folder: string): Pin => ({
+    ...serverPin(id),
+    id,
+    type: "SOURCE",
+    sourceName: id,
+    sourceFolder: ["Routes", folder],
+    description: `${role}: 100 Main St, Poughkeepsie, NY`,
+  });
+
+  // A driven line: two junctions with a bend in the road between them.
+  const line = (folder: string): MapPath => ({
+    id: `line-${folder}`,
+    name: "First St to Second St",
+    points: [
+      { lat: 40, lon: -74 },
+      { lat: 40.1, lon: -74.05 },
+      { lat: 40.2, lon: -74.1 },
+    ],
+    sourceFolder: ["Routes", folder],
+    locked: true,
+  });
+
+  const docWith = (pins: Pin[], paths: MapPath[]): MapDoc => ({
+    ...EMPTY_DOC,
+    pins,
+    paths,
+  });
+
+  it("moves the line's first vertex when the beginning pin moves", () => {
+    const doc = docWith(
+      [endpoint("b", "Beginning", "Route 001"), endpoint("e", "Ending", "Route 001")],
+      [line("Route 001")],
+    );
+    expect(followRouteEndpoint(doc, "b", MOVED)[0].points).toEqual([
+      MOVED,
+      // The road between the junctions is untouched: only the end that moved
+      // moved, so the line still runs where it was driven.
+      { lat: 40.1, lon: -74.05 },
+      { lat: 40.2, lon: -74.1 },
+    ]);
+  });
+
+  it("moves the last vertex when the ending pin moves", () => {
+    const doc = docWith(
+      [endpoint("b", "Beginning", "Route 001"), endpoint("e", "Ending", "Route 001")],
+      [line("Route 001")],
+    );
+    expect(followRouteEndpoint(doc, "e", MOVED)[0].points).toEqual([
+      { lat: 40, lon: -74 },
+      { lat: 40.1, lon: -74.05 },
+      MOVED,
+    ]);
+  });
+
+  it("keeps everything else about the path, including its lock", () => {
+    const doc = docWith([endpoint("b", "Beginning", "Route 001")], [line("Route 001")]);
+    const moved = followRouteEndpoint(doc, "b", MOVED)[0];
+    expect(moved.locked).toBe(true);
+    expect(moved.name).toBe("First St to Second St");
+    expect(moved.sourceFolder).toEqual(["Routes", "Route 001"]);
+  });
+
+  it("leaves the lines of every other route where they are", () => {
+    const doc = docWith(
+      [endpoint("b", "Beginning", "Route 001"), endpoint("b2", "Beginning", "Route 002")],
+      [line("Route 001"), line("Route 002")],
+    );
+    const paths = followRouteEndpoint(doc, "b", MOVED);
+    expect(paths[0].points[0]).toEqual(MOVED);
+    // The same object, not merely an equal one — Route 002 was not rebuilt.
+    expect(paths[1]).toBe(doc.paths[1]);
+  });
+
+  /* An ordinary pin owns no line, and neither does a route endpoint whose route
+   * failed to draw one. Both have to hand the array straight back: a new array
+   * would read to `commit` as an edit and cost an undo press for nothing. */
+  it("hands the paths straight back for a pin that owns no line", () => {
+    const plain: Pin = { ...serverPin("Main St"), id: "p" };
+    const doc = docWith([plain, endpoint("b", "Beginning", "Route 001")], [line("Route 001")]);
+    // An ordinary pin, and an id that is not on the map at all.
+    expect(followRouteEndpoint(doc, "p", MOVED)).toBe(doc.paths);
+    expect(followRouteEndpoint(doc, "gone", MOVED)).toBe(doc.paths);
+    // And a route endpoint whose own route never drew a line.
+    const lineless = docWith([endpoint("b", "Beginning", "Route 009")], [line("Route 001")]);
+    expect(followRouteEndpoint(lineless, "b", MOVED)).toBe(lineless.paths);
+  });
+
+  it("passes over a route pin carrying no beginning/ending note", () => {
+    const unmarked: Pin = {
+      ...serverPin("Main St"),
+      id: "u",
+      sourceFolder: ["Routes", "Route 001"],
+      description: "",
+    };
+    const doc = docWith([unmarked], [line("Route 001")]);
+    expect(followRouteEndpoint(doc, "u", MOVED)).toBe(doc.paths);
   });
 });
 
