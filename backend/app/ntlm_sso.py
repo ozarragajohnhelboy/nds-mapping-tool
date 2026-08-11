@@ -42,6 +42,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from .config import get_settings
+from .http_headers import encode_header_text
 from .identity import (
     cached_display_name,
     normalize_sam_account_name,
@@ -168,7 +169,7 @@ def _decorate_response(
     response.headers["X-Request-ID"] = correlation_id
     created_by = getattr(request.state, "created_by", None)
     if created_by:
-        response.headers["X-Created-By"] = created_by
+        response.headers["X-Created-By"] = encode_header_text(created_by)
     return response
 
 

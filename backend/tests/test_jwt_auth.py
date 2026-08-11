@@ -64,6 +64,21 @@ def test_valid_token_identifies_the_user(app_client):
     assert response.headers["X-Created-By"] == "Gabriel Ayra Reyes"
 
 
+def test_display_name_outside_latin1_still_serves_the_request(app_client):
+    """A name the latin-1 codec cannot encode used to 500 *every* /api call.
+
+    The X-Created-By label is written after call_next, so the raise landed on a
+    request whose route had already run — a user with, say, a Polish name was
+    locked out of the whole app by a diagnostic header nobody reads.
+    """
+    response = app_client.get(
+        "/api/me", headers=auth_header(username="nds-31337", name="Łukasz Nowak")
+    )
+    assert response.status_code == 200
+    assert response.json()["displayName"] == "Łukasz Nowak"
+    assert response.headers["X-Created-By"] == "%C5%81ukasz Nowak"
+
+
 def test_external_account_is_signed_in_but_never_looked_up_in_ad(app_client, monkeypatch):
     """External users have no AD entry — the directory must not be consulted."""
     def fail_if_called(_sam):  # pragma: no cover - only runs on regression

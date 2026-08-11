@@ -259,6 +259,13 @@ In proxy mode, every non-health API request requires the forwarded identity and
 returns `401` when it is absent. The backend exposes `X-Request-ID` and
 `X-Created-By` response headers, and `GET /api/me` returns the stable Windows
 account, AD display name, email, distinguished name and group memberships.
+
+`X-Created-By` carries a display name straight out of Active Directory, so it is
+percent-encoded UTF-8 (`Łukasz Nowak` → `%C5%81ukasz Nowak`; spaces stay
+literal). Decode it with `decodeURIComponent`. Header values are latin-1 on the
+wire, so sending such a name raw raises *after* the route has run — a 500 on a
+request that already did its work. `/api/me` returns the same name as plain JSON
+and needs no decoding.
 That stable `samAccountName` plus display name can be written directly into the
 future download-audit table.
 

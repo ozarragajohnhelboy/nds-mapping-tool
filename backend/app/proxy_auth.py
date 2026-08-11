@@ -10,6 +10,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from .config import get_settings
+from .http_headers import encode_header_text
 from .identity import (
     normalize_sam_account_name,
     remote_user_from_proxy_headers,
@@ -72,7 +73,7 @@ class ProxyAuthMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         response.headers["X-Request-ID"] = correlation_id
         if created_by:
-            response.headers["X-Created-By"] = created_by
+            response.headers["X-Created-By"] = encode_header_text(created_by)
         return response
 
     @staticmethod
