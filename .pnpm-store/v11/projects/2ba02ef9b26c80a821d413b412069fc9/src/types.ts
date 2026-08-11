@@ -100,6 +100,14 @@ export interface MapCamera {
   /** Client-side id for React keys and marker reconciliation (not sent to the backend). */
   id: string;
   name: string;
+  /** The pin this camera belongs to, by client id. The export files a camera
+   *  under the pin whose number it carries, and that number moves — a pin
+   *  retyped from TMC to ATR joins the end of the ATR numbering — so the app
+   *  remembers *which* pin rather than only the number, and rewrites the label
+   *  whenever that pin is renumbered. Empty for a camera that pairs with no pin:
+   *  one placed on an empty map, or one uploaded from a client's file, which
+   *  keeps their name. Client-side only, like `id` — the export pairs by name. */
+  pinId: string;
   lat: number;
   lon: number;
   /** Folder path this camera sat in in the file it was uploaded from, one entry
@@ -108,8 +116,8 @@ export interface MapCamera {
   sourceFolder: string[];
 }
 
-/** Camera as returned by POST /api/parse (no client id yet). */
-export type ServerCamera = Omit<MapCamera, "id">;
+/** Camera as returned by POST /api/parse (no client id, and no pin of ours). */
+export type ServerCamera = Omit<MapCamera, "id" | "pinId">;
 
 export interface RegionInfo {
   key: string;
@@ -271,6 +279,15 @@ export function withClientId(pin: ServerPin): Pin {
   };
 }
 
+/**
+ * What an unlabelled shape is called: the name Google Earth gives one drawn in
+ * its own editor, and the name the export writes for every one of ours. The app
+ * uses it too, so a shape is called here what the client will see it called.
+ * Mirrors POLYGON_EXPORT_NAME / PATH_EXPORT_NAME in backend/app/kmz_builder.py.
+ */
+export const POLYGON_NAME = "Untitled Polygon";
+export const PATH_NAME = "Untitled Path";
+
 /** A freshly drawn polygon: a client id plus its clicked boundary ring. */
 export function newPolygon(ring: LatLon[], name: string): MapPolygon {
   return { id: newId(), name, ring };
@@ -291,14 +308,16 @@ export function withPathClientId(path: ServerPath): MapPath {
   return { ...path, sourceFolder: path.sourceFolder ?? [], locked: true, id: newId() };
 }
 
-/** A freshly placed camera at a clicked point. */
-export function newCamera(lat: number, lon: number, name: string): MapCamera {
-  return { id: newId(), name, lat, lon, sourceFolder: [] };
+/** A freshly placed camera at a clicked point, under the pin it was placed at
+ *  (blank when there was no numbered pin near enough to belong to). */
+export function newCamera(lat: number, lon: number, name: string, pinId = ""): MapCamera {
+  return { id: newId(), name, pinId, lat, lon, sourceFolder: [] };
 }
 
-/** Attach a client id to a camera parsed from an uploaded KMZ/KML. */
+/** Attach a client id to a camera parsed from an uploaded KMZ/KML. It belongs to
+ *  no pin of ours: it is the client's, and it keeps the name they gave it. */
 export function withCameraClientId(camera: ServerCamera): MapCamera {
-  return { ...camera, sourceFolder: camera.sourceFolder ?? [], id: newId() };
+  return { ...camera, sourceFolder: camera.sourceFolder ?? [], pinId: "", id: newId() };
 }
 
 /**

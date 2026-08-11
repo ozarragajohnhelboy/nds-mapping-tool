@@ -21,9 +21,21 @@ recovery:
 - Paths are open LineString placemarks, always named "Untitled Path".
 - Camera markers are point placemarks wearing Google Earth's stock movie-camera
   icon, under their own names.
-- A path or camera uploaded from a client's file goes back into the folder it
-  came in, after that folder's pins; ones created in the app are gathered in a
-  trailing "Paths" / "Cameras" folder.
+- Nothing gets a folder of its own. A camera placed in the app is filed directly
+  after the pin whose number it carries (CAM-001 under ATR-001), and a path drawn
+  in the app directly after the camera it is nearest to — so one location reads
+  as one run of placemarks:
+
+      ATR
+        ATR-001
+        CAM-001
+        Untitled Path
+
+  A path or camera uploaded from a client's file is left where it was instead,
+  in the folder it came in, after that folder's pins; that promise outranks the
+  arrangement. Ones the app placed that pair with nothing — a camera whose number
+  matches no pin, a path drawn where there is no camera — fall back to a trailing
+  "Cameras" / "Paths" folder.
 - Placemark ids: tmc-pin-001 / atr-pin-001 / other-pin-001 / source-pin-001, …
   numbered per type; camera-001, … for cameras.
 """
@@ -44,9 +56,9 @@ from .constants import (
     PUSHPIN_URL,
     SOURCE_PIN_FALLBACK_KEY,
 )
-from .geometry import js_num, point_in_ring
+from .geometry import flat_distance, js_num, point_in_ring
 from .models import MapCamera, MapPath, MapPolygon, Pin
-from .naming import build_names, pad
+from .naming import build_names, pad, seq_in_name
 
 
 def esc_xml(s: str) -> str:
@@ -179,13 +191,90 @@ def _attach_polygons(
     return owned, loose
 
 
+def _source_folder(parts: list[str]) -> tuple[str, ...]:
+    """A stored folder path as a key, with blank levels dropped. () means none."""
+    return tuple(part for part in parts if part.strip())
+
+
+def _attach_cameras(
+    pins: list[Pin], names: list[str], cameras: list[MapCamera]
+) -> tuple[dict[int, list[int]], list[int]]:
+    """Split cameras into the ones a pin claims by number and the ones left over.
+
+    A camera is equipment placed for a particular study location, and the number
+    it wears is what says which one: CAM-001 belongs to the pin numbered 001, so
+    it is written directly after that pin instead of in a folder of its own at
+    the bottom of the document, where a reader would have to match the two up by
+    eye. Where several pins share a number — a TMC-001 and an ATR-001 — the
+    nearest one claims it, which is the pin the camera was placed at.
+
+    Only cameras placed in the app are filed this way. One that arrived in a
+    client's file keeps the folder it came in, the same promise their pins get,
+    and route pins claim nothing: a route is generated whole and stays that way.
+
+    Returns the claimed camera indexes keyed by pin index, plus the rest.
+    """
+    owned: dict[int, list[int]] = {}
+    loose: list[int] = []
+    for index, camera in enumerate(cameras):
+        number = None if camera.source_folder else seq_in_name(camera.name)
+        candidates = (
+            [
+                i
+                for i, pin in enumerate(pins)
+                if pin.source_folder[:1] != ["Routes"] and seq_in_name(names[i]) == number
+            ]
+            if number is not None
+            else []
+        )
+        if not candidates:
+            loose.append(index)
+            continue
+        owner = min(
+            candidates,
+            key=lambda i: flat_distance(pins[i].lat, pins[i].lon, camera.lat, camera.lon),
+        )
+        owned.setdefault(owner, []).append(index)
+    return owned, loose
+
+
+def _attach_paths(
+    cameras: list[MapCamera], paths: list[MapPath]
+) -> tuple[dict[int, list[int]], list[int]]:
+    """Split paths onto the camera each was drawn nearest to, and the rest.
+
+    The polygon rule over again, by distance rather than containment: a line
+    traced beside a camera — its field of view, the lane it watches — is about
+    that camera, so it follows it wherever the camera is filed. Nearest is
+    measured to the closest point on the line, not to where it happens to start.
+
+    As for cameras, only paths drawn in the app are moved: an uploaded one goes
+    back to its own folder, which is what keeps a generated route whole.
+    """
+    owned: dict[int, list[int]] = {}
+    loose: list[int] = []
+    for index, path in enumerate(paths):
+        if path.source_folder or not cameras or not path.points:
+            loose.append(index)
+            continue
+        owner = min(
+            range(len(cameras)),
+            key=lambda i: min(
+                flat_distance(cameras[i].lat, cameras[i].lon, point.lat, point.lon)
+                for point in path.points
+            ),
+        )
+        owned.setdefault(owner, []).append(index)
+    return owned, loose
+
+
 def _folder_path(pin: Pin) -> tuple[str, ...] | None:
     """Where this pin is filed: its uploaded folder, else None for a type folder.
 
     An unclassified pin that arrived at the top of its file has no folder of
     either kind and is written at document level, exactly as it came in.
     """
-    parts = tuple(part for part in pin.source_folder if part.strip())
+    parts = _source_folder(pin.source_folder)
     if parts:
         return parts
     return () if pin.type == "SOURCE" else None
@@ -275,6 +364,18 @@ def build_kml(
     folders = {"TMC": "", "ATR": "", "OTHER": ""}
     owned, loose = _attach_polygons(pins, polygons)
 
+    # Each camera with the paths drawn beside it already attached, so wherever a
+    # camera ends up — under its pin, in a client's folder, in the trailing
+    # "Cameras" folder — its paths go with it rather than being filed twice over.
+    path_placemarks = [_path_placemark(path) for path in paths]
+    paths_by_camera, loose_paths = _attach_paths(cameras, paths)
+    camera_blocks = [
+        _camera_placemark(f"camera-{pad(index + 1)}", camera)
+        + "".join(path_placemarks[i] for i in paths_by_camera.get(index, ()))
+        for index, camera in enumerate(cameras)
+    ]
+    cameras_by_pin, loose_cameras = _attach_cameras(pins, names, cameras)
+
     for index, (pin, name) in enumerate(zip(pins, names)):
         counters[pin.type] += 1
         n = pad(counters[pin.type])
@@ -297,6 +398,10 @@ def build_kml(
         # Earth lists it against the pin it belongs to. Still a separate
         # placemark — the app never merges a polygon into a point.
         placemark += "".join(_polygon_placemark(p) for p in owned.get(index, ()))
+        # Then the cameras placed for this location, each trailing the paths
+        # drawn beside it: pin, area, camera, path, all under the one pin and in
+        # whatever folder that pin is filed in.
+        placemark += "".join(camera_blocks[i] for i in cameras_by_pin.get(index, ()))
 
         path = _folder_path(pin)
         if path is None:
@@ -304,27 +409,26 @@ def build_kml(
         else:
             uploaded[path] = uploaded.get(path, "") + placemark
 
-    # A path or camera that arrived in a folder of the client's own goes back
-    # into it, after that folder's pins — the same promise the pins get, that a
-    # file comes back as the document it was. Ones drawn in the app have no
+    # Whatever the arrangement above did not place. A path or camera that
+    # arrived in a folder of the client's own goes back into it, after that
+    # folder's pins — the same promise the pins get, that a file comes back as
+    # the document it was. Ones drawn in the app that paired with nothing have no
     # folder to go back to and are gathered at the end instead.
     app_paths: list[str] = []
-    for path in paths:
-        placemark = _path_placemark(path)
-        folder = tuple(part for part in path.source_folder if part.strip())
+    for index in loose_paths:
+        folder = _source_folder(paths[index].source_folder)
         if folder:
-            uploaded[folder] = uploaded.get(folder, "") + placemark
+            uploaded[folder] = uploaded.get(folder, "") + path_placemarks[index]
         else:
-            app_paths.append(placemark)
+            app_paths.append(path_placemarks[index])
 
     app_cameras: list[str] = []
-    for index, camera in enumerate(cameras, start=1):
-        placemark = _camera_placemark(f"camera-{pad(index)}", camera)
-        folder = tuple(part for part in camera.source_folder if part.strip())
+    for index in loose_cameras:
+        folder = _source_folder(cameras[index].source_folder)
         if folder:
-            uploaded[folder] = uploaded.get(folder, "") + placemark
+            uploaded[folder] = uploaded.get(folder, "") + camera_blocks[index]
         else:
-            app_cameras.append(placemark)
+            app_cameras.append(camera_blocks[index])
 
     for folder_name in ("TMC", "ATR", "OTHER"):
         if folders[folder_name]:
@@ -341,8 +445,9 @@ def build_kml(
         kml += f"<Folder><name>Paths</name><open>1</open>{''.join(app_paths)}</Folder>"
 
     if app_cameras:
-        # Their own folder at the end, so the pin tree a client reads top to
-        # bottom is not interrupted by equipment placed alongside it.
+        # The fallback for a camera whose number matches no pin — it still has to
+        # go somewhere, and the end of the document is where it can be found
+        # without interrupting the pin tree a client reads top to bottom.
         kml += (
             f"<Folder><name>Cameras</name><open>1</open>"
             f"{''.join(app_cameras)}</Folder>"

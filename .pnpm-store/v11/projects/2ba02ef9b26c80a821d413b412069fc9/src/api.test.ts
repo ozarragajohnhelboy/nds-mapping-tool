@@ -152,7 +152,15 @@ describe("generateKmz", () => {
       { id: "poly-1", name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] },
     ];
     const cameras = [
-      { id: "cam-1", name: "Camera 1", lat: 41.51, lon: -81.71, sourceFolder: ["CAM"] },
+      {
+        id: "cam-1",
+        name: "Camera 1",
+        // Client-side bookkeeping, like the id — the export pairs by name.
+        pinId: "pin-1",
+        lat: 41.51,
+        lon: -81.71,
+        sourceFolder: ["CAM"],
+      },
     ];
     const paths = [
       {

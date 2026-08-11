@@ -9,13 +9,22 @@ import {
   parseRouteFile,
   postUsage,
 } from "./api";
-import { useMapHistory, withCameras, withPaths, withPins, withPolygons } from "./history";
+import {
+  useMapHistory,
+  withCameras,
+  withPaths,
+  withPins,
+  withPolygons,
+  type CommitOptions,
+  type DocMutation,
+} from "./history";
 import { loadGoogleMaps } from "./maps";
-import { buildAppNames, buildNames, countByType } from "./naming";
+import { buildAppNames, buildNames, countByType, pad, seqInName } from "./naming";
 import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
 import {
   applyTypedNumber,
   commitNumbers,
+  followPinNumbers,
   movePin,
   nextSeq,
   seedSeqs,
@@ -36,6 +45,8 @@ import {
   newPath,
   newPin,
   newPolygon,
+  PATH_NAME,
+  POLYGON_NAME,
   preferAppNameForClassifiedImport,
   retypePin,
   TYPE_LABELS,
@@ -280,21 +291,74 @@ function capRoutePoints(points: LatLon[], maxPoints = 120): LatLon[] {
 
 const isGeneratedRoutePin = (pin: Pin): boolean => pin.sourceFolder[0] === "Routes";
 
+/** Metres between two points, treating the map as a plane — exact enough over
+ *  the few hundred metres between a camera and the pin it was placed at. */
+function flatDistance(a: LatLon, b: LatLon): number {
+  const latScale = 111_320;
+  const lonScale = Math.cos(((a.lat + b.lat) / 2) * (Math.PI / 180)) * latScale;
+  return Math.hypot((b.lon - a.lon) * lonScale, (b.lat - a.lat) * latScale);
+}
+
 /**
- * What the next camera is called.
+ * The pin nearest this point that carries a number, and so can own a camera —
+ * optionally only among the pins carrying one particular number, which is how a
+ * label typed by hand is matched back to a pin.
  *
- * Numbered above the highest already on the map rather than off the count: a
- * camera's name is exported and read in Google Earth, so handing the same
- * number out twice after a deletion in the middle would be a real ambiguity for
- * whoever opens the file. A camera carrying a name from an upload contributes
- * no number and is simply passed over.
+ * Route endpoints are passed over: a route is generated whole and claims no
+ * equipment of its own.
  */
-export function nextCameraName(cameras: MapCamera[]): string {
+export function nearestNumberedPin(
+  at: LatLon,
+  pins: Pin[],
+  names: string[],
+  seq?: number,
+): { pin: Pin; seq: number } | null {
+  let best: { pin: Pin; seq: number } | null = null;
+  let bestMetres = Infinity;
+  for (let index = 0; index < pins.length; index++) {
+    const pin = pins[index];
+    const number = isGeneratedRoutePin(pin) ? null : seqInName(names[index] ?? "");
+    if (number === null || (seq !== undefined && number !== seq)) continue;
+    const metres = flatDistance(at, pin);
+    if (metres < bestMetres) {
+      bestMetres = metres;
+      best = { pin, seq: number };
+    }
+  }
+  return best;
+}
+
+/**
+ * What a camera placed at this point is called, and which pin it belongs to.
+ *
+ * A camera is equipment placed for a particular study location, and the export
+ * files it under the pin whose number it carries — CAM-001 goes under ATR-001.
+ * So the number comes from the pin it was dropped beside rather than from a
+ * counter of its own: place one at ATR-003 and it is CAM-003, filed there with
+ * nothing to type. That pin is remembered too, so the label follows it when the
+ * list renumbers. The label is editable in the location list for the times the
+ * pairing should be something else.
+ *
+ * With no numbered pin to take one from — an empty map, or nothing but a route's
+ * endpoints — it counts above the highest CAM already placed instead, and
+ * belongs to nothing. Above, not off the count: two cameras wearing one name
+ * would be a real ambiguity for whoever opens the file, which counting would
+ * produce as soon as one in the middle is deleted.
+ */
+export function cameraFor(
+  at: LatLon,
+  pins: Pin[],
+  names: string[],
+  cameras: MapCamera[],
+): { name: string; pinId: string } {
+  const owner = nearestNumberedPin(at, pins, names);
+  if (owner) return { name: `CAM-${pad(owner.seq)}`, pinId: owner.pin.id };
+
   const highest = cameras.reduce((top, camera) => {
-    const match = /^Camera\s+(\d+)$/.exec(camera.name.trim());
+    const match = /^CAM-(\d+)$/.exec(camera.name.trim());
     return match ? Math.max(top, parseInt(match[1], 10)) : top;
   }, 0);
-  return `Camera ${highest + 1}`;
+  return { name: `CAM-${pad(highest + 1)}`, pinId: "" };
 }
 
 function downloadBlob(blob: Blob, filename: string): void {
@@ -771,10 +835,28 @@ export default function App() {
     return index >= 0 ? names[index] : "pin";
   };
 
+  /**
+   * A commit that can renumber the pins, and so has to bring the cameras with
+   * it — retyping a TMC-001 to ATR sends it to the end of the ATR run, and the
+   * CAM-001 placed at it has to become CAM-002 or it files under whichever pin
+   * has inherited 001. Every edit that touches a pin's number goes through here
+   * rather than `commit`, in the same step, so the two can never come apart.
+   */
+  const commitPins = (label: string, mutate: DocMutation, options?: CommitOptions) => {
+    commit(
+      label,
+      (d) => {
+        const next = mutate(d);
+        return withCameras(next, followPinNumbers(next.pins, next.cameras));
+      },
+      options,
+    );
+  };
+
   // One field on one card. Keyed per pin *and* per field, so a name typed
   // letter by letter is one undo step while the type change after it is another.
   const patchPin = (id: string, patch: Partial<Pin>) => {
-    commit(
+    commitPins(
       `editing ${pinName(id)}`,
       (d) => withPins(d, d.pins.map((p) => (p.id === id ? { ...p, ...patch } : p))),
       { coalesceKey: `field:${id}:${Object.keys(patch).join(",")}` },
@@ -795,7 +877,7 @@ export default function App() {
   // the label / duration fields follow the new study instead of lingering. The
   // pin also joins the end of its new type's numbering and the list re-sorts.
   const changePinType = (id: string, type: PinType) => {
-    commit(`retyping ${pinName(id)} to ${TYPE_LABELS[type]}`, (d) => {
+    commitPins(`retyping ${pinName(id)} to ${TYPE_LABELS[type]}`, (d) => {
       const seq = nextSeq(d.pins.filter((p) => p.id !== id), type);
       const retyped = d.pins.map((p) =>
         p.id === id ? { ...retypePin(p, type, config.defaultOtherKey), seq } : p,
@@ -823,7 +905,7 @@ export default function App() {
   // whole list renumbers so the manual order becomes the numbering (this is the
   // one action that overrides the automatic numeric sort).
   const movePinTo = (fromIndex: number, toIndex: number) => {
-    commit("reordering the list", (d) => withPins(d, movePin(d.pins, fromIndex, toIndex)));
+    commitPins("reordering the list", (d) => withPins(d, movePin(d.pins, fromIndex, toIndex)));
   };
 
   // Commit an export-name edit: the typed "-NNN" is treated as the slot the pin
@@ -833,7 +915,7 @@ export default function App() {
   // Carries the same coalesce key as typing in that field, so the move folds
   // into the edit that asked for it instead of costing a second undo press.
   const commitPinNumbers = (id: string) => {
-    commit(`editing ${pinName(id)}`, (d) => withPins(d, applyTypedNumber(d.pins, id)), {
+    commitPins(`editing ${pinName(id)}`, (d) => withPins(d, applyTypedNumber(d.pins, id)), {
       coalesceKey: `field:${id}:nameOverride`,
     });
   };
@@ -908,13 +990,13 @@ export default function App() {
   };
 
   // ── Polygon operations ──────────────────────────────────────────────
-  // A finished drawing becomes a stored, editable area. Names are just a label
-  // for the export ("Area 1", "Area 2", …); the count is used, not the index,
-  // so a deletion never reuses a live number.
+  // A finished drawing becomes a stored, editable area, under the name Google
+  // Earth gives one drawn in its own editor — which is what the export writes,
+  // so the app calls an area what the client will see it called.
   const addPolygon = (ring: LatLon[]) => {
     // Built out here rather than inside the commit: the id comes from a random
     // uuid, and a step's edit has to be pure to be replayable.
-    const polygon = newPolygon(ring, `Area ${polygons.length + 1}`);
+    const polygon = newPolygon(ring, POLYGON_NAME);
     commit(`drawing ${polygon.name}`, (d) => ({ ...d, polygons: [...d.polygons, polygon] }));
   };
 
@@ -939,11 +1021,10 @@ export default function App() {
   };
 
   // ── Path operations ─────────────────────────────────────────────────
-  // The polygon's twin, over an open line. Names are only a label for picking
-  // one out in the app — the export calls every path "Untitled Path", the same
-  // way Google Earth names one drawn in its own editor.
+  // The polygon's twin, over an open line, and named the same way: what Google
+  // Earth calls one drawn in its own editor, and what the export writes.
   const addPath = (points: LatLon[]) => {
-    const path = newPath(points, `Path ${paths.length + 1}`);
+    const path = newPath(points, PATH_NAME);
     commit(`drawing ${path.name}`, (d) => ({ ...d, paths: [...d.paths, path] }));
   };
 
@@ -982,8 +1063,13 @@ export default function App() {
     if (mapsStatus !== "ready") return;
     // Built out here rather than inside the commit, which has to stay pure to
     // be replayable — the id comes from a random uuid.
-    const camera = newCamera(lat, lon, nextCameraName(cameras));
+    const placed = cameraFor({ lat, lon }, pins, names, cameras);
+    const camera = newCamera(lat, lon, placed.name, placed.pinId);
     commit(`adding ${camera.name}`, (d) => ({ ...d, cameras: [...d.cameras, camera] }));
+    // The drawer opens on the way in, as it does for a dropped pin: the number
+    // the camera was just given is what files it under a pin on export, and the
+    // list is where that can be read and changed.
+    setPanelOpen(true);
     // Left unpicked, the way a dropped pin, a traced area and a drawn path all
     // are. Picking is what arms Delete, and placing something is not asking to
     // delete it — a camera placed in a run of several would otherwise leave the
@@ -1004,6 +1090,44 @@ export default function App() {
   const removeCamera = (id: string) => {
     commit(`deleting ${cameras.find((c) => c.id === id)?.name ?? "the camera"}`, (d) =>
       withCameras(d, d.cameras.filter((c) => c.id !== id)),
+    );
+  };
+
+  // Deleting one from the location list, which announces itself the way
+  // deleting a pin from that list does. `removeCamera` stays quiet because the
+  // map's Delete key shares it and does its own announcing.
+  const deleteCameraFromList = (id: string) => {
+    const name = cameras.find((c) => c.id === id)?.name ?? "the camera";
+    removeCamera(id);
+    toast("info", `Deleted ${name}.`);
+  };
+
+  // The label, edited in the location list. A camera's number is what files it
+  // under its pin on export — CAM-001 goes under the pin numbered 001 — so this
+  // field is how that pairing is steered when the automatic one isn't what was
+  // meant. Coalesced per camera, so a name typed letter by letter is one step.
+  //
+  // Typing a number re-points the camera at whichever pin now answers to it, so
+  // the camera goes on following that pin from here rather than the one it was
+  // dropped beside. Which is the whole promise of the field: the label says
+  // where the camera is filed, so what it says has to be what happens.
+  const renameCamera = (id: string, name: string) => {
+    commit(
+      `renaming ${cameras.find((c) => c.id === id)?.name ?? "the camera"}`,
+      (d) =>
+        withCameras(
+          d,
+          d.cameras.map((c) => {
+            if (c.id !== id) return c;
+            const typed = seqInName(name);
+            const owner =
+              typed === null
+                ? null
+                : nearestNumberedPin({ lat: c.lat, lon: c.lon }, d.pins, buildNames(d.pins), typed);
+            return { ...c, name, pinId: owner?.pin.id ?? "" };
+          }),
+        ),
+      { coalesceKey: `camera-name:${id}` },
     );
   };
 
@@ -1223,7 +1347,7 @@ export default function App() {
       message: `Set the ${count} selected pin${plural} to ${label}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
       confirmLabel: `Set to ${label}`,
       onConfirm: () => {
-        commit(`setting ${count} pin${plural} to ${label}`, (d) => {
+        commitPins(`setting ${count} pin${plural} to ${label}`, (d) => {
           // Like a single type change: append the retyped pins to the end of the
           // target type's numbering and leave every other pin's number untouched.
           let counter = d.pins.reduce(
@@ -2377,15 +2501,21 @@ export default function App() {
               </>
             )}
 
-            {!panelOpen && pins.length > 0 && (
+            {/* Cameras count too: a map that is nothing but equipment
+                placements still has labels to edit in there. */}
+            {!panelOpen && (pins.length > 0 || cameras.length > 0) && (
               <button className="pin-reopen" onClick={() => setPanelOpen(true)}>
-                <IconList size={14} /> Show pins ({pins.length})
+                <IconList size={14} />{" "}
+                {pins.length > 0
+                  ? `Show pins (${pins.length})`
+                  : `Show cameras (${cameras.length})`}
               </button>
             )}
 
             <PinPanel
               open={panelOpen}
               pins={pins}
+              cameras={cameras}
               region={regionInfo}
               config={config}
               highlightId={highlightId}
@@ -2402,6 +2532,11 @@ export default function App() {
               onTypeChange={changePinType}
               onDeletePin={deletePin}
               onDeleteRoute={deleteRoute}
+              onRenameCamera={renameCamera}
+              onDeleteCamera={deleteCameraFromList}
+              // The map focus machinery is keyed by marker id, and a camera's is
+              // as good as a pin's — so the same pan-and-pulse serves both.
+              onCameraFocus={focusPin}
               onMovePin={movePinTo}
               onCommitNumbers={commitPinNumbers}
               onPinHover={setHoveredPinId}

@@ -561,6 +561,136 @@ def test_cameras_reach_the_kmz_as_well_as_the_kml():
     assert "<name>Camera 1</name>" in doc
 
 
+# ── Arrangement ─────────────────────────────────────────────────────────
+# Everything the app places for one location is written as one run of
+# placemarks under the pin it belongs to, rather than gathered into folders of
+# its own that a reader has to match up by eye:
+#
+#     ATR
+#       ATR-001
+#       CAM-001
+#       Untitled Path
+#
+# A camera goes to the pin whose number it carries; a path to the camera it was
+# drawn nearest to.
+
+TREE_RE = re.compile(r"<(?:Folder|Placemark)[^>]*><name>([^<]*)</name>")
+
+
+def tree(kml: str) -> list[str]:
+    """Every folder and placemark name in the document, in order — the tree
+    Google Earth draws in its Places panel."""
+    return TREE_RE.findall(kml)
+
+
+def test_a_camera_and_the_path_beside_it_are_filed_under_their_pin():
+    pins = [Pin(lat=40.6, lon=-73.9, type="ATR")]
+    cameras = [MapCamera(name="CAM-001", lat=40.6001, lon=-73.9001)]
+    paths = [line((40.6002, -73.9002), (40.6003, -73.9003))]
+    assert tree(build_kml(pins, None, cameras, paths)) == [
+        "ATR",
+        "ATR-001",
+        "CAM-001",
+        "Untitled Path",
+    ]
+
+
+def test_a_camera_goes_to_the_pin_it_is_numbered_for_not_the_one_it_sits_by():
+    """The number is the link, so a camera placed off to one side still files
+    against the location it was placed for."""
+    pins = [
+        Pin(lat=40.60, lon=-73.90, type="ATR"),
+        Pin(lat=40.61, lon=-73.91, type="ATR"),
+    ]
+    cameras = [MapCamera(name="CAM-001", lat=40.6101, lon=-73.9101)]
+    assert tree(build_kml(pins, None, cameras)) == ["ATR", "ATR-001", "CAM-001", "ATR-002"]
+
+
+def test_the_nearer_pin_claims_a_number_two_studies_share():
+    """A TMC-001 and an ATR-001 both answer to 001; the camera was placed at one
+    of them, and that is the one it belongs to."""
+    pins = [Pin(lat=40.60, lon=-73.90, type="TMC"), Pin(lat=41.00, lon=-74.00, type="ATR")]
+    cameras = [MapCamera(name="CAM-001", lat=40.9999, lon=-73.9999)]
+    assert tree(build_kml(pins, None, cameras)) == [
+        "TMC",
+        "TMC-001",
+        "ATR",
+        "ATR-001",
+        "CAM-001",
+    ]
+
+
+def test_a_path_follows_the_camera_it_was_drawn_nearest_to():
+    pins = [Pin(lat=40.60, lon=-73.90, type="ATR"), Pin(lat=41.00, lon=-74.00, type="ATR")]
+    cameras = [
+        MapCamera(name="CAM-001", lat=40.6001, lon=-73.9001),
+        MapCamera(name="CAM-002", lat=41.0001, lon=-74.0001),
+    ]
+    paths = [line((41.0002, -74.0002), (41.0003, -74.0003))]
+    assert tree(build_kml(pins, None, cameras, paths)) == [
+        "ATR",
+        "ATR-001",
+        "CAM-001",
+        "ATR-002",
+        "CAM-002",
+        "Untitled Path",
+    ]
+
+
+def test_a_camera_whose_number_matches_no_pin_falls_back_to_its_own_folder():
+    pins = [Pin(lat=40.6, lon=-73.9, type="ATR")]
+    cameras = [MapCamera(name="CAM-007", lat=40.6, lon=-73.9)]
+    assert tree(build_kml(pins, None, cameras)) == ["ATR", "ATR-001", "Cameras", "CAM-007"]
+
+
+def test_a_path_drawn_where_there_is_no_camera_falls_back_to_the_paths_folder():
+    pins = [Pin(lat=40.6, lon=-73.9, type="ATR")]
+    paths = [line((40.6002, -73.9002), (40.6003, -73.9003))]
+    assert tree(build_kml(pins, None, None, paths)) == [
+        "ATR",
+        "ATR-001",
+        "Paths",
+        "Untitled Path",
+    ]
+
+
+def test_the_arrangement_never_moves_a_camera_a_client_filed_themselves():
+    """Their folder outranks our arrangement — the same promise their pins get."""
+    pins = [Pin(lat=40.6, lon=-73.9, type="ATR")]
+    uploaded = MapCamera(name="CAM-001", lat=40.6, lon=-73.9, source_folder=["CAM"])
+    assert tree(build_kml(pins, None, [uploaded])) == ["CAM", "CAM-001", "ATR", "ATR-001"]
+
+
+def test_a_route_is_left_whole_by_the_arrangement():
+    """A route is generated as a unit and stays one: its line is not pulled onto
+    a camera, and its endpoints claim no camera of their own."""
+    folder = ["Routes", "Route 001"]
+    pins = [
+        Pin(
+            lat=40.6,
+            lon=-73.9,
+            orig_name="Main St-001",
+            source_name="Main St-001",
+            type="SOURCE",
+            source_folder=folder,
+        )
+    ]
+    route = MapPath(
+        name="Route 001",
+        points=[LatLon(lat=40.6, lon=-73.9), LatLon(lat=40.61, lon=-73.91)],
+        source_folder=folder,
+    )
+    cameras = [MapCamera(name="CAM-001", lat=40.6001, lon=-73.9001)]
+    assert tree(build_kml(pins, None, cameras, [route])) == [
+        "Routes",
+        "Route 001",
+        "Main St-001",
+        "Untitled Path",
+        "Cameras",
+        "CAM-001",
+    ]
+
+
 def test_uploaded_polygons_roundtrip_through_export():
     ring = [
         LatLon(lat=40.6, lon=-73.9),

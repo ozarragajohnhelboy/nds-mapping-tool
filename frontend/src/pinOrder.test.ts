@@ -3,13 +3,14 @@ import { buildNames } from "./naming";
 import {
   applyTypedNumber,
   commitNumbers,
+  followPinNumbers,
   movePin,
   nextSeq,
   renumberByOrder,
   seedSeqs,
 } from "./pinOrder";
-import { newPin } from "./types";
-import type { Pin, PinType } from "./types";
+import { newCamera, newPin } from "./types";
+import type { MapCamera, Pin, PinType } from "./types";
 
 let counter = 0;
 /** A pin with a stable id (so reorder-by-id is testable) plus any overrides. */
@@ -214,5 +215,55 @@ describe("renumberByOrder + nextSeq", () => {
     expect(nextSeq(pins, "TMC")).toBe(5);
     expect(nextSeq(pins, "ATR")).toBe(10);
     expect(nextSeq(pins, "OTHER")).toBe(1);
+  });
+});
+
+/**
+ * The export files a camera under the pin whose number it carries, so a camera
+ * has to be renumbered whenever its pin is — otherwise it quietly files under
+ * whichever other location has inherited the number it is still wearing.
+ */
+describe("followPinNumbers — a camera keeps up with its pin", () => {
+  const camera = (name: string, pinId: string): MapCamera => ({
+    ...newCamera(0, 0, name, pinId),
+    id: `cam-${name}`,
+  });
+
+  it("renumbers a camera when its pin is retyped into another group", () => {
+    // The reported case: a TMC-001 with a CAM-001 beside it, retyped to ATR
+    // where an ATR-001 already stands. The pin becomes ATR-002, so does the cam.
+    const first = pin({ type: "ATR", seq: 1 });
+    const retyped = pin({ type: "ATR", seq: 2 });
+    const cameras = [camera("CAM-001", retyped.id)];
+    expect(followPinNumbers([first, retyped], cameras).map((c) => c.name)).toEqual(["CAM-002"]);
+  });
+
+  it("follows a reorder, both ways at once", () => {
+    const a = pin({ type: "ATR", seq: 1 });
+    const b = pin({ type: "ATR", seq: 2 });
+    const cameras = [camera("CAM-001", a.id), camera("CAM-002", b.id)];
+    // The two pins swap places in the list and renumber; the cameras swap with
+    // them rather than staying pointed at each other's locations.
+    const swapped = renumberByOrder([b, a]);
+    expect(followPinNumbers(swapped, cameras).map((c) => c.name)).toEqual(["CAM-002", "CAM-001"]);
+  });
+
+  it("rewrites only the number, so a name of the analyst's own survives", () => {
+    const p = pin({ type: "ATR", seq: 4 });
+    expect(followPinNumbers([p], [camera("NE corner-001", p.id)])[0].name).toBe("NE corner-004");
+  });
+
+  it("leaves a camera that belongs to no pin alone", () => {
+    const p = pin({ type: "ATR", seq: 4 });
+    const cameras = [camera("CAM-001", "")];
+    // Same array back, so no history step is recorded for a change that isn't one.
+    expect(followPinNumbers([p], cameras)).toBe(cameras);
+  });
+
+  it("leaves a camera whose pin has been deleted wearing its number", () => {
+    // Deleting a pin leaves its number unused rather than renumbering the rest,
+    // so nothing has taken the camera's number over.
+    const cameras = [camera("CAM-003", "deleted-pin")];
+    expect(followPinNumbers([pin({ type: "ATR", seq: 1 })], cameras)).toBe(cameras);
   });
 });

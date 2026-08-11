@@ -10,8 +10,8 @@
  * there (see applyTypedNumber): the pin moves to that slot and the pins it
  * displaces shift to close the gap, rather than two pins wearing one number.
  */
-import type { Pin, PinType } from "./types";
-import { buildNames, visibleSeq, withSeqInName } from "./naming";
+import type { MapCamera, Pin, PinType } from "./types";
+import { buildNames, seqInName, visibleSeq, withSeqInName } from "./naming";
 
 const TYPES: PinType[] = ["TMC", "ATR", "OTHER", "SOURCE"];
 
@@ -128,6 +128,37 @@ export function applyTypedNumber(pins: Pin[], id: string): Pin[] {
   const next = [...pins];
   slots.forEach((slot, k) => (next[slot] = pins[order[k]]));
   return renumberByOrder(next);
+}
+
+/**
+ * Bring every camera's number along with the pin it belongs to.
+ *
+ * A camera is filed under the pin whose number it carries — CAM-002 exports
+ * under the pin numbered 002 — and pins are renumbered all the time: retyping a
+ * TMC-001 to ATR sends it to the end of the ATR run, a drag rewrites the order,
+ * a typed number moves a pin and shifts the rest along. Left alone, the camera
+ * would keep pointing at a number that now belongs to a different location.
+ *
+ * Only the number is rewritten, so a camera named something of the analyst's own
+ * keeps that name and only its digits follow. A camera belonging to no pin — one
+ * placed on an empty map, one uploaded in a client's file — is never touched.
+ */
+export function followPinNumbers(pins: Pin[], cameras: MapCamera[]): MapCamera[] {
+  if (cameras.length === 0) return cameras;
+  const names = buildNames(pins);
+  const seqByPin = new Map(pins.map((p, i) => [p.id, seqInName(names[i])]));
+  let changed = false;
+  const next = cameras.map((camera) => {
+    // A pin that has since been deleted leaves its camera as it stands: the
+    // numbers a delete leaves behind are sticky, so nothing has taken it over.
+    const seq = camera.pinId ? seqByPin.get(camera.pinId) : null;
+    if (seq == null) return camera;
+    const name = withSeqInName(camera.name, seq);
+    if (name === camera.name) return camera;
+    changed = true;
+    return { ...camera, name };
+  });
+  return changed ? next : cameras;
 }
 
 /**

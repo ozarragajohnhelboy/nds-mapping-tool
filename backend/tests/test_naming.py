@@ -2,11 +2,29 @@
 import pytest
 
 from app.models import Pin
-from app.naming import build_name, build_names, normalize_atr_duration
+from app.naming import build_name, build_names, normalize_atr_duration, seq_in_name
 
 
 def make(type_="TMC", **kwargs) -> Pin:
     return Pin(lat=40.0, lon=-73.0, type=type_, **kwargs)
+
+
+@pytest.mark.parametrize(
+    "name,expected",
+    [
+        ("ATR-001", 1),
+        ("CAM-001", 1),
+        # The study settings trailing the stem are not the number.
+        ("ATR-012 48-HR VOLUME", 12),
+        ("TMC-007 6HR (2 PERSON)", 7),
+        # Nothing to read: the export pairs a camera with a pin by this number,
+        # so "no number" has to stay distinguishable from "number zero".
+        ("Camera 1", None),
+        ("Bon Air St", None),
+    ],
+)
+def test_the_number_a_name_carries(name, expected):
+    assert seq_in_name(name) == expected
 
 
 def test_single_tmc_default():

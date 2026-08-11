@@ -1,7 +1,12 @@
 """Numeric formatting helpers — kept numerically identical to the v3 macro."""
+import math
 from collections.abc import Sequence
 
 from .models import LatLon
+
+# One degree of latitude, in metres. Longitude shrinks towards the poles, which
+# the cosine below accounts for.
+_METRES_PER_DEGREE = 111_320.0
 
 
 def js_num(value: float) -> str:
@@ -14,6 +19,20 @@ def js_num(value: float) -> str:
     if value == int(value) and abs(value) < 1e16:
         return str(int(value))
     return repr(value)
+
+
+def flat_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Approximate metres between two points, treating the map as a plane.
+
+    Everything this is asked about — which pin a camera was placed at, which
+    camera a path was drawn beside — is a few hundred metres at most, over which
+    an equirectangular approximation is exact enough to pick the same nearest
+    thing a great-circle distance would.
+    """
+    mean_lat = math.radians((lat1 + lat2) / 2)
+    dx = (lon2 - lon1) * math.cos(mean_lat)
+    dy = lat2 - lat1
+    return math.hypot(dx, dy) * _METRES_PER_DEGREE
 
 
 def point_in_ring(lat: float, lon: float, ring: Sequence[LatLon]) -> bool:

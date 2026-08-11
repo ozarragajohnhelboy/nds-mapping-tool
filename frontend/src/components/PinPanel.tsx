@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import type { AppConfig, Pin, PinType, RegionInfo } from "../types";
+import type { AppConfig, MapCamera, Pin, PinType, RegionInfo } from "../types";
 import { pinAccentHex } from "../types";
 import { buildAppNames, buildNames } from "../naming";
 import { PinCard } from "./PinCard";
-import { IconPath, IconTrash, IconX } from "./icons";
+import { IconCamera, IconPath, IconTrash, IconX } from "./icons";
 
 interface Props {
   open: boolean;
   pins: Pin[];
+  /** Cameras placed on the map. Not pins and never in the pin list — they are
+   *  listed below it, for the one thing about them that is worth editing from a
+   *  panel rather than the map: the label they export under. */
+  cameras: MapCamera[];
   region: RegionInfo | null;
   config: AppConfig;
   highlightId: string | null;
@@ -23,6 +27,9 @@ interface Props {
   onTypeChange: (id: string, type: PinType) => void;
   onDeletePin: (id: string) => void;
   onDeleteRoute: (routeFolder: string) => void;
+  onRenameCamera: (id: string, name: string) => void;
+  onDeleteCamera: (id: string) => void;
+  onCameraFocus: (id: string) => void;
   onMovePin: (fromIndex: number, toIndex: number) => void;
   /** An export-name edit settled: adopt its typed number, moving the pin there. */
   onCommitNumbers: (id: string) => void;
@@ -204,9 +211,71 @@ function RouteGroupCard({
   );
 }
 
+/**
+ * One camera in the list: the label it exports under, and where it stands.
+ *
+ * The label is the whole point of the card. A camera's number is what files it
+ * under a pin in the exported document — CAM-001 lands under the pin numbered
+ * 001 — so it is the one thing about a camera that needs typing rather than
+ * dragging, and the map, which can only place and move one, is the wrong place
+ * for it.
+ */
+function CameraCard({
+  camera,
+  onRename,
+  onDelete,
+  onFocus,
+}: {
+  camera: MapCamera;
+  onRename: (name: string) => void;
+  onDelete: () => void;
+  onFocus: () => void;
+}) {
+  return (
+    <div
+      className="camera-card"
+      data-camera-id={camera.id}
+      title="Click to focus this camera on the map"
+      onClick={(event) => {
+        const target = event.target as HTMLElement;
+        if (!target.closest("button, input, label")) onFocus();
+      }}
+    >
+      <span className="camera-card-icon">
+        <IconCamera size={15} />
+      </span>
+      <div className="camera-card-body">
+        <input
+          className="camera-name-input"
+          type="text"
+          value={camera.name}
+          aria-label={`Label for ${camera.name}`}
+          title="The number in this label files the camera under the pin that carries it: CAM-001 goes under 001"
+          onChange={(event) => onRename(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+          }}
+        />
+        <small>
+          {camera.lat.toFixed(6)}, {camera.lon.toFixed(6)}
+        </small>
+      </div>
+      <button
+        className="icon-btn icon-btn-danger"
+        title="Remove this camera"
+        aria-label={`Remove ${camera.name}`}
+        onClick={onDelete}
+      >
+        <IconX size={13} />
+      </button>
+    </div>
+  );
+}
+
 export function PinPanel({
   open,
   pins,
+  cameras,
   region,
   config,
   highlightId,
@@ -220,6 +289,9 @@ export function PinPanel({
   onTypeChange,
   onDeletePin,
   onDeleteRoute,
+  onRenameCamera,
+  onDeleteCamera,
+  onCameraFocus,
   onMovePin,
   onCommitNumbers,
   onPinHover,
@@ -581,9 +653,18 @@ export function PinPanel({
         <div>
           <div className="pin-panel-title">Location details</div>
           <div className="pin-panel-sub">
-            {routeGroups.length > 0
-              ? `${routeGroups.length} route${routeGroups.length !== 1 ? "s" : ""} · ${pins.length} pin${pins.length !== 1 ? "s" : ""} · click to focus`
-              : `${pins.length} pin${pins.length !== 1 ? "s" : ""} · drag to reorder · click to focus`}
+            {[
+              routeGroups.length > 0
+                ? `${routeGroups.length} route${routeGroups.length !== 1 ? "s" : ""}`
+                : null,
+              `${pins.length} pin${pins.length !== 1 ? "s" : ""}`,
+              cameras.length > 0
+                ? `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`
+                : null,
+              routeGroups.length > 0 ? "click to focus" : "drag to reorder · click to focus",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
           </div>
         </div>
         <div className="pin-panel-actions">
@@ -651,6 +732,23 @@ export function PinPanel({
               if (suppressClickRef.current) return;
               onPinFocus(pin.id);
             }}
+          />
+        ))}
+        {/* Under the pins, not among them: a camera is equipment placed for a
+            location rather than a location, and it takes no part in the
+            numbering or the drag-to-reorder the cards above it are built on. */}
+        {cameras.length > 0 && (
+          <div className="panel-section-label">
+            <IconCamera size={12} /> Cameras
+          </div>
+        )}
+        {cameras.map((camera) => (
+          <CameraCard
+            key={camera.id}
+            camera={camera}
+            onRename={(name) => onRenameCamera(camera.id, name)}
+            onDelete={() => onDeleteCamera(camera.id)}
+            onFocus={() => onCameraFocus(camera.id)}
           />
         ))}
       </div>
