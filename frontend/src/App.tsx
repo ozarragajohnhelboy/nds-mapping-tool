@@ -17,6 +17,7 @@ import {
   withPolygons,
   type CommitOptions,
   type DocMutation,
+  type MapDoc,
 } from "./history";
 import { loadGoogleMaps } from "./maps";
 import { buildAppNames, buildNames, countByType, pad, seqInName } from "./naming";
@@ -35,6 +36,7 @@ import type {
   CurrentUser,
   LatLon,
   MapCamera,
+  MapPath,
   PendingPlace,
   Pin,
   PinType,
@@ -311,6 +313,75 @@ function capRoutePoints(points: LatLon[], maxPoints = 120): LatLon[] {
 
 const isGeneratedRoutePin = (pin: Pin): boolean => pin.sourceFolder[0] === "Routes";
 
+/** The route a generated pin or path belongs to ("Route 007"), or null when it
+ *  is not part of one. Both are filed under ["Routes", folder] by the import. */
+const routeFolderOf = (item: { sourceFolder: string[] }): string | null =>
+  item.sourceFolder[0] === "Routes" ? (item.sourceFolder[1] || null) : null;
+
+/** Which end of its route an endpoint pin is, read back from the note the import
+ *  wrote into it. Mirrors routeRole() in PinPanel, which groups the same two
+ *  pins into one row — the description is display-only, so nothing edits it out
+ *  from under either of them. */
+const routeRole = (pin: Pin): "beginning" | "ending" | null => {
+  if (!isGeneratedRoutePin(pin)) return null;
+  if (pin.description.startsWith("Beginning:")) return "beginning";
+  if (pin.description.startsWith("Ending:")) return "ending";
+  return null;
+};
+
+/**
+ * The route's line with the end the pin owns moved onto it.
+ *
+ * What a drag gets *while it is happening*: the rest of the line is left on the
+ * road it was routed along and only its terminal vertex chases the pin, so the
+ * line stays attached without a network round trip per frame. The drop then
+ * re-drives the whole thing — see rerouteAfterDrag.
+ */
+function reanchorRouteLine(points: LatLon[], role: "beginning" | "ending", at: LatLon): LatLon[] {
+  if (points.length === 0) return [at];
+  const next = [...points];
+  next[role === "beginning" ? 0 : next.length - 1] = at;
+  return next;
+}
+
+/** Every path filed under one route, rebuilt — or the array handed straight
+ *  back when the route carries no line, which is what tells `commit` that
+ *  nothing happened and there is no step to undo. */
+function mapRoutePaths(
+  paths: MapPath[],
+  folder: string,
+  next: (path: MapPath) => MapPath,
+): MapPath[] {
+  let touched = false;
+  const mapped = paths.map((path) => {
+    if (routeFolderOf(path) !== folder) return path;
+    touched = true;
+    return next(path);
+  });
+  return touched ? mapped : paths;
+}
+
+/**
+ * Every path re-anchored onto a route endpoint pin that has just moved, or the
+ * array untouched when the pin owns no line — which is every pin that did not
+ * come from a route import, and so the common case.
+ */
+export function followRouteEndpoint(doc: MapDoc, pinId: string, at: LatLon): MapPath[] {
+  const pin = doc.pins.find((p) => p.id === pinId);
+  const role = pin ? routeRole(pin) : null;
+  const folder = pin ? routeFolderOf(pin) : null;
+  if (!role || !folder) return doc.paths;
+  return mapRoutePaths(doc.paths, folder, (path) => ({
+    ...path,
+    points: reanchorRouteLine(path.points, role, at),
+  }));
+}
+
+/** How far an endpoint has to actually move before its route is worth driving
+ *  again. Under this a "drag" is a slip on the way to a click, and re-driving
+ *  would spend a request swapping the line for the same line. */
+const MIN_REROUTE_METRES = 2;
+
 /** Metres between two points, treating the map as a plane — exact enough over
  *  the few hundred metres between a camera and the pin it was placed at. */
 function flatDistance(a: LatLon, b: LatLon): number {
@@ -489,6 +560,15 @@ export default function App() {
   // Bumped as each marker drag begins, so the stream of positions one drag
   // reports collapses into a single undo step and the next drag starts another.
   const markerDragSeq = useRef(0);
+  // The marker drag in progress: where it began, and the last position it
+  // reported. The map tells us the gesture is over in the same tick as that
+  // last position, before React has re-rendered with it, so a drop that has to
+  // act on where the pin actually landed reads it from here rather than from
+  // the pin list.
+  const markerDragRef = useRef<{ id: string; from: LatLon; to: LatLon } | null>(null);
+  // Latest re-drive asked for per route folder. An answer that comes back to
+  // find a newer token is about a position the endpoint has since left.
+  const rerouteSeqRef = useRef(new Map<string, number>());
   const locationsSectionRef = useRef<HTMLDivElement>(null);
   const exportSectionRef = useRef<HTMLDivElement>(null);
   const [mapTick, setMapTick] = useState(0);
@@ -885,13 +965,93 @@ export default function App() {
 
   // A marker dragged across the map. Positions arrive every frame of the drag;
   // they all belong to the one step that the drag as a whole is.
+  //
+  // A route endpoint brings its line with it in the same commit, so the two can
+  // never be undone apart. The line is only re-anchored here, not re-driven —
+  // that happens once, on the drop, in rerouteAfterDrag.
   const moveMarker = (id: string, lat: number, lon: number) => {
+    if (markerDragRef.current?.id === id) markerDragRef.current.to = { lat, lon };
     commit(
       `moving ${pinName(id)}`,
-      (d) => withPins(d, d.pins.map((p) => (p.id === id ? { ...p, lat, lon } : p))),
+      (d) => {
+        const moved = withPins(d, d.pins.map((p) => (p.id === id ? { ...p, lat, lon } : p)));
+        return withPaths(moved, followRouteEndpoint(moved, id, { lat, lon }));
+      },
       { coalesceKey: `drag:${id}:${markerDragSeq.current}` },
     );
   };
+
+  /** A marker drag is starting. Remembered whole so the drop can tell how far
+   *  the pin actually travelled. */
+  const beginMarkerDrag = (id: string) => {
+    // The positions this drag is about to report are a step of their own, not
+    // more of the last drag's.
+    markerDragSeq.current += 1;
+    const pin = pins.find((p) => p.id === id);
+    const at: LatLon | null = pin ? { lat: pin.lat, lon: pin.lon } : null;
+    markerDragRef.current = at ? { id, from: at, to: at } : null;
+  };
+
+  /**
+   * A dropped route endpoint, re-driven along the roads.
+   *
+   * The drag itself only stretches the line's end segment onto the pin, which is
+   * the right thing to show while the gesture runs and the wrong thing to leave
+   * behind: a route is the roads it drives, and a stretched segment cuts across
+   * whatever happens to lie between. So the drop asks OSRM for the drive between
+   * the two endpoints again — the same question the import asked, from the
+   * positions the pins are in now — and swaps the answer in.
+   *
+   * Quietly, because the drag is already the undo step: undoing it puts back the
+   * pin *and* the line it was committed with. Re-driving is the consequence of
+   * the drag, not a second thing the user did.
+   */
+  async function rerouteAfterDrag(drag: { id: string; from: LatLon; to: LatLon }) {
+    const dragged = pins.find((p) => p.id === drag.id);
+    const role = dragged ? routeRole(dragged) : null;
+    const folder = dragged ? routeFolderOf(dragged) : null;
+    if (!role || !folder) return;
+    if (flatDistance(drag.from, drag.to) < MIN_REROUTE_METRES) return;
+
+    // The dragged pin is read from the drag, not from the list: the list is a
+    // render behind at the moment of the drop. The other endpoint did not move
+    // during this gesture, so its position in the list is current.
+    const other = pins.find((p) => p.id !== drag.id && routeFolderOf(p) === folder);
+    const otherRole = other ? routeRole(other) : null;
+    if (!other || otherRole === role) return;
+    const start = role === "beginning" ? drag.to : { lat: other.lat, lon: other.lon };
+    const end = role === "beginning" ? { lat: other.lat, lon: other.lon } : drag.to;
+
+    const token = (rerouteSeqRef.current.get(folder) ?? 0) + 1;
+    rerouteSeqRef.current.set(folder, token);
+
+    let driven: LatLon[] | null = null;
+    try {
+      driven = await fetchOsmRoute(start, end);
+    } catch {
+      driven = null;
+    }
+    // A later drag on this same route has asked its own question since; this
+    // answer is about a position the endpoint has already left.
+    if (rerouteSeqRef.current.get(folder) !== token) return;
+    if (!driven) {
+      toast(
+        "info",
+        `Could not re-drive ${folder} — its line was stretched to the new position instead.`,
+      );
+      return;
+    }
+    const points = capRoutePoints(simplifyRoutePoints(driven));
+    updateQuietly((d) => {
+      // The map can have moved on while OSRM was answering — the drag undone,
+      // the route deleted, everything cleared. A drive is only ever applied to
+      // the map it was asked about, which is the one whose endpoint is still
+      // where the drop left it.
+      const endpoint = d.pins.find((p) => p.id === drag.id);
+      if (!endpoint || endpoint.lat !== drag.to.lat || endpoint.lon !== drag.to.lon) return d;
+      return withPaths(d, mapRoutePaths(d.paths, folder, (path) => ({ ...path, points })));
+    });
+  }
 
   // Parity with v3 updatePinType(): switching type resets the speed flag, and
   // the label / duration fields follow the new study instead of lingering. The
@@ -2315,9 +2475,15 @@ export default function App() {
                 setDropMode(false);
               }}
               onMarkerDragState={(id) => {
-                // A new drag begins: the positions it is about to report are a
-                // step of their own, not more of the last drag's.
-                if (id) markerDragSeq.current += 1;
+                if (id) {
+                  beginMarkerDrag(id);
+                } else {
+                  // The drop. A route endpoint that landed somewhere new has
+                  // its line driven along the roads to where it now is.
+                  const drag = markerDragRef.current;
+                  markerDragRef.current = null;
+                  if (drag) void rerouteAfterDrag(drag);
+                }
                 setDraggingPinId(id);
               }}
               onMarkerDragged={moveMarker}
