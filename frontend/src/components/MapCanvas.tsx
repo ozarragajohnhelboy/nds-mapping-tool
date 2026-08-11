@@ -1690,7 +1690,12 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !focusPinId || focusPinSignal === 0) return;
-    const position = markersRef.current.get(focusPinId)?.getPosition();
+    // Cameras are looked up here as well as pins: a click on a camera's card in
+    // the location list deserves the same pan-and-pulse a pin's does, and marker
+    // ids are unique across both, so the id alone says which map object is meant.
+    const position = (
+      markersRef.current.get(focusPinId) ?? cameraMarkersRef.current.get(focusPinId)
+    )?.getPosition();
     if (!position) return;
 
     if (focusAnimationRef.current !== null) {

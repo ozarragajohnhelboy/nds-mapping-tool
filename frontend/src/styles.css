@@ -1268,6 +1268,57 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .route-point-ending span { color: #b04d4d; }
 .route-point strong { overflow: hidden; font-size: var(--fs-sm); text-overflow: ellipsis; white-space: nowrap; }
 .route-point small { color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
+
+/* Cameras, listed under the pins. One row each rather than a form card: a
+   camera has exactly one thing worth typing — the label it exports under, whose
+   number files it against a pin — and everything else about it is done on the
+   map. The accent is the yellow of Google Earth's movie-camera icon, the same
+   colour the legend's dot uses, so the card reads as that marker. */
+.panel-section-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 2px 8px;
+  color: var(--ink-faint);
+  font: 700 var(--fs-micro) var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.camera-card {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 30px;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-left: 4px solid #f5d020;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  cursor: pointer;
+  transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms;
+}
+.camera-card:hover { transform: translate3d(0, -2px, 0); border-color: #d9be4a; box-shadow: var(--shadow-md); }
+.camera-card-icon {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: rgba(245, 208, 32, 0.18);
+  color: #8a6d09;
+}
+.camera-card-body { display: grid; min-width: 0; gap: 2px; }
+.camera-card-body small { color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
+.camera-name-input {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: var(--fs-sm);
+  font-weight: 700;
+}
+.camera-card .icon-btn { width: 30px; height: 30px; border-color: transparent; background: transparent; }
+.camera-card .icon-btn-danger:hover { border-color: #f2c7c7; background: var(--red-soft); color: var(--red); }
 /* Two rows rather than one. Everything used to sit on a single flex line, so
    the name and coordinates shared whatever the ~180px of controls left over —
    about 100px, which truncated street names and wrapped the readout onto a

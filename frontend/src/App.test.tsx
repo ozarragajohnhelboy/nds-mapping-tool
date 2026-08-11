@@ -1,8 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import App, { isTextEntry, nextCameraName } from "./App";
-import type { AppConfig, MapCamera, ServerPin } from "./types";
+import App, { cameraFor, isTextEntry } from "./App";
+import type { AppConfig, MapCamera, Pin, ServerPin } from "./types";
 
 vi.mock("./api", () => ({
   fetchConfig: vi.fn(),
@@ -417,33 +417,175 @@ describe("the national pricing map", () => {
 });
 
 /**
- * A camera's name is exported and read in Google Earth, so two cameras must
- * never end up wearing the same one — which counting the list would allow as
- * soon as one in the middle is deleted.
+ * A camera is named for the pin it was placed at, because that number is what
+ * files it under that pin in the exported document. Where there is no pin to
+ * take one from, it falls back to counting — above the highest already placed
+ * rather than off the list, since a camera's name is read in Google Earth and
+ * two wearing the same one would be a real ambiguity for whoever opens the file.
  */
-describe("nextCameraName", () => {
+describe("cameraFor", () => {
   const cam = (name: string): MapCamera => ({
     id: name,
     name,
+    pinId: "",
     lat: 0,
     lon: 0,
     sourceFolder: [],
   });
 
-  it("starts at one on an empty map", () => {
-    expect(nextCameraName([])).toBe("Camera 1");
+  const pin = (lat: number, lon: number, sourceFolder: string[] = []): Pin => ({
+    ...serverPin("Pin"),
+    id: `${lat},${lon}`,
+    lat,
+    lon,
+    sourceFolder,
   });
 
-  it("counts on from the highest already placed", () => {
-    expect(nextCameraName([cam("Camera 1"), cam("Camera 2")])).toBe("Camera 3");
+  // Two blocks apart, so "nearest" is never in doubt.
+  const HERE = { lat: 40.6, lon: -73.9 };
+  const AWAY = { lat: 40.62, lon: -73.92 };
+
+  it("takes the number of the pin it was dropped beside, and remembers it", () => {
+    const pins = [pin(AWAY.lat, AWAY.lon), pin(HERE.lat, HERE.lon)];
+    expect(cameraFor(HERE, pins, ["ATR-001", "ATR-002"], [])).toEqual({
+      name: "CAM-002",
+      // The pin itself, not just its number: that is what lets the label follow
+      // the pin when the list renumbers it.
+      pinId: pins[1].id,
+    });
+    expect(cameraFor(AWAY, pins, ["ATR-001", "ATR-002"], [])).toEqual({
+      name: "CAM-001",
+      pinId: pins[0].id,
+    });
+  });
+
+  it("reads the number through the study settings trailing a name", () => {
+    const pins = [pin(HERE.lat, HERE.lon)];
+    expect(cameraFor(HERE, pins, ["ATR-012 48-HR VOLUME"], []).name).toBe("CAM-012");
+  });
+
+  it("starts at one on an empty map, belonging to nothing", () => {
+    expect(cameraFor(HERE, [], [], [])).toEqual({ name: "CAM-001", pinId: "" });
+  });
+
+  it("counts on from the highest placed when no pin offers a number", () => {
+    const pins = [pin(HERE.lat, HERE.lon)];
+    // A pin still wearing a client's name is not offering to be pin 1.
+    expect(cameraFor(HERE, pins, ["Bon Air St"], [cam("CAM-001")])).toEqual({
+      name: "CAM-002",
+      pinId: "",
+    });
   });
 
   it("does not hand a number out twice after one in the middle is deleted", () => {
-    expect(nextCameraName([cam("Camera 1"), cam("Camera 3")])).toBe("Camera 4");
+    expect(cameraFor(HERE, [], [], [cam("CAM-001"), cam("CAM-003")]).name).toBe("CAM-004");
   });
 
-  it("passes over names that carry no number of ours", () => {
-    expect(nextCameraName([cam("SE corner cam"), cam("Camera 2")])).toBe("Camera 3");
-    expect(nextCameraName([cam("Route-66 cam")])).toBe("Camera 1");
+  it("passes over camera names that carry no number of ours", () => {
+    expect(cameraFor(HERE, [], [], [cam("SE corner cam"), cam("CAM-002")]).name).toBe("CAM-003");
+    expect(cameraFor(HERE, [], [], [cam("Route-66 cam")]).name).toBe("CAM-001");
+  });
+
+  it("takes no number from a route's endpoints, which claim no equipment", () => {
+    const pins = [pin(HERE.lat, HERE.lon, ["Routes", "Route 001"])];
+    expect(cameraFor(HERE, pins, ["Main St-001"], [])).toEqual({ name: "CAM-001", pinId: "" });
+    // …and the fallback counter is what answered, not the route's own number.
+    expect(cameraFor(HERE, pins, ["Main St-007"], [cam("CAM-004")]).name).toBe("CAM-005");
+  });
+});
+
+/**
+ * The label is the one thing about a camera that has to be typed rather than
+ * placed — its number is what files the camera under a pin in the exported
+ * document — so it is editable in the location list beside the pins.
+ */
+describe("camera labels", () => {
+  beforeEach(renderApp);
+
+  async function importFile(cameras: number, pins: number): Promise<void> {
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: Array.from({ length: pins }, (_, i) => serverPin(`Street ${i + 1}`)),
+      polygons: [],
+      paths: [],
+      cameras: Array.from({ length: cameras }, (_, i) => ({
+        name: `CAM-00${i + 1}`,
+        lat: 40.6,
+        lon: -73.9,
+        sourceFolder: [],
+      })),
+      fileName: "study.kmz",
+      skipped: 0,
+    });
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: {
+        files: [new File(["<kml/>"], "study.kmz", { type: "application/vnd.google-earth.kmz" })],
+      },
+    });
+    await screen.findAllByText(/Loaded .* from study.kmz/);
+  }
+
+  const label = (name: string) => within(pinDrawer()).getByLabelText(`Label for ${name}`);
+
+  it("shows a camera as an editable label over where it stands", async () => {
+    await importFile(1, 1);
+    expect(label("CAM-001")).toHaveValue("CAM-001");
+    expect(within(pinDrawer()).getByText("40.600000, -73.900000")).toBeInTheDocument();
+  });
+
+  it("keeps a typed label as one undoable step", async () => {
+    const user = userEvent.setup();
+    await importFile(1, 1);
+
+    // Held onto across the edit: the field's own accessible name follows what
+    // is typed into it, so there is nothing stable to look it up by mid-word.
+    const field = label("CAM-001");
+    await user.clear(field);
+    await user.type(field, "CAM-004");
+    expect(field).toHaveValue("CAM-004");
+    // One step for the whole edit, not one per keystroke — so a single undo
+    // press puts back the name the file arrived with.
+    expect(undoButton()).toHaveAccessibleName(/^Undo renaming/);
+
+    await user.click(undoButton());
+    await waitFor(() => expect(label("CAM-001")).toHaveValue("CAM-001"));
+  });
+
+  it("removes a camera from the list on request", async () => {
+    const user = userEvent.setup();
+    await importFile(1, 1);
+    await user.click(within(pinDrawer()).getByRole("button", { name: "Remove CAM-001" }));
+    expect(within(pinDrawer()).queryByLabelText("Label for CAM-001")).not.toBeInTheDocument();
+    expect(screen.getByText("Deleted CAM-001.")).toBeInTheDocument();
+  });
+
+  it("carries a camera's number with the pin it belongs to", async () => {
+    const user = userEvent.setup();
+    await importFile(1, 2); // TMC-001, TMC-002 and one camera
+
+    // Naming the camera for TMC-002 is what ties the two together — the pairing
+    // the export will make, made explicit.
+    const field = label("CAM-001");
+    await user.clear(field);
+    await user.type(field, "CAM-002");
+
+    // Retyping that pin sends it to the front of the (empty) ATR run, so it is
+    // ATR-001 now — and the camera has to be CAM-001 or it files under TMC-001.
+    const card = pinDrawer().querySelector<HTMLElement>(".pin-card:nth-of-type(2)")!;
+    await user.selectOptions(within(card).getByLabelText("Pin study type"), "ATR");
+    expect(pinNames()).toEqual(["TMC-001", "ATR-001"]);
+    await waitFor(() => expect(field).toHaveValue("CAM-001"));
+
+    // One step, not two: undoing the retype puts the camera back as well.
+    await user.click(undoButton());
+    await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+    expect(field).toHaveValue("CAM-002");
+  });
+
+  it("offers the list even when the file brought nothing but cameras", async () => {
+    // Nothing goes in the pin list, so the drawer stays shut — but the labels in
+    // it are still the only way to edit what those cameras are called.
+    await importFile(2, 0);
+    expect(screen.getByRole("button", { name: /Show cameras \(2\)/ })).toBeInTheDocument();
   });
 });

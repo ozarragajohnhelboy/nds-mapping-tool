@@ -28,10 +28,22 @@ from .models import Pin
 
 _HR_SUFFIX = re.compile(r"[\s-]*HRS?$", re.IGNORECASE)
 _LEADING_HR = re.compile(r"^\d+-HR")
+# The "-NNN" sequence group in a name (the number after the first hyphen).
+_SEQ = re.compile(r"-(\d+)")
 
 
 def pad(n: int) -> str:
     return str(n).zfill(3)
+
+
+def seq_in_name(name: str) -> int | None:
+    """The number a name carries in its "-NNN" group, or None when it has none.
+
+    "ATR-001 48-HR VOLUME" -> 1, and "CAM-001" -> 1, which is what pairs the two
+    up on export. Mirrors seqInName() in frontend/src/naming.ts.
+    """
+    match = _SEQ.search(name)
+    return int(match.group(1)) if match else None
 
 
 def normalize_atr_duration(raw: str) -> str:
