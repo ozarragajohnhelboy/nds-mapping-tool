@@ -15,13 +15,18 @@ import {
   withPaths,
   withPins,
   withPolygons,
+  withRoutes,
   type CommitOptions,
   type DocMutation,
   type MapDoc,
 } from "./history";
 import { loadGoogleMaps } from "./maps";
 import { buildAppNames, buildNames, countByType, pad, seqInName } from "./naming";
-import { SPREAD_METRES, spreadCoincidentEndpoints } from "./routeEndpoints";
+import {
+  routeStopPositions,
+  SPREAD_METRES,
+  spreadCoincidentEndpoints,
+} from "./routeEndpoints";
 import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
 import {
   applyTypedNumber,
@@ -36,11 +41,13 @@ import type {
   CurrentUser,
   LatLon,
   MapCamera,
-  MapPath,
+  MapRoute,
   PendingPlace,
   Pin,
   PinType,
   ReferenceLayer,
+  RouteEnd,
+  RouteEndRole,
   RouteLocationRow,
 } from "./types";
 import {
@@ -48,6 +55,7 @@ import {
   newPath,
   newPin,
   newPolygon,
+  newRoute,
   PATH_NAME,
   POLYGON_NAME,
   preferAppNameForClassifiedImport,
@@ -137,22 +145,22 @@ interface RouteUploadState {
 }
 
 /**
- * One row pair, geocoded and routed but not yet turned into pins.
+ * One row pair, geocoded and driven but not yet turned into a route.
  *
- * Held back because whether an endpoint is shared with another route is a fact
- * about the whole batch, not about one row — it cannot be known until every
- * pair has a coordinate. See spreadCoincidentEndpoints.
+ * Held back because whether an end is shared with another route is a fact about
+ * the whole batch, not about one row — it cannot be known until every pair has
+ * a coordinate. See spreadCoincidentEndpoints.
  */
 interface RoutedPair {
   beginningRow: RouteLocationRow;
   endingRow: RouteLocationRow;
   beginning: LatLon;
   ending: LatLon;
-  /** The drawn line, on the road and never nudged with the pins. */
+  /** The drawn line, on the road and never nudged with the dots. */
   points: LatLon[];
   label: string;
-  /** Row number, so a pair that failed to geocode leaves a gap in the folders
-   *  rather than shifting every route after it up one. */
+  /** Row number, so a pair that failed to geocode leaves a gap in the route
+   *  names rather than shifting every route after it up one. */
   number: number;
 }
 
@@ -170,7 +178,8 @@ const IDLE_ROUTE_UPLOAD: RouteUploadState = {
   endingName: "",
   busy: false,
   error: false,
-  message: "Choose beginning and ending files. Rows are paired by row number.",
+  message:
+    "Choose beginning and ending files. Rows are paired by row number, and each pair exports as one ATR pin.",
 };
 
 const errText = (err: unknown): string =>
@@ -233,22 +242,23 @@ function routeLocationName(row: RouteLocationRow): string {
   return row.street.trim() || row.address.trim() || "Route point";
 }
 
-function routePointPin(
-  row: RouteLocationRow,
-  at: LatLon,
-  role: "Beginning" | "Ending",
-  routeNumber: number,
-  defaultOtherKey: string,
-): Pin {
-  const name = routeLocationName(row);
-  return {
-    ...newPin(at.lat, at.lon, name, defaultOtherKey),
-    type: "SOURCE",
-    sourceName: name,
-    sourceColorKey: role === "Beginning" ? "grn" : "red",
-    sourceFolder: ["Routes", `Route ${String(routeNumber).padStart(3, "0")}`],
-    description: `${role}: ${row.address}`,
-  };
+/** One end of a route, from the row it was read out of. */
+function routeEnd(row: RouteLocationRow, at: LatLon): RouteEnd {
+  return { at, label: routeLocationName(row), address: row.address };
+}
+
+/**
+ * The ATR pin a route stands at its middle.
+ *
+ * An ordinary ATR pin in every respect — numbered with the rest of the ATR run,
+ * editable in the location list, carried into the export — because that is
+ * exactly what it is. The route around it is only how the analyst found the
+ * spot. It is deliberately filed under no source folder: it belongs with the
+ * other ATR study points, not in a folder named after the scaffolding that
+ * placed it.
+ */
+function routeMidPin(at: LatLon, routeName: string, defaultOtherKey: string): Pin {
+  return { ...newPin(at.lat, at.lon, routeName, defaultOtherKey), type: "ATR" };
 }
 
 async function fetchOsmRoute(start: LatLon, end: LatLon): Promise<LatLon[] | null> {
@@ -311,75 +321,113 @@ function capRoutePoints(points: LatLon[], maxPoints = 120): LatLon[] {
   return capped;
 }
 
-const isGeneratedRoutePin = (pin: Pin): boolean => pin.sourceFolder[0] === "Routes";
-
-/** The route a generated pin or path belongs to ("Route 007"), or null when it
- *  is not part of one. Both are filed under ["Routes", folder] by the import. */
-const routeFolderOf = (item: { sourceFolder: string[] }): string | null =>
-  item.sourceFolder[0] === "Routes" ? (item.sourceFolder[1] || null) : null;
-
-/** Which end of its route an endpoint pin is, read back from the note the import
- *  wrote into it. Mirrors routeRole() in PinPanel, which groups the same two
- *  pins into one row — the description is display-only, so nothing edits it out
- *  from under either of them. */
-const routeRole = (pin: Pin): "beginning" | "ending" | null => {
-  if (!isGeneratedRoutePin(pin)) return null;
-  if (pin.description.startsWith("Beginning:")) return "beginning";
-  if (pin.description.startsWith("Ending:")) return "ending";
-  return null;
-};
-
 /**
- * The route's line with the end the pin owns moved onto it.
+ * The route's line with the end that was dragged moved onto the dot.
  *
  * What a drag gets *while it is happening*: the rest of the line is left on the
- * road it was routed along and only its terminal vertex chases the pin, so the
+ * road it was driven along and only its terminal vertex chases the dot, so the
  * line stays attached without a network round trip per frame. The drop then
- * re-drives the whole thing — see rerouteAfterDrag.
+ * re-drives the whole thing — see rerouteAfterDotDrag.
  */
-function reanchorRouteLine(points: LatLon[], role: "beginning" | "ending", at: LatLon): LatLon[] {
+function reanchorRouteLine(points: LatLon[], role: RouteEndRole, at: LatLon): LatLon[] {
   if (points.length === 0) return [at];
   const next = [...points];
   next[role === "beginning" ? 0 : next.length - 1] = at;
   return next;
 }
 
-/** Every path filed under one route, rebuilt — or the array handed straight
- *  back when the route carries no line, which is what tells `commit` that
- *  nothing happened and there is no step to undo. */
-function mapRoutePaths(
-  paths: MapPath[],
-  folder: string,
-  next: (path: MapPath) => MapPath,
-): MapPath[] {
-  let touched = false;
-  const mapped = paths.map((path) => {
-    if (routeFolderOf(path) !== folder) return path;
-    touched = true;
-    return next(path);
+/**
+ * Rebuild one route, and put every ATR pin it still holds back in its slot.
+ *
+ * The single door every change to a route's shape goes through — a dragged dot,
+ * a fresh drive, a stop added or taken away — so no pin can ever be left behind
+ * by one of them. A pin follows only until somebody drags it: moving it is a
+ * judgement about where the counter belongs, and nothing the route does
+ * afterwards overrules a judgement. The slots are counted over *all* the stops,
+ * moved ones included, so a route with three pins divides into quarters however
+ * many of those three are being held.
+ *
+ * Returns the document untouched when the route is gone or the rebuild changed
+ * nothing, which is what tells `commit` there is no step to undo.
+ */
+export function reshapeRoute(
+  doc: MapDoc,
+  routeId: string,
+  next: (route: MapRoute) => MapRoute,
+): MapDoc {
+  const before = doc.routes.find((route) => route.id === routeId);
+  if (!before) return doc;
+  const after = next(before);
+  if (after === before) return doc;
+
+  const slots = routeStopPositions(after.points, after.stops.length);
+  const held = new Map<string, LatLon>();
+  after.stops.forEach((stop, index) => {
+    const at = slots[index];
+    if (!stop.moved && at) held.set(stop.pinId, at);
   });
-  return touched ? mapped : paths;
+  const pins = held.size
+    ? doc.pins.map((pin) => {
+        const at = held.get(pin.id);
+        return at ? { ...pin, lat: at.lat, lon: at.lon } : pin;
+      })
+    : doc.pins;
+  return withPins(
+    withRoutes(doc, doc.routes.map((route) => (route.id === routeId ? after : route))),
+    pins,
+  );
+}
+
+/** A route's dot dragged to a new place: the end moves, the line's last vertex
+ *  goes with it, and the ATR pin re-centres on the stretched line. */
+export function dragRouteDot(
+  doc: MapDoc,
+  routeId: string,
+  role: RouteEndRole,
+  at: LatLon,
+): MapDoc {
+  return reshapeRoute(doc, routeId, (route) => {
+    const end = { ...route[role], at };
+    return {
+      ...route,
+      ...(role === "beginning" ? { beginning: end } : { ending: end }),
+      points: reanchorRouteLine(route.points, role, at),
+    };
+  });
+}
+
+/** A fresh drive swapped in for a route's line, with the ATR pin brought to the
+ *  middle of the road it now follows. */
+export function applyDrivenRoute(doc: MapDoc, routeId: string, points: LatLon[]): MapDoc {
+  return reshapeRoute(doc, routeId, (route) => ({ ...route, points }));
 }
 
 /**
- * Every path re-anchored onto a route endpoint pin that has just moved, or the
- * array untouched when the pin owns no line — which is every pin that did not
- * come from a route import, and so the common case.
+ * The routes with one stop told that its pin has been moved by hand, or the
+ * array untouched when the pin stands on no route — which is every pin that did
+ * not come from a route import, and so the common case.
+ *
+ * From here that route leaves this pin where it was put, and goes on holding
+ * its other stops in their slots.
  */
-export function followRouteEndpoint(doc: MapDoc, pinId: string, at: LatLon): MapPath[] {
-  const pin = doc.pins.find((p) => p.id === pinId);
-  const role = pin ? routeRole(pin) : null;
-  const folder = pin ? routeFolderOf(pin) : null;
-  if (!role || !folder) return doc.paths;
-  return mapRoutePaths(doc.paths, folder, (path) => ({
-    ...path,
-    points: reanchorRouteLine(path.points, role, at),
-  }));
+export function markRoutePinMoved(routes: MapRoute[], pinId: string): MapRoute[] {
+  const index = routes.findIndex((route) =>
+    route.stops.some((stop) => stop.pinId === pinId && !stop.moved),
+  );
+  if (index < 0) return routes;
+  const next = [...routes];
+  next[index] = {
+    ...next[index],
+    stops: next[index].stops.map((stop) =>
+      stop.pinId === pinId ? { ...stop, moved: true } : stop,
+    ),
+  };
+  return next;
 }
 
-/** How far an endpoint has to actually move before its route is worth driving
- *  again. Under this a "drag" is a slip on the way to a click, and re-driving
- *  would spend a request swapping the line for the same line. */
+/** How far a dot has to actually move before its route is worth driving again.
+ *  Under this a "drag" is a slip on the way to a click, and re-driving would
+ *  spend a request swapping the line for the same line. */
 const MIN_REROUTE_METRES = 2;
 
 /** Metres between two points, treating the map as a plane — exact enough over
@@ -395,8 +443,9 @@ function flatDistance(a: LatLon, b: LatLon): number {
  * optionally only among the pins carrying one particular number, which is how a
  * label typed by hand is matched back to a pin.
  *
- * Route endpoints are passed over: a route is generated whole and claims no
- * equipment of its own.
+ * A route's ATR pin counts like any other: it is a study location that happens
+ * to have been placed by a route, and a camera dropped beside it belongs to it.
+ * A route's own dots are not pins at all and never reach here.
  */
 export function nearestNumberedPin(
   at: LatLon,
@@ -408,7 +457,7 @@ export function nearestNumberedPin(
   let bestMetres = Infinity;
   for (let index = 0; index < pins.length; index++) {
     const pin = pins[index];
-    const number = isGeneratedRoutePin(pin) ? null : seqInName(names[index] ?? "");
+    const number = seqInName(names[index] ?? "");
     if (number === null || (seq !== undefined && number !== seq)) continue;
     const metres = flatDistance(at, pin);
     if (metres < bestMetres) {
@@ -430,9 +479,9 @@ export function nearestNumberedPin(
  * list renumbers. The label is editable in the location list for the times the
  * pairing should be something else.
  *
- * With no numbered pin to take one from — an empty map, or nothing but a route's
- * endpoints — it counts above the highest CAM already placed instead, and
- * belongs to nothing. Above, not off the count: two cameras wearing one name
+ * With no numbered pin to take one from — an empty map — it counts above the
+ * highest CAM already placed instead, and belongs to nothing. Above, not off
+ * the count: two cameras wearing one name
  * would be a real ambiguity for whoever opens the file, which counting would
  * produce as soon as one in the middle is deleted.
  */
@@ -479,7 +528,7 @@ export default function App() {
   // back. Anything that changes them goes through `commit` (see history.ts)
   // rather than a setter.
   const { doc, commit, updateQuietly, undo, redo, undoLabel, redoLabel } = useMapHistory();
-  const { pins, polygons, paths, cameras, region } = doc;
+  const { pins, polygons, paths, cameras, routes, region } = doc;
   // What is picked out on the map, and so what Delete/Backspace acts on. Only
   // ever one of the three at a time — clicking any of them drops the others —
   // so the key never has to guess which was meant.
@@ -560,14 +609,19 @@ export default function App() {
   // Bumped as each marker drag begins, so the stream of positions one drag
   // reports collapses into a single undo step and the next drag starts another.
   const markerDragSeq = useRef(0);
-  // The marker drag in progress: where it began, and the last position it
-  // reported. The map tells us the gesture is over in the same tick as that
-  // last position, before React has re-rendered with it, so a drop that has to
-  // act on where the pin actually landed reads it from here rather than from
-  // the pin list.
-  const markerDragRef = useRef<{ id: string; from: LatLon; to: LatLon } | null>(null);
-  // Latest re-drive asked for per route folder. An answer that comes back to
-  // find a newer token is about a position the endpoint has since left.
+  // The dot being dragged: which route's end it is, where it started, and the
+  // last position it reported. The map tells us the gesture is over in the same
+  // tick as that last position, before React has re-rendered with it, so the
+  // drop reads where the dot actually landed from here rather than from state.
+  const dotDragRef = useRef<{
+    routeId: string;
+    role: RouteEndRole;
+    from: LatLon;
+    to: LatLon;
+  } | null>(null);
+  const dotDragSeq = useRef(0);
+  // Latest re-drive asked for per route. An answer that comes back to find a
+  // newer token is about a position the dot has since left.
   const rerouteSeqRef = useRef(new Map<string, number>());
   const locationsSectionRef = useRef<HTMLDivElement>(null);
   const exportSectionRef = useRef<HTMLDivElement>(null);
@@ -705,10 +759,11 @@ export default function App() {
     postUsage(currentUser?.displayName || currentUser?.samAccountName || null);
   }, [config, currentUser]);
 
-  // The pin panel has nothing to show without pins.
+  // The pin panel has nothing to show without pins — or routes, which have
+  // cards of their own in there.
   useEffect(() => {
-    if (pins.length === 0) setPanelOpen(false);
-  }, [pins.length]);
+    if (pins.length === 0 && routes.length === 0) setPanelOpen(false);
+  }, [pins.length, routes.length]);
 
   // Esc leaves whichever click-to-place mode is armed (parity with cancelling a
   // search pick) and drops whatever is picked. The modes are mutually exclusive
@@ -966,64 +1021,82 @@ export default function App() {
   // A marker dragged across the map. Positions arrive every frame of the drag;
   // they all belong to the one step that the drag as a whole is.
   //
-  // A route endpoint brings its line with it in the same commit, so the two can
-  // never be undone apart. The line is only re-anchored here, not re-driven —
-  // that happens once, on the drop, in rerouteAfterDrag.
+  // Dragging a route's ATR pin is also how that pin stops following the route:
+  // the flag goes on in the same commit, so undoing the drag hands the pin back
+  // to the middle of the line as well as to where it stood.
   const moveMarker = (id: string, lat: number, lon: number) => {
-    if (markerDragRef.current?.id === id) markerDragRef.current.to = { lat, lon };
     commit(
       `moving ${pinName(id)}`,
       (d) => {
         const moved = withPins(d, d.pins.map((p) => (p.id === id ? { ...p, lat, lon } : p)));
-        return withPaths(moved, followRouteEndpoint(moved, id, { lat, lon }));
+        return withRoutes(moved, markRoutePinMoved(moved.routes, id));
       },
       { coalesceKey: `drag:${id}:${markerDragSeq.current}` },
     );
   };
 
-  /** A marker drag is starting. Remembered whole so the drop can tell how far
-   *  the pin actually travelled. */
-  const beginMarkerDrag = (id: string) => {
-    // The positions this drag is about to report are a step of their own, not
-    // more of the last drag's.
+  // A route's dot dragged across the map, reported every frame like a pin's.
+  // The line's end follows it and the ATR pin re-centres on that stretched line
+  // — all in the one commit, so nothing can be undone apart from the rest.
+  const moveRouteDot = (routeId: string, role: RouteEndRole, lat: number, lon: number) => {
+    if (dotDragRef.current?.routeId === routeId && dotDragRef.current.role === role) {
+      dotDragRef.current.to = { lat, lon };
+    }
+    const name = routes.find((route) => route.id === routeId)?.name ?? "the route";
+    commit(
+      `moving the ${role} of ${name}`,
+      (d) => dragRouteDot(d, routeId, role, { lat, lon }),
+      { coalesceKey: `dot:${routeId}:${role}:${dotDragSeq.current}` },
+    );
+  };
+
+  /** A dot drag is starting. Remembered whole so the drop can tell how far it
+   *  actually travelled. */
+  const beginDotDrag = (routeId: string, role: RouteEndRole) => {
+    dotDragSeq.current += 1;
+    const at = routes.find((route) => route.id === routeId)?.[role].at ?? null;
+    dotDragRef.current = at ? { routeId, role, from: at, to: at } : null;
+  };
+
+  /** A marker drag is starting: the positions it is about to report are a step
+   *  of their own, not more of the last drag's. */
+  const beginMarkerDrag = () => {
     markerDragSeq.current += 1;
-    const pin = pins.find((p) => p.id === id);
-    const at: LatLon | null = pin ? { lat: pin.lat, lon: pin.lon } : null;
-    markerDragRef.current = at ? { id, from: at, to: at } : null;
   };
 
   /**
-   * A dropped route endpoint, re-driven along the roads.
+   * A dropped route dot, with the route re-driven along the roads.
    *
-   * The drag itself only stretches the line's end segment onto the pin, which is
+   * The drag itself only stretches the line's end segment onto the dot, which is
    * the right thing to show while the gesture runs and the wrong thing to leave
    * behind: a route is the roads it drives, and a stretched segment cuts across
-   * whatever happens to lie between. So the drop asks OSRM for the drive between
-   * the two endpoints again — the same question the import asked, from the
-   * positions the pins are in now — and swaps the answer in.
+   * whatever happens to lie between — taking the ATR pin at its middle with it.
+   * So the drop asks OSRM for the drive between the two ends again — the same
+   * question the import asked, from where the dots are now — and swaps the
+   * answer in, which brings the pin back onto the road.
    *
    * Quietly, because the drag is already the undo step: undoing it puts back the
-   * pin *and* the line it was committed with. Re-driving is the consequence of
-   * the drag, not a second thing the user did.
+   * dot, the line *and* the pin it was committed with. Re-driving is the
+   * consequence of the drag, not a second thing the user did.
    */
-  async function rerouteAfterDrag(drag: { id: string; from: LatLon; to: LatLon }) {
-    const dragged = pins.find((p) => p.id === drag.id);
-    const role = dragged ? routeRole(dragged) : null;
-    const folder = dragged ? routeFolderOf(dragged) : null;
-    if (!role || !folder) return;
+  async function rerouteAfterDotDrag(drag: {
+    routeId: string;
+    role: RouteEndRole;
+    from: LatLon;
+    to: LatLon;
+  }) {
     if (flatDistance(drag.from, drag.to) < MIN_REROUTE_METRES) return;
+    // Read from the drag, not from the list: the list is a render behind at the
+    // moment of the drop. The other end did not move during this gesture, so
+    // its stored position is current.
+    const route = routes.find((r) => r.id === drag.routeId);
+    if (!route) return;
+    const other = drag.role === "beginning" ? route.ending.at : route.beginning.at;
+    const start = drag.role === "beginning" ? drag.to : other;
+    const end = drag.role === "beginning" ? other : drag.to;
 
-    // The dragged pin is read from the drag, not from the list: the list is a
-    // render behind at the moment of the drop. The other endpoint did not move
-    // during this gesture, so its position in the list is current.
-    const other = pins.find((p) => p.id !== drag.id && routeFolderOf(p) === folder);
-    const otherRole = other ? routeRole(other) : null;
-    if (!other || otherRole === role) return;
-    const start = role === "beginning" ? drag.to : { lat: other.lat, lon: other.lon };
-    const end = role === "beginning" ? { lat: other.lat, lon: other.lon } : drag.to;
-
-    const token = (rerouteSeqRef.current.get(folder) ?? 0) + 1;
-    rerouteSeqRef.current.set(folder, token);
+    const token = (rerouteSeqRef.current.get(route.id) ?? 0) + 1;
+    rerouteSeqRef.current.set(route.id, token);
 
     let driven: LatLon[] | null = null;
     try {
@@ -1032,12 +1105,12 @@ export default function App() {
       driven = null;
     }
     // A later drag on this same route has asked its own question since; this
-    // answer is about a position the endpoint has already left.
-    if (rerouteSeqRef.current.get(folder) !== token) return;
+    // answer is about a position the dot has already left.
+    if (rerouteSeqRef.current.get(route.id) !== token) return;
     if (!driven) {
       toast(
         "info",
-        `Could not re-drive ${folder} — its line was stretched to the new position instead.`,
+        `Could not re-drive ${route.name} — its line was stretched to the new position instead.`,
       );
       return;
     }
@@ -1045,11 +1118,12 @@ export default function App() {
     updateQuietly((d) => {
       // The map can have moved on while OSRM was answering — the drag undone,
       // the route deleted, everything cleared. A drive is only ever applied to
-      // the map it was asked about, which is the one whose endpoint is still
-      // where the drop left it.
-      const endpoint = d.pins.find((p) => p.id === drag.id);
-      if (!endpoint || endpoint.lat !== drag.to.lat || endpoint.lon !== drag.to.lon) return d;
-      return withPaths(d, mapRoutePaths(d.paths, folder, (path) => ({ ...path, points })));
+      // the map it was asked about, which is the one whose dot is still where
+      // the drop left it.
+      const current = d.routes.find((r) => r.id === drag.routeId);
+      const at = current?.[drag.role].at;
+      if (!at || at.lat !== drag.to.lat || at.lon !== drag.to.lon) return d;
+      return applyDrivenRoute(d, drag.routeId, points);
     });
   }
 
@@ -1075,9 +1149,21 @@ export default function App() {
     if (!pin) return;
     // Numbers are sticky, so a delete leaves that number's slot empty rather
     // than renumbering the rest — drag a pin to renumber cleanly.
-    commit(`deleting ${pinName(id)}`, (d) =>
-      withPins(d, d.pins.filter((p) => p.id !== id)),
-    );
+    //
+    // A route this pin stood on loses that stop, and the pins still on it take
+    // up the slots the smaller number divides into — one of three deleted
+    // leaves the other two at the thirds. A route down to no stops at all keeps
+    // its dots and its line: it stays the working drawing it always was, and
+    // now exports nothing.
+    commit(`deleting ${pinName(id)}`, (d) => {
+      const host = d.routes.find((route) => route.stops.some((stop) => stop.pinId === id));
+      const dropped = withPins(d, d.pins.filter((p) => p.id !== id));
+      if (!host) return dropped;
+      return reshapeRoute(dropped, host.id, (route) => ({
+        ...route,
+        stops: route.stops.filter((stop) => stop.pinId !== id),
+      }));
+    });
     toast("info", `Removed “${pin.origName}”.`);
   };
 
@@ -1222,17 +1308,48 @@ export default function App() {
     commit(`deleting ${name}`, (d) => withPaths(d, d.paths.filter((p) => p.id !== id)));
   };
 
-  const deleteRoute = (routeFolder: string) => {
-    commit(`deleting ${routeFolder}`, (d) => ({
+  // A route goes whole: the dots, the line, and every ATR pin it stood along
+  // it. Those pins are the only part of it the export would have carried, so
+  // leaving them behind would quietly turn "remove this route" into "keep the
+  // study points, lose the reason for them". Undo brings all of it back.
+  const deleteRoute = (routeId: string) => {
+    const route = routes.find((r) => r.id === routeId);
+    if (!route) return;
+    const standing = new Set(route.stops.map((stop) => stop.pinId));
+    commit(`deleting ${route.name}`, (d) => ({
       ...d,
-      pins: d.pins.filter(
-        (pin) => !(pin.sourceFolder[0] === "Routes" && pin.sourceFolder[1] === routeFolder),
-      ),
-      paths: d.paths.filter(
-        (path) => !(path.sourceFolder[0] === "Routes" && path.sourceFolder[1] === routeFolder),
-      ),
+      pins: standing.size ? d.pins.filter((pin) => !standing.has(pin.id)) : d.pins,
+      routes: d.routes.filter((r) => r.id !== routeId),
     }));
-    toast("info", `Removed ${routeFolder}.`);
+    toast("info", `Removed ${route.name}.`);
+  };
+
+  /**
+   * Another ATR pin on a route.
+   *
+   * The new pin joins the end of the stop list and every stop that has not been
+   * dragged by hand re-spaces, so a route counted once at its middle becomes a
+   * route counted at its thirds. It joins the end of the ATR numbering too,
+   * like any other pin added to the map.
+   */
+  const addRoutePin = (routeId: string) => {
+    const route = routes.find((r) => r.id === routeId);
+    if (!route) return;
+    // Built out here rather than inside the commit, which has to stay pure to
+    // be replayable — the id comes from a random uuid.
+    const pin = routeMidPin(route.beginning.at, route.name, config.defaultOtherKey);
+    commitPins(`adding a pin to ${route.name}`, (d) => {
+      const seq = nextSeq(d.pins, "ATR");
+      const added = { ...d, pins: [...d.pins, { ...pin, seq }] };
+      // reshapeRoute is what actually places it: the new stop has no position
+      // of its own until the route divides its line by the new count.
+      return reshapeRoute(added, routeId, (r) => ({
+        ...r,
+        stops: [...r.stops, { pinId: pin.id, moved: false }],
+      }));
+    });
+    setPanelOpen(true);
+    focusPin(pin.id);
   };
 
   // ── Camera operations ───────────────────────────────────────────────
@@ -1511,12 +1628,12 @@ export default function App() {
 
   // "Select all" in the list header: tick every pin, or clear the selection.
   const toggleSelectAllPins = (checked: boolean) => {
-    setSelectedPinIds(checked ? new Set(pins.filter((p) => !isGeneratedRoutePin(p)).map((p) => p.id)) : new Set());
+    setSelectedPinIds(checked ? new Set(pins.map((p) => p.id)) : new Set());
   };
 
   const bulkApply = (type: PinType, otherColorKey: string, otherLabel: string) => {
     const targetIds = new Set(
-      pins.filter((p) => selectedPinIds.has(p.id) && !isGeneratedRoutePin(p)).map((p) => p.id),
+      pins.filter((p) => selectedPinIds.has(p.id)).map((p) => p.id),
     );
     const count = targetIds.size;
     if (count === 0) return;
@@ -1559,20 +1676,19 @@ export default function App() {
   };
 
   const clearAllPins = () => {
-    if (pins.length === 0) return;
+    if (pins.length === 0 && routes.length === 0) return;
     // Everything else the map is carrying, listed so the confirm names what it
     // is actually about to take away.
-    const alsoGoing = [
+    const going = [
+      pins.length > 0 && `${pins.length} pin${pins.length !== 1 ? "s" : ""}`,
       polygons.length > 0 && `${polygons.length} area${polygons.length !== 1 ? "s" : ""}`,
       paths.length > 0 && `${paths.length} path${paths.length !== 1 ? "s" : ""}`,
       cameras.length > 0 && `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`,
+      routes.length > 0 && `${routes.length} route${routes.length !== 1 ? "s" : ""}`,
     ].filter((part): part is string => Boolean(part));
     setConfirm({
       title: "Clear all pins?",
-      message:
-        `Clear all ${pins.length} pin${pins.length !== 1 ? "s" : ""}` +
-        `${alsoGoing.length > 0 ? ` and ${alsoGoing.join(", ")}` : ""}?` +
-        " Undo will bring them back.",
+      message: `Clear all ${going.join(", ")}? Undo will bring them back.`,
       confirmLabel: "Clear pins",
       danger: true,
       onConfirm: () => {
@@ -1582,6 +1698,7 @@ export default function App() {
           polygons: [],
           paths: [],
           cameras: [],
+          routes: [],
         }));
         setUploadState(IDLE_UPLOAD);
         setRouteUploadState(IDLE_ROUTE_UPLOAD);
@@ -1620,6 +1737,7 @@ export default function App() {
       const replacing = [
         pins.length > 0 && `${pins.length} pin${pins.length !== 1 ? "s" : ""}`,
         cameras.length > 0 && `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`,
+        routes.length > 0 && `${routes.length} route${routes.length !== 1 ? "s" : ""}`,
       ].filter((part): part is string => Boolean(part));
       if (replacing.length > 0) {
         setConfirm({
@@ -1662,6 +1780,9 @@ export default function App() {
         polygons: loadedPolygons,
         paths: loadedPaths,
         cameras: loadedCameras,
+        // Routes go with the rest: they are working drawings for a pair of
+        // uploaded lists, and a KMZ carries nothing that could rebuild them.
+        routes: [],
       }));
       setSuccessMessage("");
       setPanelOpen(loadedPins.length > 0);
@@ -1880,50 +2001,56 @@ export default function App() {
       }
 
       // Now that every pair has a coordinate, the junctions two routes share can
-      // be found and their pins fanned apart — so a location that is one route's
-      // beginning and another's ending shows the two pins it really has instead
+      // be found and their dots fanned apart — so a location that is one route's
+      // beginning and another's ending shows the two dots it really has instead
       // of hiding one under the other. The lines stay on the road.
       const { points: placed, sharedLocations } = spreadCoincidentEndpoints(
         routed.flatMap((route) => [route.beginning, route.ending]),
       );
+      // Built out here rather than inside the commit, which has to stay pure to
+      // be replayable — the ids come from random uuids, and each route has to
+      // hold on to the id of the pin it placed.
       const addedPins: Pin[] = [];
-      const addedPaths: ReturnType<typeof newPath>[] = [];
+      const addedRoutes: MapRoute[] = [];
       routed.forEach((route, index) => {
-        const routeFolder = `Route ${String(route.number).padStart(3, "0")}`;
-        addedPins.push(
-          routePointPin(
-            route.beginningRow,
-            placed[index * 2],
-            "Beginning",
-            route.number,
-            config!.defaultOtherKey,
-          ),
-          routePointPin(
-            route.endingRow,
-            placed[index * 2 + 1],
-            "Ending",
-            route.number,
-            config!.defaultOtherKey,
+        const name = `Route ${String(route.number).padStart(3, "0")}`;
+        // The pin goes at the middle of the road the route drives, not at the
+        // middle of the straight line between its ends — see pointAlongRoute.
+        const middle = routeStopPositions(route.points, 1)[0] ?? route.beginning;
+        const pin = routeMidPin(middle, name, config!.defaultOtherKey);
+        addedPins.push(pin);
+        addedRoutes.push(
+          newRoute(
+            name,
+            routeEnd(route.beginningRow, placed[index * 2]),
+            routeEnd(route.endingRow, placed[index * 2 + 1]),
+            route.points,
+            pin.id,
           ),
         );
-        addedPaths.push({
-          ...newPath(route.points, route.label),
-          sourceFolder: ["Routes", routeFolder],
-          locked: true,
-        });
       });
 
-      if (addedPins.length > 0 || addedPaths.length > 0) {
-        commit(`adding ${addedPaths.length} route${addedPaths.length !== 1 ? "s" : ""}`, (d) => ({
-          ...d,
-          pins: [...d.pins, ...addedPins],
-          paths: [...d.paths, ...addedPaths],
-        }));
+      if (addedRoutes.length > 0) {
+        commit(`adding ${addedRoutes.length} route${addedRoutes.length !== 1 ? "s" : ""}`, (d) => {
+          // The ATR run continues from wherever it already stands, so importing
+          // routes onto a map that already has ATR pins numbers these after
+          // those rather than starting over on top of them. Counted from the
+          // document the step is applied to, not from the render this import
+          // started on.
+          let seq = nextSeq(d.pins, "ATR") - 1;
+          return {
+            ...d,
+            pins: [...d.pins, ...addedPins.map((pin) => ({ ...pin, seq: ++seq }))],
+            routes: [...d.routes, ...addedRoutes],
+          };
+        });
         setPanelOpen(true);
       }
 
       const extraRows = Math.abs(beginning.rows.length - ending.rows.length);
-      let message = `${addedPaths.length} route${addedPaths.length !== 1 ? "s" : ""} added.`;
+      let message =
+        `${addedRoutes.length} route${addedRoutes.length !== 1 ? "s" : ""} added, ` +
+        `each with an ATR pin at its middle.`;
       if (failed.length > 0) {
         message += ` ${failed.length} failed: ${failed.slice(0, 2).join("; ")}${
           failed.length > 2 ? "..." : ""
@@ -1935,7 +2062,7 @@ export default function App() {
       if (sharedLocations > 0) {
         message += ` ${sharedLocations} junction${
           sharedLocations !== 1 ? "s are" : " is"
-        } shared between routes - their pins were moved ${SPREAD_METRES}m apart so each stays visible.`;
+        } shared between routes - their dots were moved ${SPREAD_METRES}m apart so each stays visible.`;
       }
       if (extraRows > 0) {
         message += ` ${extraRows} unpaired row${extraRows !== 1 ? "s were" : " was"} ignored.`;
@@ -2145,7 +2272,7 @@ export default function App() {
               <p>
                 {workflowMode === "pins"
                   ? "Add locations, choose their study types, then export a file ready for Google Earth."
-                  : "Upload beginning and ending lists, then draw street routes between paired rows."}
+                  : "Upload beginning and ending lists. Each paired row is driven along the streets and gets an ATR pin at the middle — drag it anywhere it belongs better."}
               </p>
             </div>
             <div className="workflow-mode-toggle" role="tablist" aria-label="Import mode">
@@ -2452,6 +2579,7 @@ export default function App() {
               polygons={polygons}
               paths={paths}
               cameras={cameras}
+              routes={routes}
               referenceLayer={pricingMap}
               showReferenceLayer={pricingMapOn}
               defaultOtherKey={config.defaultOtherKey}
@@ -2475,18 +2603,23 @@ export default function App() {
                 setDropMode(false);
               }}
               onMarkerDragState={(id) => {
-                if (id) {
-                  beginMarkerDrag(id);
-                } else {
-                  // The drop. A route endpoint that landed somewhere new has
-                  // its line driven along the roads to where it now is.
-                  const drag = markerDragRef.current;
-                  markerDragRef.current = null;
-                  if (drag) void rerouteAfterDrag(drag);
-                }
+                if (id) beginMarkerDrag();
                 setDraggingPinId(id);
               }}
               onMarkerDragged={moveMarker}
+              onRouteDotDragState={(drag) => {
+                if (drag) {
+                  beginDotDrag(drag.routeId, drag.role);
+                  return;
+                }
+                // The drop. A dot that landed somewhere new has its route
+                // driven along the roads to where it now is, which brings the
+                // ATR pin back onto the road with it.
+                const dropped = dotDragRef.current;
+                dotDragRef.current = null;
+                if (dropped) void rerouteAfterDotDrag(dropped);
+              }}
+              onRouteDotDragged={moveRouteDot}
               onMarkerClick={(id) => {
                 setPanelOpen(true);
                 setHighlightId(id);
@@ -2580,6 +2713,14 @@ export default function App() {
               {cameras.length > 0 && (
                 <span className="chip">
                   <i className="dot dot-camera" /> Cameras <b>{cameras.length}</b>
+                </span>
+              )}
+              {/* Counted, but marked as what it is: routes are the working
+                  drawing, and the only part of one the export carries is the
+                  ATR pin already counted above. */}
+              {routes.length > 0 && (
+                <span className="chip" title="Routes are guides — they are not exported">
+                  <i className="dot dot-route" /> Routes <b>{routes.length}</b>
                 </span>
               )}
             </div>
@@ -2724,6 +2865,7 @@ export default function App() {
               open={panelOpen}
               pins={pins}
               cameras={cameras}
+              routes={routes}
               region={regionInfo}
               config={config}
               highlightId={highlightId}
@@ -2740,6 +2882,10 @@ export default function App() {
               onTypeChange={changePinType}
               onDeletePin={deletePin}
               onDeleteRoute={deleteRoute}
+              onAddRoutePin={addRoutePin}
+              // A route dot's marker id is as good as a pin's to the focus
+              // machinery, so the same pan-and-pulse serves all three.
+              onRouteDotFocus={focusPin}
               onRenameCamera={renameCamera}
               onDeleteCamera={deleteCameraFromList}
               // The map focus machinery is keyed by marker id, and a camera's is

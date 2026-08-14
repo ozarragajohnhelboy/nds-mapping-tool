@@ -87,6 +87,68 @@ export interface MapPath {
 /** Path as returned by POST /api/parse (no client id yet). */
 export type ServerPath = Omit<MapPath, "id">;
 
+/** Which end of its route a dot is. */
+export type RouteEndRole = "beginning" | "ending";
+
+/** One end of a route: where the row's address geocoded to, and what to call
+ *  that place on the map. */
+export interface RouteEnd {
+  at: LatLon;
+  /** The location, drawn beside the dot — the street the row named. */
+  label: string;
+  /** The full address string the row was geocoded from. */
+  address: string;
+}
+
+/**
+ * A route built from one paired beginning/ending row.
+ *
+ * Deliberately neither pins nor a MapPath, because none of it is the
+ * deliverable. The two ends are dots showing where the addresses geocoded to
+ * and the line is the drive between them; both exist so an analyst can see
+ * where the study points belong. What the client gets back is the ATR pins the
+ * route stands along it, and nothing else of the route at all — keeping routes
+ * in a list of their own is what guarantees that, since generateKmz() only ever
+ * sees pins, polygons, paths and cameras.
+ */
+
+/** One ATR pin standing on a route. */
+export interface RouteStop {
+  /** The pin, by client id. An ordinary ATR pin in the pin list — a stop only
+   *  records that this route placed it, and that the route still keeps it in
+   *  its slot. */
+  pinId: string;
+  /** Whether it has been dragged by hand. Until it has, the route holds it in
+   *  its own slot as the line is re-driven or another stop is added; after, it
+   *  stays where it was put — moving it is a judgement about where the study
+   *  belongs, and nothing the route does afterwards gets to overrule it. */
+  moved: boolean;
+}
+
+export interface MapRoute {
+  /** Client-side id for React keys and overlay reconciliation (never exported). */
+  id: string;
+  /** "Route 001" — the row number, so a pair that failed to geocode leaves a
+   *  gap rather than shifting every route after it up one. */
+  name: string;
+  beginning: RouteEnd;
+  ending: RouteEnd;
+  /** The drive between the two ends, along the roads. */
+  points: LatLon[];
+  /**
+   * The ATR pins this route carries, in order along the line.
+   *
+   * One to begin with, standing at the middle. Adding more spreads them evenly
+   * by driven distance — two sit at the thirds, three at the quarters — so the
+   * counters divide the run rather than crowding one end of it. See
+   * routeStopPositions.
+   *
+   * Empty once every one of them has been deleted, which leaves the route drawn
+   * but exporting nothing.
+   */
+  stops: RouteStop[];
+}
+
 /**
  * A camera marked on the map.
  *
@@ -320,6 +382,25 @@ export function withCameraClientId(camera: ServerCamera): MapCamera {
   return { ...camera, sourceFolder: camera.sourceFolder ?? [], pinId: "", id: newId() };
 }
 
+/** A freshly imported route, from its two geocoded ends, the line driven
+ *  between them, and the ATR pin standing at that line's middle. */
+export function newRoute(
+  name: string,
+  beginning: RouteEnd,
+  ending: RouteEnd,
+  points: LatLon[],
+  pinId: string,
+): MapRoute {
+  return {
+    id: newId(),
+    name,
+    beginning,
+    ending,
+    points,
+    stops: [{ pinId, moved: false }],
+  };
+}
+
 /**
  * The national pricing map: company reference geometry drawn under the user's
  * work, parsed from the KMZ in national_pricing_map/ by GET /api/reference-layer.
@@ -379,6 +460,44 @@ export function pushpinUrl(key: string): string {
  * http image would be refused as mixed content.
  */
 export const CAMERA_ICON_URL = "https://maps.google.com/mapfiles/kml/shapes/movies.png";
+
+/**
+ * Where a route's dots are drawn — the same two colours the route card wears in
+ * the location list, which read them from here so the map and the panel cannot
+ * drift apart.
+ *
+ * Green to magenta rather than the obvious green to red: red belongs to the ATR
+ * pushpin, and on a route that means the *middle* of the line, so an ending dot
+ * wearing it would put two different reds either side of the one thing the
+ * export actually carries. It also takes the green/red pairing off the map,
+ * which is the one pairing a red-green colour blindness cannot separate.
+ *
+ * Magenta and not the violet this used to be: an ending dot sits *on* the blue
+ * ROUTE_LINE_COLOR below it, and violet is close enough to that blue to sink
+ * into it — which was the whole complaint. Magenta is as far from the
+ * beginning's green as violet was, and warm where the line is cool, so the dot
+ * reads against the thing it stands on.
+ */
+export const ROUTE_DOT_COLORS: Record<RouteEndRole, string> = {
+  beginning: "#2ecc71",
+  ending: "#e6399b",
+};
+
+/**
+ * The marker id one end of one route answers to.
+ *
+ * A route's dots share the map's one marker namespace with the pins and the
+ * cameras — which is what lets the focus animation pan to any of the three from
+ * an id alone — so the convention that keeps them apart lives here, where both
+ * the map that names the markers and the panel that asks for one can see it.
+ */
+export const routeDotId = (routeId: string, role: RouteEndRole): string =>
+  `${routeId}:${role}`;
+
+/** A route's own line. Blue where the user's paths are green: a path is drawn
+ *  by hand and is exported, a route is scaffolding and is not, and nothing on
+ *  the map should leave the two mistakable for each other. */
+export const ROUTE_LINE_COLOR = "#3f83e0";
 
 export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
   if (pin.type === "SOURCE") return pushpinUrl(pin.sourceColorKey || SOURCE_FALLBACK_KEY);

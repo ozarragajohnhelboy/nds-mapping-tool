@@ -127,6 +127,15 @@ export const IconX = (p: IconProps) =>
     p,
   );
 
+export const IconPlus = (p: IconProps) =>
+  base(
+    <>
+      <path d="M12 5v14" />
+      <path d="M5 12h14" />
+    </>,
+    p,
+  );
+
 export const IconList = (p: IconProps) =>
   base(
     <>

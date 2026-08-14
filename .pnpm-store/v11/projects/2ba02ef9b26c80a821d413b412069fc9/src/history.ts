@@ -28,7 +28,7 @@
  * own.
  */
 import { useCallback, useReducer } from "react";
-import type { MapCamera, MapPath, MapPolygon, Pin } from "./types";
+import type { MapCamera, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
 /** Everything an undoable edit can touch. */
 export interface MapDoc {
@@ -36,6 +36,12 @@ export interface MapDoc {
   polygons: MapPolygon[];
   paths: MapPath[];
   cameras: MapCamera[];
+  /** Uploaded routes: the dots, the driven line, and which pin stands at the
+   *  middle of each. In the document because dragging a dot re-drives a route
+   *  and moves that pin, and one undo has to put all three back together — but
+   *  never in the export, which is only ever handed pins, polygons, paths and
+   *  cameras. */
+  routes: MapRoute[];
   /** The project's region key. In here because switching region clears every
    *  pin's count type — putting the pins back without the region that emptied
    *  them would leave the list wearing one region's settings under another's
@@ -50,6 +56,7 @@ export const EMPTY_DOC: MapDoc = {
   polygons: [],
   paths: [],
   cameras: [],
+  routes: [],
   region: "",
 };
 
@@ -168,6 +175,9 @@ export const withPaths = (doc: MapDoc, paths: MapPath[]): MapDoc =>
 
 export const withCameras = (doc: MapDoc, cameras: MapCamera[]): MapDoc =>
   cameras === doc.cameras ? doc : { ...doc, cameras };
+
+export const withRoutes = (doc: MapDoc, routes: MapRoute[]): MapDoc =>
+  routes === doc.routes ? doc : { ...doc, routes };
 
 export interface MapHistory {
   doc: MapDoc;
