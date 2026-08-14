@@ -1,5 +1,7 @@
 /**
- * Pulling shared route endpoints apart.
+ * Where a route's points go: its two ends, and its middle.
+ *
+ * ── Pulling shared endpoints apart ────────────────────────────────────────
  *
  * A route list pairs a beginning row with an ending row by row number, and the
  * same junction turns up in both columns all the time — pair 8 begins where
@@ -119,4 +121,68 @@ export function spreadCoincidentEndpoints(endpoints: LatLon[]): SpreadEndpoints 
   }
 
   return { points, sharedLocations };
+}
+
+/**
+ * The point a given fraction of the way along a route, measured *by the road*
+ * rather than along the straight line between its two ends.
+ *
+ * Which is the whole difference on a real drive: a route that loops around a
+ * lake has a straight-line midpoint out in the water, while half the driven
+ * distance lands on the road, where a counter can actually be put. So the line
+ * is walked segment by segment until that share of its length is behind, and
+ * the point is interpolated inside the segment the mark falls in.
+ *
+ * null for a line with no points at all. A line whose points are all the same
+ * place — two ends that geocoded identically — has no length to divide, and its
+ * first point is as good an answer as any.
+ */
+export function pointAlongRoute(points: LatLon[], fraction: number): LatLon | null {
+  if (points.length === 0) return null;
+  if (points.length === 1) return points[0];
+
+  const spans = points.slice(1).map((point, index) => metresBetween(points[index], point));
+  const total = spans.reduce((sum, span) => sum + span, 0);
+  const target = total * Math.min(Math.max(fraction, 0), 1);
+  if (target === 0) return points[0];
+
+  let behind = 0;
+  for (const [index, span] of spans.entries()) {
+    if (behind + span >= target) {
+      // How far into this segment the mark falls, 0..1. `span` is non-zero
+      // here: a zero-length segment cannot carry a positive `target` that is
+      // not already behind us.
+      const along = (target - behind) / span;
+      const from = points[index];
+      const to = points[index + 1];
+      return {
+        lat: from.lat + (to.lat - from.lat) * along,
+        lon: from.lon + (to.lon - from.lon) * along,
+      };
+    }
+    behind += span;
+  }
+  // Only reachable through floating-point drift on the final segment.
+  return points[points.length - 1];
+}
+
+/**
+ * Where a route's ATR pins stand: `count` points dividing the drive into
+ * `count + 1` equal stretches.
+ *
+ * So one pin lands at the middle, two at the thirds, three at the quarters —
+ * each counter measuring its own share of the run, and none of them sitting on
+ * a junction at either end where the traffic it is there to count has not
+ * committed to the road yet.
+ *
+ * Empty for a count of zero or a line with nothing to stand on.
+ */
+export function routeStopPositions(points: LatLon[], count: number): LatLon[] {
+  const placed: LatLon[] = [];
+  for (let index = 1; index <= count; index++) {
+    const at = pointAlongRoute(points, index / (count + 1));
+    if (!at) break;
+    placed.push(at);
+  }
+  return placed;
 }

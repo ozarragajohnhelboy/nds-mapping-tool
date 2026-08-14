@@ -1,9 +1,15 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import App, { cameraFor, followRouteEndpoint, isTextEntry } from "./App";
+import App, {
+  applyDrivenRoute,
+  cameraFor,
+  dragRouteDot,
+  isTextEntry,
+  markRoutePinMoved,
+} from "./App";
 import { EMPTY_DOC, type MapDoc } from "./history";
-import type { AppConfig, MapCamera, MapPath, Pin, ServerPin } from "./types";
+import type { AppConfig, MapCamera, MapRoute, Pin, ServerPin } from "./types";
 
 vi.mock("./api", () => ({
   fetchConfig: vi.fn(),
@@ -418,111 +424,177 @@ describe("the national pricing map", () => {
 });
 
 /**
- * A route's line is tied to the two pins that end it, so dragging one of them
- * takes the line with it. The drag itself only re-anchors the end it moved —
- * the drop then re-drives the whole route along the roads — so what is checked
- * here is that the right end follows, that the rest of the driven line is left
- * alone, and that nothing outside that one route is touched.
+ * A route is a set of things that have to stay together: two dots, the line
+ * driven between them, and the ATR pins standing along it. Dragging a dot moves
+ * all of them; a fresh drive moves the line and re-spaces the pins; adding or
+ * deleting a pin re-spaces the rest. A pin dragged by hand is the one thing
+ * that leaves the route's hands for good.
+ *
+ * The straight line below runs due north over even spans, so where its stops
+ * fall is arithmetic: whatever the metre-counting does with the segments, one
+ * stop on a straight even run lands on the middle vertex.
  */
-describe("followRouteEndpoint", () => {
+describe("route reshaping", () => {
   const MOVED = { lat: 41.5, lon: -73.5 };
+  // A driven line: three vertices, evenly spaced, running north.
+  const LINE = [
+    { lat: 40, lon: -74 },
+    { lat: 40.1, lon: -74 },
+    { lat: 40.2, lon: -74 },
+  ];
 
-  const endpoint = (id: string, role: "Beginning" | "Ending", folder: string): Pin => ({
-    ...serverPin(id),
+  const route = (id: string, ...pinIds: string[]): MapRoute => ({
     id,
-    type: "SOURCE",
-    sourceName: id,
-    sourceFolder: ["Routes", folder],
-    description: `${role}: 100 Main St, Poughkeepsie, NY`,
+    name: `Route ${id}`,
+    beginning: { at: LINE[0], label: "First St", address: "First St, Poughkeepsie, NY" },
+    ending: { at: LINE[2], label: "Second St", address: "Second St, Poughkeepsie, NY" },
+    points: LINE,
+    stops: pinIds.map((pinId) => ({ pinId, moved: false })),
   });
 
-  // A driven line: two junctions with a bend in the road between them.
-  const line = (folder: string): MapPath => ({
-    id: `line-${folder}`,
-    name: "First St to Second St",
-    points: [
-      { lat: 40, lon: -74 },
-      { lat: 40.1, lon: -74.05 },
-      { lat: 40.2, lon: -74.1 },
-    ],
-    sourceFolder: ["Routes", folder],
-    locked: true,
+  const midPin = (id: string): Pin => ({
+    ...serverPin("Route 001"),
+    id,
+    type: "ATR",
+    lat: LINE[1].lat,
+    lon: LINE[1].lon,
   });
 
-  const docWith = (pins: Pin[], paths: MapPath[]): MapDoc => ({
+  const docWith = (routes: MapRoute[], pins: Pin[] = []): MapDoc => ({
     ...EMPTY_DOC,
     pins,
-    paths,
+    routes,
   });
 
-  it("moves the line's first vertex when the beginning pin moves", () => {
-    const doc = docWith(
-      [endpoint("b", "Beginning", "Route 001"), endpoint("e", "Ending", "Route 001")],
-      [line("Route 001")],
-    );
-    expect(followRouteEndpoint(doc, "b", MOVED)[0].points).toEqual([
+  const pinAt = (doc: MapDoc, id: string) => {
+    const pin = doc.pins.find((p) => p.id === id)!;
+    return { lat: pin.lat, lon: pin.lon };
+  };
+
+  it("moves the line's first vertex when the beginning dot moves", () => {
+    const doc = dragRouteDot(docWith([route("r")]), "r", "beginning", MOVED);
+    expect(doc.routes[0].beginning.at).toEqual(MOVED);
+    expect(doc.routes[0].points).toEqual([
       MOVED,
       // The road between the junctions is untouched: only the end that moved
       // moved, so the line still runs where it was driven.
-      { lat: 40.1, lon: -74.05 },
-      { lat: 40.2, lon: -74.1 },
+      LINE[1],
+      LINE[2],
     ]);
   });
 
-  it("moves the last vertex when the ending pin moves", () => {
-    const doc = docWith(
-      [endpoint("b", "Beginning", "Route 001"), endpoint("e", "Ending", "Route 001")],
-      [line("Route 001")],
+  it("moves the last vertex when the ending dot moves", () => {
+    const doc = dragRouteDot(docWith([route("r")]), "r", "ending", MOVED);
+    expect(doc.routes[0].ending.at).toEqual(MOVED);
+    expect(doc.routes[0].points).toEqual([LINE[0], LINE[1], MOVED]);
+  });
+
+  it("keeps the end's label and address through the move", () => {
+    const doc = dragRouteDot(docWith([route("r")]), "r", "beginning", MOVED);
+    expect(doc.routes[0].beginning.label).toBe("First St");
+    expect(doc.routes[0].beginning.address).toBe("First St, Poughkeepsie, NY");
+  });
+
+  it("brings the ATR pin to the middle of the stretched line", () => {
+    const doc = dragRouteDot(docWith([route("r", "pin")], [midPin("pin")]), "r", "ending", MOVED);
+    // Halfway along [LINE[0], LINE[1], MOVED], not the pin's old spot.
+    expect(pinAt(doc, "pin")).not.toEqual(LINE[1]);
+    expect(doc.routes[0].stops[0].moved).toBe(false);
+  });
+
+  it("re-centres the ATR pin on a freshly driven line", () => {
+    const driven = [
+      { lat: 41, lon: -73 },
+      { lat: 41.2, lon: -73 },
+      { lat: 41.4, lon: -73 },
+    ];
+    const doc = applyDrivenRoute(docWith([route("r", "pin")], [midPin("pin")]), "r", driven);
+    expect(doc.routes[0].points).toEqual(driven);
+    expect(pinAt(doc, "pin")).toEqual(driven[1]);
+  });
+
+  /* Two counters divide the run into thirds, three into quarters — the pins
+   * share the route out between them rather than crowding its middle. */
+  it("spreads several pins evenly along the line", () => {
+    const doc = applyDrivenRoute(
+      docWith([route("r", "a", "b", "c")], [midPin("a"), midPin("b"), midPin("c")]),
+      "r",
+      // 0.4 degrees of latitude, so the quarters are arithmetic.
+      [
+        { lat: 40, lon: -74 },
+        { lat: 40.4, lon: -74 },
+      ],
     );
-    expect(followRouteEndpoint(doc, "e", MOVED)[0].points).toEqual([
-      { lat: 40, lon: -74 },
-      { lat: 40.1, lon: -74.05 },
-      MOVED,
+    expect(pinAt(doc, "a").lat).toBeCloseTo(40.1, 9);
+    expect(pinAt(doc, "b").lat).toBeCloseTo(40.2, 9);
+    expect(pinAt(doc, "c").lat).toBeCloseTo(40.3, 9);
+  });
+
+  /* Moving a pin is a judgement about where the counter belongs. Nothing the
+   * route does afterwards is allowed to overrule it. */
+  it("leaves a hand-moved ATR pin where it was put", () => {
+    const held: MapRoute = { ...route("r", "pin"), stops: [{ pinId: "pin", moved: true }] };
+    const doc = applyDrivenRoute(docWith([held], [midPin("pin")]), "r", [
+      { lat: 41, lon: -73 },
+      { lat: 41.4, lon: -73 },
     ]);
+    expect(pinAt(doc, "pin")).toEqual(LINE[1]);
+    // The line still moved — only the pin stayed behind.
+    expect(doc.routes[0].points).toHaveLength(2);
   });
 
-  it("keeps everything else about the path, including its lock", () => {
-    const doc = docWith([endpoint("b", "Beginning", "Route 001")], [line("Route 001")]);
-    const moved = followRouteEndpoint(doc, "b", MOVED)[0];
-    expect(moved.locked).toBe(true);
-    expect(moved.name).toBe("First St to Second St");
-    expect(moved.sourceFolder).toEqual(["Routes", "Route 001"]);
-  });
-
-  it("leaves the lines of every other route where they are", () => {
-    const doc = docWith(
-      [endpoint("b", "Beginning", "Route 001"), endpoint("b2", "Beginning", "Route 002")],
-      [line("Route 001"), line("Route 002")],
-    );
-    const paths = followRouteEndpoint(doc, "b", MOVED);
-    expect(paths[0].points[0]).toEqual(MOVED);
-    // The same object, not merely an equal one — Route 002 was not rebuilt.
-    expect(paths[1]).toBe(doc.paths[1]);
-  });
-
-  /* An ordinary pin owns no line, and neither does a route endpoint whose route
-   * failed to draw one. Both have to hand the array straight back: a new array
-   * would read to `commit` as an edit and cost an undo press for nothing. */
-  it("hands the paths straight back for a pin that owns no line", () => {
-    const plain: Pin = { ...serverPin("Main St"), id: "p" };
-    const doc = docWith([plain, endpoint("b", "Beginning", "Route 001")], [line("Route 001")]);
-    // An ordinary pin, and an id that is not on the map at all.
-    expect(followRouteEndpoint(doc, "p", MOVED)).toBe(doc.paths);
-    expect(followRouteEndpoint(doc, "gone", MOVED)).toBe(doc.paths);
-    // And a route endpoint whose own route never drew a line.
-    const lineless = docWith([endpoint("b", "Beginning", "Route 009")], [line("Route 001")]);
-    expect(followRouteEndpoint(lineless, "b", MOVED)).toBe(lineless.paths);
-  });
-
-  it("passes over a route pin carrying no beginning/ending note", () => {
-    const unmarked: Pin = {
-      ...serverPin("Main St"),
-      id: "u",
-      sourceFolder: ["Routes", "Route 001"],
-      description: "",
+  /* A held pin still takes up a slot: the other two divide the line into
+   * quarters around it, rather than closing up into thirds as if it were gone. */
+  it("counts a held pin's slot when re-spacing the rest", () => {
+    const partly: MapRoute = {
+      ...route("r", "a", "b", "c"),
+      stops: [
+        { pinId: "a", moved: false },
+        { pinId: "b", moved: true },
+        { pinId: "c", moved: false },
+      ],
     };
-    const doc = docWith([unmarked], [line("Route 001")]);
-    expect(followRouteEndpoint(doc, "u", MOVED)).toBe(doc.paths);
+    const doc = applyDrivenRoute(
+      docWith([partly], [midPin("a"), midPin("b"), midPin("c")]),
+      "r",
+      [
+        { lat: 40, lon: -74 },
+        { lat: 40.4, lon: -74 },
+      ],
+    );
+    expect(pinAt(doc, "a").lat).toBeCloseTo(40.1, 9);
+    expect(pinAt(doc, "b")).toEqual(LINE[1]);
+    expect(pinAt(doc, "c").lat).toBeCloseTo(40.3, 9);
+  });
+
+  it("marks the stop whose pin is dragged, and no other", () => {
+    const routes = [route("r1", "pin-1"), route("r2", "pin-2", "pin-3")];
+    const marked = markRoutePinMoved(routes, "pin-3");
+    expect(marked[1].stops.map((s) => s.moved)).toEqual([false, true]);
+    // The same object, not merely an equal one — r1 was not rebuilt.
+    expect(marked[0]).toBe(routes[0]);
+  });
+
+  /* A no-op has to hand the document straight back: a new object would read to
+   * `commit` as an edit and cost an undo press for nothing. */
+  it("hands the document straight back for a route that is not there", () => {
+    const doc = docWith([route("r", "pin")], [midPin("pin")]);
+    expect(dragRouteDot(doc, "gone", "beginning", MOVED)).toBe(doc);
+    expect(applyDrivenRoute(doc, "gone", LINE)).toBe(doc);
+    // And the routes array itself, for a pin that stands on no route.
+    expect(markRoutePinMoved(doc.routes, "some-other-pin")).toBe(doc.routes);
+    // A pin already known to have moved is not marked a second time.
+    const held: MapRoute = { ...route("r", "pin"), stops: [{ pinId: "pin", moved: true }] };
+    expect(markRoutePinMoved([held], "pin")[0]).toBe(held);
+  });
+
+  it("leaves a route whose ATR pins have all been deleted with a line to move", () => {
+    const doc = applyDrivenRoute(docWith([route("r")]), "r", [
+      { lat: 41, lon: -73 },
+      { lat: 41.4, lon: -73 },
+    ]);
+    expect(doc.routes[0].points).toHaveLength(2);
+    expect(doc.pins).toHaveLength(0);
   });
 });
 
@@ -596,11 +668,15 @@ describe("cameraFor", () => {
     expect(cameraFor(HERE, [], [], [cam("Route-66 cam")]).name).toBe("CAM-001");
   });
 
-  it("takes no number from a route's endpoints, which claim no equipment", () => {
-    const pins = [pin(HERE.lat, HERE.lon, ["Routes", "Route 001"])];
-    expect(cameraFor(HERE, pins, ["Main St-001"], [])).toEqual({ name: "CAM-001", pinId: "" });
-    // …and the fallback counter is what answered, not the route's own number.
-    expect(cameraFor(HERE, pins, ["Main St-007"], [cam("CAM-004")]).name).toBe("CAM-005");
+  /* The pin a route stands at its middle is an ordinary ATR study location, so
+   * a camera dropped beside it belongs to it like any other. Only the route's
+   * own dots are not pins, and those never reach here at all. */
+  it("takes the number of a route's ATR pin like any other", () => {
+    const pins = [pin(HERE.lat, HERE.lon)];
+    expect(cameraFor(HERE, pins, ["ATR-007"], [])).toEqual({
+      name: "CAM-007",
+      pinId: pins[0].id,
+    });
   });
 });
 

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { COINCIDENT_METRES, SPREAD_METRES, spreadCoincidentEndpoints } from "./routeEndpoints";
+import {
+  COINCIDENT_METRES,
+  pointAlongRoute,
+  routeStopPositions,
+  SPREAD_METRES,
+  spreadCoincidentEndpoints,
+} from "./routeEndpoints";
 import type { LatLon } from "./types";
 
 /** Poughkeepsie, where most of the Dutchess County list sits. */
@@ -109,5 +115,102 @@ describe("spreadCoincidentEndpoints", () => {
     expect(points[3]).toEqual(endpoints[3]);
     expect(points[1]).not.toEqual(junction);
     expect(points[2]).not.toEqual(junction);
+  });
+});
+
+/**
+ * A point some way along the drive. The distinction that matters here is
+ * between a share of the *driven* distance and the same share of the straight
+ * line between the two ends — on any route that is not a straight run, those
+ * are different places, and only the first of them is on the road.
+ */
+describe("pointAlongRoute", () => {
+  it("halves an even run at its middle vertex", () => {
+    expect(pointAlongRoute([from(0), from(100), from(200)], 0.5)).toEqual(from(100));
+  });
+
+  it("interpolates inside the segment the mark falls in", () => {
+    // 100 m then 300 m: half of 400 is 100 m past the bend, a third of the way
+    // along the second segment.
+    const middle = pointAlongRoute([from(0), from(100), from(400)], 0.5)!;
+    expect(metres(middle, from(200))).toBeCloseTo(0, 6);
+  });
+
+  it("follows the road rather than the line between the ends", () => {
+    // A detour east and back: the straight line between the ends runs due
+    // north, but half the driven distance is out at the far side of the loop.
+    const middle = pointAlongRoute([from(0), from(0, 300), from(600, 300), from(600)], 0.5)!;
+    // 1200 m driven, so the halfway mark is 600 m in — north of the first
+    // corner, and 300 m clear of the straight line the ends share. To the
+    // centimetre rather than exactly: a degree of longitude is worth slightly
+    // less at the top of this loop than at the bottom, so the two east-west
+    // legs are not quite the same length under the flat approximation the
+    // module measures with.
+    expect(metres(middle, from(300, 300))).toBeCloseTo(0, 1);
+    expect(metres(middle, from(300))).toBeCloseTo(300, 1);
+  });
+
+  it("weights by distance, not by vertex count", () => {
+    // Three vertices bunched at the start and one far off: counting vertices
+    // would answer near the bunch, measuring answers out in the long segment.
+    const middle = pointAlongRoute([from(0), from(1), from(2), from(1002)], 0.5)!;
+    expect(metres(middle, from(501))).toBeCloseTo(0, 6);
+  });
+
+  it("clamps a fraction outside the line to its ends", () => {
+    const line = [from(0), from(400)];
+    expect(pointAlongRoute(line, -1)).toEqual(from(0));
+    expect(metres(pointAlongRoute(line, 4)!, from(400))).toBeCloseTo(0, 6);
+  });
+
+  it("answers the one point it has for a line that goes nowhere", () => {
+    expect(pointAlongRoute([BASE], 0.5)).toEqual(BASE);
+    // Two ends that geocoded to the same place: no length to divide.
+    expect(pointAlongRoute([BASE, BASE], 0.5)).toEqual(BASE);
+  });
+
+  it("has no answer for a line with no points", () => {
+    expect(pointAlongRoute([], 0.5)).toBeNull();
+  });
+});
+
+/**
+ * Where a route's ATR pins stand. n pins divide the drive into n+1 equal
+ * stretches, so each counter measures its own share of the run and none of them
+ * sits on the junction at either end.
+ */
+describe("routeStopPositions", () => {
+  // 400 m due north, so every share of it is arithmetic.
+  const LINE = [from(0), from(400)];
+
+  const northMetres = (point: LatLon) => metres(from(0), point);
+
+  it("stands one pin at the middle", () => {
+    const [only] = routeStopPositions(LINE, 1);
+    expect(northMetres(only)).toBeCloseTo(200, 6);
+  });
+
+  it("stands two at the thirds", () => {
+    const placed = routeStopPositions(LINE, 2);
+    expect(placed.map(northMetres).map((m) => Math.round(m))).toEqual([133, 267]);
+  });
+
+  it("stands three at the quarters", () => {
+    const placed = routeStopPositions(LINE, 3);
+    expect(placed.map(northMetres).map((m) => Math.round(m))).toEqual([100, 200, 300]);
+  });
+
+  it("never stands one on either end", () => {
+    for (const count of [1, 2, 3, 8]) {
+      for (const at of routeStopPositions(LINE, count)) {
+        expect(northMetres(at)).toBeGreaterThan(0);
+        expect(northMetres(at)).toBeLessThan(400);
+      }
+    }
+  });
+
+  it("places nothing for no pins, and nothing on a line with no points", () => {
+    expect(routeStopPositions(LINE, 0)).toEqual([]);
+    expect(routeStopPositions([], 3)).toEqual([]);
   });
 });

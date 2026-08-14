@@ -14,6 +14,8 @@ backend/data/
 # Node
 node_modules/
 dist/
+.pnpm-store/
+.pnpm.store/
 
 # Coverage reports (produced by CI and by `npm run test:coverage`)
 coverage/

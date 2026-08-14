@@ -6,11 +6,19 @@ import type {
   MapCamera,
   MapPath,
   MapPolygon,
+  MapRoute,
   Pin,
   ReferenceFeature,
   ReferenceLayer,
+  RouteEndRole,
 } from "../types";
-import { CAMERA_ICON_URL, pinIconUrl } from "../types";
+import {
+  CAMERA_ICON_URL,
+  pinIconUrl,
+  ROUTE_DOT_COLORS,
+  ROUTE_LINE_COLOR,
+  routeDotId,
+} from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
 
 type MapsStatus = "loading" | "ready" | "error";
@@ -25,6 +33,17 @@ interface Props {
   paths: MapPath[];
   /** Camera markers: placed on the map or parsed from an upload. */
   cameras: MapCamera[];
+  /**
+   * Uploaded routes: a dot at each end and the drive between them.
+   *
+   * Working drawings rather than content — none of this is exported, and the
+   * only part of a route that is, the ATR pin at its middle, arrives here in
+   * `pins` like any other. The dots are draggable, because a geocode regularly
+   * lands the wrong side of a junction and nudging one is the repair; the line
+   * is not clickable at all, so it can never swallow a click meant for the map
+   * or for the user's own work drawn over it.
+   */
+  routes: MapRoute[];
   /**
    * The national pricing map, drawn as a backdrop when it is switched on. Read
    * only — every overlay it produces is unclickable and undraggable, sits below
@@ -55,6 +74,15 @@ interface Props {
   onMarkerDragState: (id: string | null) => void;
   onMarkerDragged: (id: string, lat: number, lon: number) => void;
   onMarkerClick: (id: string) => void;
+  /** A route dot's drag started (which end) or finished (null). */
+  onRouteDotDragState: (drag: { routeId: string; role: RouteEndRole } | null) => void;
+  /** Where a route dot has got to, reported continuously through the drag. */
+  onRouteDotDragged: (
+    routeId: string,
+    role: RouteEndRole,
+    lat: number,
+    lon: number,
+  ) => void;
   /** A newly drawn polygon boundary is ready to become a stored area. */
   onPolygonAdd: (ring: LatLon[]) => void;
   /** A newly traced open line is ready to become a stored path. */
@@ -120,10 +148,21 @@ const POLYGON_STROKE = "#e7ad4a";
 const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.
 const POLYGON_SELECTED_STROKE = "#e2574c";
-// Paths are green, so a route reads apart from the amber study areas at a
+// Paths are green, so a line reads apart from the amber study areas at a
 // glance. Softer here than the pure green the KML carries, the same way the
 // areas are drawn softer than the yellow they export as.
 const PATH_STROKE = "#2ecc71";
+
+// A route's dot, in screen pixels: its radius, and how far clear of it the
+// location chip hangs. Small enough to read as a mark on the map rather than as
+// something placed on it — the pushpin at the route's middle is the placement.
+const ROUTE_DOT_RADIUS_PX = 6;
+const ROUTE_DOT_LABEL_GAP_PX = 14;
+// Google measures a symbol's labelOrigin in the symbol's own coordinates, which
+// `scale` then multiplies — so the offset has to be divided back out to land a
+// fixed number of pixels from the dot at every zoom.
+const ROUTE_DOT_LABEL_ORIGIN_X =
+  (ROUTE_DOT_RADIUS_PX + ROUTE_DOT_LABEL_GAP_PX) / ROUTE_DOT_RADIUS_PX;
 
 // How far the picked pin's red border stands out from the pushpin, in pixels.
 const SELECTED_PIN_BORDER_PX = 3;
@@ -393,6 +432,41 @@ function pinMarkerLabel(name: string, onDark: boolean): google.maps.MarkerLabel 
   };
 }
 
+/**
+ * A route end's dot: a filled circle in the colour of the end it is, ringed in
+ * white so it stays legible over dark imagery and busy roads alike.
+ *
+ * A plain symbol rather than one of Google Earth's pushpins, because that is
+ * the distinction it has to carry: a pushpin on this map is a placemark bound
+ * for the export, and a dot is where an uploaded address landed.
+ */
+function routeDotIcon(role: RouteEndRole): google.maps.Symbol {
+  return {
+    path: google.maps.SymbolPath.CIRCLE,
+    scale: ROUTE_DOT_RADIUS_PX,
+    fillColor: ROUTE_DOT_COLORS[role],
+    fillOpacity: 1,
+    strokeColor: "#ffffff",
+    strokeWeight: 2,
+    labelOrigin: new google.maps.Point(ROUTE_DOT_LABEL_ORIGIN_X, 0),
+  };
+}
+
+/** The location chip beside a dot. Quieter than a pin's — lighter weight, no
+ *  filled card — because it names a reference point rather than a placemark. */
+function routeDotLabel(text: string, onDark: boolean): google.maps.MarkerLabel {
+  return {
+    text,
+    color: onDark ? "#e8f0ed" : "#22312c",
+    fontSize: "12px",
+    fontWeight: "600",
+    className: onDark ? "route-dot-label route-dot-label--dark" : "route-dot-label",
+  };
+}
+
+/** Both ends, in the order a route card lists them. */
+const ROUTE_ROLES: RouteEndRole[] = ["beginning", "ending"];
+
 /* ── The national pricing map ────────────────────────────────────────────────
  *
  * A read-only backdrop: reference geometry the analyst needs to see their pins
@@ -525,6 +599,7 @@ export function MapCanvas({
   polygons,
   paths,
   cameras,
+  routes,
   referenceLayer,
   showReferenceLayer,
   defaultOtherKey,
@@ -544,6 +619,8 @@ export function MapCanvas({
   onMarkerDragState,
   onMarkerDragged,
   onMarkerClick,
+  onRouteDotDragState,
+  onRouteDotDragged,
   onPolygonAdd,
   onPathAdd,
   onCameraAdd,
@@ -580,6 +657,16 @@ export function MapCanvas({
   const syncedPathsRef = useRef(new Map<string, MapPath>());
   // Camera markers, keyed by camera id — reconciled the same way the pins are.
   const cameraMarkersRef = useRef(new Map<string, google.maps.Marker>());
+  // A route's drawn line, keyed by route id, and its two dots, keyed by
+  // routeDotId(). Kept apart from the paths and the pins because none of it is
+  // the user's content: nothing here can reach the export, and the sync,
+  // selection and delete paths never see it.
+  const routeLinesRef = useRef(new Map<string, google.maps.Polyline>());
+  const routeDotsRef = useRef(new Map<string, google.maps.Marker>());
+  // The route each overlay pair was last drawn from, so a sync pass can tell an
+  // untouched route from its reference alone — the same bargain syncPaths makes,
+  // and for the same reason: dragging one dot runs this pass every frame.
+  const syncedRoutesRef = useRef(new Map<string, MapRoute>());
   // The national pricing map's overlays. Built once from the fetched layer and
   // then only shown or hidden: it runs to a few hundred thousand vertices, and
   // rebuilding that on every toggle is the difference between an instant switch
@@ -620,6 +707,8 @@ export function MapCanvas({
   pathsRef.current = paths;
   const camerasRef = useRef(cameras);
   camerasRef.current = cameras;
+  const routesRef = useRef(routes);
+  routesRef.current = routes;
 
   // Keep latest callbacks available to marker listeners without re-binding.
   const dragRef = useRef(onMarkerDragged);
@@ -646,6 +735,10 @@ export function MapCanvas({
   cameraDragRef.current = onCameraDragged;
   const cameraSelectRef = useRef(onCameraSelect);
   cameraSelectRef.current = onCameraSelect;
+  const routeDotDragStateRef = useRef(onRouteDotDragState);
+  routeDotDragStateRef.current = onRouteDotDragState;
+  const routeDotDragRef = useRef(onRouteDotDragged);
+  routeDotDragRef.current = onRouteDotDragged;
   const drawFinishRef = useRef(onDrawFinish);
   drawFinishRef.current = onDrawFinish;
   const polygonChangeRef = useRef(onPolygonChange);
@@ -782,6 +875,13 @@ export function MapCanvas({
     polygonsRef.current.forEach((poly) => poly.ring.forEach((pt) => extend(pt.lat, pt.lon)));
     pathsRef.current.forEach((path) => path.points.forEach((pt) => extend(pt.lat, pt.lon)));
     camerasRef.current.forEach((camera) => extend(camera.lat, camera.lon));
+    // A route's whole drive, not only its ATR pin: an import that framed just
+    // the pins would cut the lines that explain where they came from.
+    routesRef.current.forEach((route) => {
+      route.points.forEach((pt) => extend(pt.lat, pt.lon));
+      extend(route.beginning.at.lat, route.beginning.at.lon);
+      extend(route.ending.at.lat, route.ending.at.lon);
+    });
     return any ? bounds : null;
   }
 
@@ -856,10 +956,11 @@ export function MapCanvas({
         const marker = new google.maps.Marker({
           position: { lat: pin.lat, lng: pin.lon },
           map,
-          // Every pin, route endpoints included: a generated endpoint lands
-          // wherever its address geocoded to, which is regularly the wrong side
-          // of the junction, and nudging it is the whole repair. The route's
-          // line follows it — see followRouteEndpoint in App.tsx.
+          // Every pin, the one a route stands at its middle included: that
+          // middle is where the counter would go if the road were the whole
+          // story, and moving it to the junction it actually belongs at is the
+          // point of the route being drawn — see markRoutePinMoved in App.tsx,
+          // which is what stops a later re-drive dragging it back.
           draggable: true,
           icon: pinMarkerIcon(pin, defaultOtherKey, pin.id === selectedPinId),
           label: pinMarkerLabel(currentName, onDark),
@@ -1156,7 +1257,7 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const shapes = polygons.length + paths.length + cameras.length;
+    const shapes = polygons.length + paths.length + cameras.length + routes.length;
     if (shapes === 0) {
       shapesFramedRef.current = false;
       return;
@@ -1166,7 +1267,7 @@ export function MapCanvas({
     fitAllContent([], shapes === 1);
     shapesFramedRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [polygons, paths, cameras, pins.length, mapsStatus]);
+  }, [polygons, paths, cameras, routes, pins.length, mapsStatus]);
 
   // Repaint the overlays whenever the pick moves — the previously picked area
   // has to drop back to the normal styling as the new one takes it on.
@@ -1257,6 +1358,117 @@ export function MapCanvas({
     syncPaths();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paths, mapsStatus]);
+
+  /**
+   * Reconcile the route overlays with the routes array: one line and two dots
+   * per route, created and removed only as ids appear and disappear.
+   *
+   * The line is drawn unclickable and uneditable — it is the drive between two
+   * addresses, and the way to change it is to move an end and let it be driven
+   * again, not to drag its vertices about. The dots are the opposite: draggable,
+   * because that is the repair for a geocode that missed.
+   */
+  function syncRoutes() {
+    const map = mapRef.current;
+    if (!map) return;
+    const onDark = labelOnDark(mapTheme, mapView);
+    const seen = new Set<string>();
+
+    for (const route of routes) {
+      seen.add(route.id);
+      const line = routeLinesRef.current.get(route.id);
+      const path = route.points.map((pt) => ({ lat: pt.lat, lng: pt.lon }));
+      if (!line) {
+        routeLinesRef.current.set(
+          route.id,
+          new google.maps.Polyline({
+            map,
+            path,
+            clickable: false,
+            editable: false,
+            draggable: false,
+            strokeColor: ROUTE_LINE_COLOR,
+            strokeOpacity: 0.9,
+            strokeWeight: 4,
+            // Under the user's own paths and areas, above the pricing map: a
+            // route is the backdrop the work is placed against.
+            zIndex: 0,
+          }),
+        );
+      } else if (syncedRoutesRef.current.get(route.id) !== route) {
+        line.setPath(path);
+      }
+
+      for (const role of ROUTE_ROLES) {
+        const id = routeDotId(route.id, role);
+        const end = route[role];
+        const dot = routeDotsRef.current.get(id);
+        if (!dot) {
+          const marker = new google.maps.Marker({
+            position: { lat: end.at.lat, lng: end.at.lon },
+            map,
+            draggable: true,
+            icon: routeDotIcon(role),
+            label: routeDotLabel(end.label, onDark),
+            title: `${route.name} ${role}: ${end.address}`,
+            // The label carries a className, which the batched marker canvas
+            // cannot honour — Google drops such a marker out of optimization on
+            // its own, and saying so here keeps the chip's styling from
+            // depending on that staying true.
+            optimized: false,
+          });
+          marker.addListener("dragstart", () => {
+            marker.setZIndex(markerZ().dragged);
+            routeDotDragStateRef.current({ routeId: route.id, role });
+          });
+          // Reported continuously, not only on release, so the line's end and
+          // the ATR pin at its middle track the dot as it moves.
+          const report = () => {
+            const position = marker.getPosition();
+            if (position) routeDotDragRef.current(route.id, role, position.lat(), position.lng());
+          };
+          marker.addListener("drag", report);
+          marker.addListener("dragend", () => {
+            report();
+            marker.setZIndex(undefined);
+            routeDotDragStateRef.current(null);
+          });
+          routeDotsRef.current.set(id, marker);
+        } else {
+          dot.setLabel(routeDotLabel(end.label, onDark));
+          dot.setTitle(`${route.name} ${role}: ${end.address}`);
+          const position = dot.getPosition();
+          if (
+            position &&
+            (Math.abs(position.lat() - end.at.lat) > 1e-9 ||
+              Math.abs(position.lng() - end.at.lon) > 1e-9)
+          ) {
+            dot.setPosition({ lat: end.at.lat, lng: end.at.lon });
+          }
+        }
+      }
+      syncedRoutesRef.current.set(route.id, route);
+    }
+
+    for (const [id, line] of routeLinesRef.current) {
+      if (seen.has(id)) continue;
+      line.setMap(null);
+      routeLinesRef.current.delete(id);
+      syncedRoutesRef.current.delete(id);
+      for (const role of ROUTE_ROLES) {
+        const dot = routeDotsRef.current.get(routeDotId(id, role));
+        if (!dot) continue;
+        google.maps.event.clearInstanceListeners(dot);
+        dot.setMap(null);
+        routeDotsRef.current.delete(routeDotId(id, role));
+      }
+    }
+  }
+
+  useEffect(() => {
+    syncRoutes();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routes, mapTheme, mapView, mapsStatus]);
 
   useEffect(() => {
     pathOverlaysRef.current.forEach((overlay, id) =>
@@ -1387,6 +1599,11 @@ export function MapCanvas({
   // "through" what is already drawn, so areas and paths stop intercepting
   // clicks while any of those modes is active. Vertex handles stay draggable
   // throughout — only body clicks are gated.
+  //
+  // A route's dots go quiet too, and stop being draggable with it: a marker
+  // that takes no mouse events cannot be picked up. That is the right trade —
+  // while a tool is armed the map is being placed on, not adjusted, and a click
+  // that landed on a dot instead of the ground would drop nothing at all.
   useEffect(() => {
     polygonOverlaysRef.current.forEach((overlay) =>
       overlay.setOptions({ clickable: !anyClickMode }),
@@ -1394,7 +1611,10 @@ export function MapCanvas({
     pathOverlaysRef.current.forEach((overlay) =>
       overlay.setOptions({ clickable: !anyClickMode }),
     );
-  }, [anyClickMode, mapsStatus]);
+    routeDotsRef.current.forEach((dot) =>
+      dot.setOptions({ clickable: !anyClickMode, draggable: !anyClickMode }),
+    );
+  }, [anyClickMode, routes, mapsStatus]);
 
   // Tear down the in-progress ring and its preview overlays.
   function clearDraft() {
@@ -1703,11 +1923,14 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !focusPinId || focusPinSignal === 0) return;
-    // Cameras are looked up here as well as pins: a click on a camera's card in
-    // the location list deserves the same pan-and-pulse a pin's does, and marker
-    // ids are unique across both, so the id alone says which map object is meant.
+    // Cameras and route dots are looked up here as well as pins: a click on a
+    // camera's card, or on one end of a route card, deserves the same
+    // pan-and-pulse a pin's does, and marker ids are unique across all three,
+    // so the id alone says which map object is meant.
     const position = (
-      markersRef.current.get(focusPinId) ?? cameraMarkersRef.current.get(focusPinId)
+      markersRef.current.get(focusPinId) ??
+      cameraMarkersRef.current.get(focusPinId) ??
+      routeDotsRef.current.get(focusPinId)
     )?.getPosition();
     if (!position) return;
 
@@ -1834,6 +2057,11 @@ export function MapCanvas({
     cameraMarkersRef.current.forEach((marker) => {
       google.maps.event.clearInstanceListeners(marker);
       marker.setMap(null);
+    });
+    routeLinesRef.current.forEach((line) => line.setMap(null));
+    routeDotsRef.current.forEach((dot) => {
+      google.maps.event.clearInstanceListeners(dot);
+      dot.setMap(null);
     });
     referenceOverlaysRef.current.forEach((overlay) => overlay.setMap(null));
     draftLineRef.current?.setMap(null);

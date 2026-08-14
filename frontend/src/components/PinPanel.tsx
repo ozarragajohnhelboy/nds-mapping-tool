@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import type { AppConfig, MapCamera, Pin, PinType, RegionInfo } from "../types";
-import { pinAccentHex } from "../types";
+import type {
+  AppConfig,
+  MapCamera,
+  MapRoute,
+  Pin,
+  PinType,
+  RegionInfo,
+  RouteEnd,
+  RouteEndRole,
+} from "../types";
+import { pinAccentHex, ROUTE_DOT_COLORS, routeDotId } from "../types";
 import { buildAppNames, buildNames } from "../naming";
 import { PinCard } from "./PinCard";
-import { IconCamera, IconPath, IconTrash, IconX } from "./icons";
+import { IconCamera, IconPath, IconPlus, IconTrash, IconX } from "./icons";
 
 interface Props {
   open: boolean;
@@ -14,6 +23,12 @@ interface Props {
    *  listed below it, for the one thing about them that is worth editing from a
    *  panel rather than the map: the label they export under. */
   cameras: MapCamera[];
+  /** Uploaded routes, listed above the pins as the working drawings they are.
+   *  Nothing about a route is editable from here: it is read from a file, and
+   *  the only thing to do with one from a panel is find its ends on the map or
+   *  take it away. The ATR pin each one placed is in `pins`, on a card of its
+   *  own like any other study location. */
+  routes: MapRoute[];
   region: RegionInfo | null;
   config: AppConfig;
   highlightId: string | null;
@@ -26,7 +41,11 @@ interface Props {
   onPatchPin: (id: string, patch: Partial<Pin>) => void;
   onTypeChange: (id: string, type: PinType) => void;
   onDeletePin: (id: string) => void;
-  onDeleteRoute: (routeFolder: string) => void;
+  onDeleteRoute: (routeId: string) => void;
+  /** Stand another ATR pin on a route, re-spacing the ones already on it. */
+  onAddRoutePin: (routeId: string) => void;
+  /** Focus one end of a route on the map, by the marker id its dot carries. */
+  onRouteDotFocus: (dotId: string) => void;
   onRenameCamera: (id: string, name: string) => void;
   onDeleteCamera: (id: string) => void;
   onCameraFocus: (id: string) => void;
@@ -65,19 +84,6 @@ interface DropChip {
   ms: number;
 }
 
-interface PinEntry {
-  pin: Pin;
-  index: number;
-  name: string;
-  appName: string;
-}
-
-interface RouteGroup {
-  folder: string;
-  beginning?: PinEntry;
-  ending?: PinEntry;
-}
-
 /** Matches the .pin-card margin-bottom in styles.css. */
 const CARD_GAP = 10;
 /** Pointer travel before a press becomes a drag (so clicks still focus). */
@@ -99,14 +105,6 @@ const DROP_MAX_MS = 550;
 const SHIFT_TRANSITION = "transform 200ms cubic-bezier(0.2, 0, 0, 1)";
 /** Length of the .is-renumbered pulse in styles.css. */
 const RENUMBER_PULSE_MS = 620;
-
-const isRoutePin = (pin: Pin): boolean => pin.sourceFolder[0] === "Routes" && Boolean(pin.sourceFolder[1]);
-
-const routeRole = (pin: Pin): "beginning" | "ending" | null => {
-  if (pin.description.startsWith("Beginning:")) return "beginning";
-  if (pin.description.startsWith("Ending:")) return "ending";
-  return null;
-};
 
 /** Distance-scaled drop duration, clamped to the reference min/max. */
 function dropDuration(distance: number): number {
@@ -148,64 +146,136 @@ function edgeSpeed(depth: number): number {
   return Math.min(MAX_SCROLL_SPEED, Math.max(1, (depth / EDGE_ZONE) * MAX_SCROLL_SPEED));
 }
 
-function RouteGroupCard({
-  group,
+/**
+ * One end of a route: the dot as it is drawn on the map, then where it is.
+ *
+ * Bare — no card, no border, nothing but the dot and the words beside it. That
+ * is the whole point of the shape: an end is a reference, a place an uploaded
+ * address landed, and it has to read as something lighter than the boxed ATR
+ * row sitting between the two of them, which is the only part of a route that
+ * ends up in the file.
+ */
+function RouteEndRow({
+  role,
+  end,
   onFocus,
+}: {
+  role: RouteEndRole;
+  end: RouteEnd;
+  onFocus: () => void;
+}) {
+  return (
+    <button type="button" className={`route-end route-end-${role}`} onClick={onFocus}>
+      {/* The colour comes from the same constant the map draws with, so the dot
+          in the list is provably the dot on the map. */}
+      <span
+        className="route-end-dot"
+        style={{ background: ROUTE_DOT_COLORS[role] }}
+        aria-hidden="true"
+      />
+      <span className="route-end-body">
+        <span className="route-end-role">{role === "beginning" ? "Beginning" : "Ending"}</span>
+        <strong>{end.label}</strong>
+        <small>
+          {end.at.lat.toFixed(6)}, {end.at.lon.toFixed(6)}
+        </small>
+      </span>
+    </button>
+  );
+}
+
+/**
+ * One route in the list: its two ends, and the ATR pin it stands between them.
+ *
+ * Laid out the way the route itself is — beginning, middle, ending — because
+ * that is what the ATR pin's position means: it is not a footnote about the
+ * route, it is a place on it. The pin is named here rather than only on its own
+ * card further down, since the export carries it and nothing else of the route,
+ * which is worth saying where somebody is looking at the route.
+ */
+function RouteCard({
+  route,
+  stops,
+  onFocusDot,
+  onFocusPin,
+  onAddPin,
   onDelete,
 }: {
-  group: RouteGroup;
-  onFocus: (id: string) => void;
+  route: MapRoute;
+  /** The pins standing on this route, in order along the line, each with the
+   *  name and coordinates it will export under. */
+  stops: { id: string; name: string; lat: number; lon: number; moved: boolean }[];
+  onFocusDot: (role: RouteEndRole) => void;
+  onFocusPin: (pinId: string) => void;
+  onAddPin: () => void;
   onDelete: () => void;
 }) {
-  const beginning = group.beginning;
-  const ending = group.ending;
-
   return (
-    <div className="route-card" data-route-folder={group.folder}>
+    <div className="route-card" data-route-id={route.id}>
       <div className="route-card-head">
         <span className="route-card-icon">
           <IconPath size={15} />
         </span>
         <div className="route-card-title">
-          <strong>{group.folder}</strong>
+          <strong>{route.name}</strong>
           <span>
-            {beginning?.name ?? "Beginning"} to {ending?.name ?? "Ending"}
+            {route.beginning.label} to {route.ending.label}
           </span>
         </div>
         <button
           className="icon-btn icon-btn-danger"
-          title="Remove this route"
-          aria-label={`Remove ${group.folder}`}
+          title="Remove this route, its dots and the ATR pin at its middle"
+          aria-label={`Remove ${route.name}`}
           onClick={onDelete}
         >
           <IconX size={13} />
         </button>
       </div>
-      <div className="route-card-points">
-        {beginning && (
+      <div className="route-card-body">
+        <RouteEndRow
+          role="beginning"
+          end={route.beginning}
+          onFocus={() => onFocusDot("beginning")}
+        />
+        {/* The wrapper is what keeps the thread straight. It carries the middle
+            segment of the rail, and it has no border or padding of its own — so
+            the segment measures from the same edge the two end rows measure
+            from, rather than from inside an ATR row's 4px accent border. */}
+        <div className="route-mid">
+          {stops.map((stop) => (
+            <button
+              key={stop.id}
+              type="button"
+              className="route-atr"
+              onClick={() => onFocusPin(stop.id)}
+            >
+              <span>
+                ATR exported
+                {/* Worth saying, because it is why this one stays put while the
+                    rest re-space around it. */}
+                {stop.moved && <em> · moved by hand</em>}
+              </span>
+              <strong>{stop.name}</strong>
+              <small>
+                {stop.lat.toFixed(6)}, {stop.lon.toFixed(6)}
+              </small>
+            </button>
+          ))}
+          {stops.length === 0 && (
+            <p className="route-card-note">
+              Every ATR pin on this route was deleted — it now exports nothing.
+            </p>
+          )}
           <button
             type="button"
-            className="route-point route-point-beginning"
-            data-route-pin-id={beginning.pin.id}
-            onClick={() => onFocus(beginning.pin.id)}
+            className="route-add"
+            title={`Add another ATR pin to ${route.name}`}
+            onClick={onAddPin}
           >
-            <span>Beginning</span>
-            <strong>{beginning.name}</strong>
-            <small>{beginning.pin.lat.toFixed(6)}, {beginning.pin.lon.toFixed(6)}</small>
+            <IconPlus size={13} /> Add ATR pin
           </button>
-        )}
-        {ending && (
-          <button
-            type="button"
-            className="route-point route-point-ending"
-            data-route-pin-id={ending.pin.id}
-            onClick={() => onFocus(ending.pin.id)}
-          >
-            <span>Ending</span>
-            <strong>{ending.name}</strong>
-            <small>{ending.pin.lat.toFixed(6)}, {ending.pin.lon.toFixed(6)}</small>
-          </button>
-        )}
+        </div>
+        <RouteEndRow role="ending" end={route.ending} onFocus={() => onFocusDot("ending")} />
       </div>
     </div>
   );
@@ -276,6 +346,7 @@ export function PinPanel({
   open,
   pins,
   cameras,
+  routes,
   region,
   config,
   highlightId,
@@ -289,6 +360,8 @@ export function PinPanel({
   onTypeChange,
   onDeletePin,
   onDeleteRoute,
+  onAddRoutePin,
+  onRouteDotFocus,
   onRenameCamera,
   onDeleteCamera,
   onCameraFocus,
@@ -304,29 +377,23 @@ export function PinPanel({
   // cards of pins that are still wearing the name a client's file gave them.
   const appNames = buildAppNames(pins);
 
-  const entries = pins.map((pin, index) => ({
+  // Every pin is an ordinary card now, a route's ATR pin included: it is a study
+  // location that happens to have been placed by a route, and there is nothing
+  // about it that the list should treat differently.
+  const normalEntries = pins.map((pin, index) => ({
     pin,
     index,
     name: names[index],
     appName: appNames[index],
   }));
-  const normalEntries = entries.filter(({ pin }) => !isRoutePin(pin));
-  const routeGroups = Array.from(
-    entries
-      .filter(({ pin }) => isRoutePin(pin))
-      .reduce((groups, entry) => {
-        const folder = entry.pin.sourceFolder[1];
-        const group = groups.get(folder) ?? { folder };
-        const role = routeRole(entry.pin);
-        if (role === "beginning") group.beginning = entry;
-        else if (role === "ending") group.ending = entry;
-        else if (!group.beginning) group.beginning = entry;
-        else if (!group.ending) group.ending = entry;
-        groups.set(folder, group);
-        return groups;
-      }, new Map<string, RouteGroup>())
-      .values(),
-  ).sort((a, b) => a.folder.localeCompare(b.folder, undefined, { numeric: true }));
+  // What each pin standing on a route is called and where it stands, so a route
+  // card can list what that route will export as.
+  const pinById = new Map(
+    pins.map((pin, index) => [
+      pin.id,
+      { id: pin.id, name: names[index], lat: pin.lat, lon: pin.lon },
+    ]),
+  );
 
   const selectedCount = normalEntries.reduce((n, { pin }) => (selectedIds.has(pin.id) ? n + 1 : n), 0);
   const allSelected = normalEntries.length > 0 && selectedCount === normalEntries.length;
@@ -619,7 +686,7 @@ export function PinPanel({
   useEffect(() => {
     if (!open || !highlightId) return;
     const card = listRef.current?.querySelector(
-      `[data-pin-id="${highlightId}"], [data-route-pin-id="${highlightId}"]`,
+      `[data-pin-id="${highlightId}"]`,
     );
     card?.scrollIntoView({ behavior: "smooth", block: "center" });
     const timer = window.setTimeout(onHighlightDone, 1600);
@@ -629,7 +696,7 @@ export function PinPanel({
   useEffect(() => {
     if (!open || !draggingId) return;
     listRef.current
-      ?.querySelector(`[data-pin-id="${draggingId}"], [data-route-pin-id="${draggingId}"]`)
+      ?.querySelector(`[data-pin-id="${draggingId}"]`)
       ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [open, draggingId]);
 
@@ -654,14 +721,14 @@ export function PinPanel({
           <div className="pin-panel-title">Location details</div>
           <div className="pin-panel-sub">
             {[
-              routeGroups.length > 0
-                ? `${routeGroups.length} route${routeGroups.length !== 1 ? "s" : ""}`
+              routes.length > 0
+                ? `${routes.length} route${routes.length !== 1 ? "s" : ""}`
                 : null,
               `${pins.length} pin${pins.length !== 1 ? "s" : ""}`,
               cameras.length > 0
                 ? `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`
                 : null,
-              routeGroups.length > 0 ? "click to focus" : "drag to reorder · click to focus",
+              "drag to reorder · click to focus",
             ]
               .filter(Boolean)
               .join(" · ")}
@@ -694,12 +761,22 @@ export function PinPanel({
         </div>
       )}
       <div className={`pin-panel-list ${active ? "is-dragging-list" : ""}`} ref={listRef}>
-        {routeGroups.map((group) => (
-          <RouteGroupCard
-            key={group.folder}
-            group={group}
-            onFocus={onPinFocus}
-            onDelete={() => onDeleteRoute(group.folder)}
+        {routes.map((route) => (
+          <RouteCard
+            key={route.id}
+            route={route}
+            stops={route.stops.flatMap((stop) => {
+              // A stop whose pin has gone from the list has nothing to show —
+              // it is on its way out in the same commit that removed the pin.
+              const found = pinById.get(stop.pinId);
+              return found
+                ? [{ ...found, moved: stop.moved }]
+                : [];
+            })}
+            onFocusDot={(role) => onRouteDotFocus(routeDotId(route.id, role))}
+            onFocusPin={onPinFocus}
+            onAddPin={() => onAddRoutePin(route.id)}
+            onDelete={() => onDeleteRoute(route.id)}
           />
         ))}
         {normalEntries.map(({ pin, name, appName }, visibleIndex) => (
