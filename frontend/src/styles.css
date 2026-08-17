@@ -1260,7 +1260,23 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
   border-radius: var(--radius-md);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
+  /* Dragged as one piece, like a pin's card — a route card carries the counters
+     standing on it, and moving it is what renumbers them together. */
+  cursor: grab;
 }
+.route-card.flash { animation: pin-flash 1.35s var(--ease-out); }
+/* The dragged route leaves the same dashed hole a dragged pin card leaves. */
+.route-card.is-reordering {
+  border-style: dashed;
+  border-color: var(--amber-400);
+  background: rgba(231, 173, 74, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(231, 173, 74, 0.12);
+}
+.route-card.is-reordering > * { visibility: hidden; }
+/* Rows would each light up in turn as the pointer sweeps over them on the way
+   to the drop, which reads as the list reacting rather than the card moving. */
+.pin-panel-list.is-dragging-list .route-atr:hover,
+.pin-panel-list.is-dragging-list .route-end:hover { background: var(--surface-soft); }
 .route-card-head {
   display: grid;
   grid-template-columns: 30px minmax(0, 1fr) 30px;
@@ -1393,14 +1409,16 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .route-end strong { overflow: hidden; font-size: var(--fs-sm); text-overflow: ellipsis; white-space: nowrap; }
 .route-end small { color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
 
-/* The ATR pin standing at the route's middle. Boxed and accented in the ATR
-   red — the one red on this card, because it is the one placemark here. */
+/* The ATR pins standing along the route. Boxed and accented in the ATR red —
+   the one red on this card, because these are the only placemarks here.
+
+   This is the pin's card: it carries the same header controls a pin standing on
+   no route gets (tick, focus, open, delete) over the same fields, so a counter
+   placed by a route is renamed inside the route that placed it. */
 .route-atr {
   display: grid;
   min-width: 0;
-  gap: 2px;
   margin-left: var(--route-rail);
-  padding: 9px 10px 9px 14px;
   border: 1px solid var(--border);
   border-left: 4px solid #e05555;
   border-radius: var(--radius-sm);
@@ -1409,13 +1427,86 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
   text-align: left;
   cursor: pointer;
 }
-.route-atr:hover { border-color: var(--amber-500); border-left-color: #e05555; background: var(--amber-100); }
-.route-atr span { color: #b04d4d; font: 700 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
-/* "moved by hand", riding on the end of the label — the same size and tracking,
-   but unaccented, because it is a note about the pin rather than its name. */
-.route-atr span em { color: var(--ink-faint); font-style: normal; }
-.route-atr strong { overflow: hidden; font-size: var(--fs-sm); text-overflow: ellipsis; white-space: nowrap; }
-.route-atr small { color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
+.route-atr:hover { border-color: var(--amber-500); background: var(--amber-100); }
+/* Open, the row is a form and no longer a thing to click through to the map. */
+.route-atr.is-expanded { background: var(--surface); cursor: default; }
+.route-atr.is-expanded:hover { background: var(--surface); }
+.route-atr.is-selected { border-color: var(--amber-500); box-shadow: 0 0 0 1px rgba(231, 173, 74, 0.5); }
+.route-atr.flash { animation: pin-flash 1.35s var(--ease-out); }
+.route-atr.is-dragging { border-color: var(--amber-500); }
+/* Lifted while it is dragged within its card — the row itself is what moves
+   here, being small enough to be the thing under the pointer (the tall cards in
+   the list outside send a compact chip instead). Raised and shadowed, never
+   tilted or scaled. */
+.route-atr.is-reordering-row {
+  border-color: var(--amber-500);
+  background: var(--surface);
+  box-shadow: 0 0 0 1px rgba(231, 173, 74, 0.45), var(--shadow-md);
+  cursor: grabbing;
+}
+.route-mid.is-reordering-rows .route-atr:not(.is-reordering-row):hover { background: var(--surface-soft); }
+/* Same five-column header a pin card wears: checkbox, then the row's own text,
+   then its three buttons — plus a sixth for the grip when there is another row
+   to trade places with. The text block spans the full width from row 2 down, so
+   a name and a coordinate pair are never squeezed against the buttons. */
+.route-atr-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 8px 8px 8px 10px;
+}
+.route-atr-head.has-grip { grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; }
+.route-atr-title { display: contents; }
+.route-atr-tag { grid-row: 1; grid-column: 2; overflow: hidden; color: #b04d4d; font: 700 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-overflow: ellipsis; text-transform: uppercase; white-space: nowrap; }
+.route-atr-name { display: flex; grid-row: 2; grid-column: 1 / -1; min-width: 0; align-items: baseline; gap: 6px; font-size: var(--fs-sm); }
+/* Clear of the grip's column, which runs the full height of the header — the
+   name and the coordinates give up those few pixels rather than the tag, which
+   is the one line with nothing to spare. */
+.route-atr-head.has-grip .route-atr-name,
+.route-atr-head.has-grip .route-atr-coord { grid-column: 1 / 6; }
+.route-atr-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* "moved by hand", riding beside the name — the tag's size and tracking, but
+   unaccented, because it is a note about the pin rather than its name. It never
+   shrinks: the name is what gives way when the row is too narrow for both. */
+.route-atr-name em { flex: 0 0 auto; color: var(--ink-faint); font: 700 var(--fs-micro) var(--mono); font-style: normal; letter-spacing: 0.08em; text-transform: uppercase; }
+.route-atr-coord { grid-row: 3; grid-column: 1 / -1; color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
+.route-atr-head .pin-focus-btn { grid-row: 1; grid-column: 3; }
+.route-atr-head .pin-details-toggle { grid-row: 1; grid-column: 4; }
+.route-atr-head .icon-btn-danger { grid-row: 1; grid-column: 5; }
+/* The row's own handle: a full-height strip down its right edge, so what picks
+   the row up is unmistakably part of the row rather than one more button in a
+   line of them. Pressing anywhere else still drags the whole route card. */
+.route-atr-grip {
+  display: grid;
+  /* `span 3` rather than `1 / -1`: the header's rows are implicit, and -1 would
+     resolve against the explicit grid — which has none — leaving the grip one
+     row tall instead of running the height of the row it picks up. */
+  grid-row: 1 / span 3;
+  grid-column: 6;
+  width: 18px;
+  align-self: stretch;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: grab;
+  touch-action: none; /* the pointer drag owns this gesture, not the scroller */
+  transition: color 160ms, background-color 160ms;
+}
+.route-atr-grip:hover { background: var(--amber-100); color: var(--ink); }
+.route-atr-grip:active { cursor: grabbing; }
+.route-atr-grip:focus-visible { outline: 2px solid var(--amber-500); outline-offset: -2px; }
+/* The row's buttons are the pin card's, one size down: this is a row inside a
+   card rather than a card of its own, and 30px squares would out-shout it. */
+.route-atr .icon-btn, .route-atr .pin-details-toggle { width: 26px; height: 26px; border-color: transparent; background: transparent; }
+.route-atr .pin-focus-btn { color: var(--pine-700); }
+.route-atr .pin-focus-btn:hover { border-color: var(--pine-100); background: var(--pine-100); }
+.route-atr .icon-btn-danger:hover { border-color: #f2c7c7; background: var(--red-soft); color: var(--red); }
+/* The fields, ruled off from the header the way a pin card's body is. */
+.route-atr-body { padding: 2px 10px 12px; border-top: 1px solid var(--border); }
 .route-card-note { margin: 0 0 0 var(--route-rail); color: var(--ink-faint); font-size: var(--fs-xs); }
 
 /* Stand another counter on this route. Quiet and dashed: it adds a pin to the
@@ -1443,7 +1534,7 @@ html[data-theme="dark"] .route-card {
   --route-ending-ink: #ff8ec4;
 }
 /* The ATR row's red has to lift off a navy card the way it sits on a white one. */
-html[data-theme="dark"] .route-atr span { color: #f08d8d; }
+html[data-theme="dark"] .route-atr-tag { color: #f08d8d; }
 
 /* Cameras, listed under the pins. One row each rather than a form card: a
    camera has exactly one thing worth typing — the label it exports under, whose
