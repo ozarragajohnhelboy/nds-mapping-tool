@@ -56,6 +56,55 @@ def test_polygon_with_too_few_points_is_dropped():
     assert polygons == []
 
 
+# A line arrives wearing a color, and the app draws from a fixed palette. What
+# it is read as is what it will be re-exported as, so a file that goes out
+# yellow has to come back yellow — and a client's own line, in a color the
+# palette has no name for, has to land somewhere rather than being dropped.
+LINE_BODY = (
+    "<Placemark><name>Untitled Path</name>{style}<LineString>"
+    "<coordinates>-73.9,40.6,0 -73.8,40.5,0</coordinates></LineString></Placemark>"
+)
+
+
+def test_a_line_drawn_in_yellow_comes_back_a_yellow_path():
+    body = '<Style id="mapPath-ylw"><LineStyle><color>ff00ffff</color></LineStyle></Style>' + (
+        LINE_BODY.format(style="<styleUrl>#mapPath-ylw</styleUrl>")
+    )
+    _pins, _polygons, paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert [p.color for p in paths] == ["ylw"]
+
+
+def test_an_inline_line_style_is_read_the_same_as_a_shared_one():
+    style = "<Style><LineStyle><color>7fad448e</color></LineStyle></Style>"
+    body = LINE_BODY.format(style=style)
+    _pins, _polygons, paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    # Alpha is ignored: a half-transparent purple is still purple.
+    assert [p.color for p in paths] == ["purple"]
+
+
+def test_a_style_map_carries_a_line_color_the_way_it_carries_an_icon():
+    body = (
+        '<Style id="normalLine"><LineStyle><color>ff0000ff</color></LineStyle></Style>'
+        '<StyleMap id="lineMap"><Pair><key>normal</key><styleUrl>#normalLine</styleUrl></Pair>'
+        "</StyleMap>" + LINE_BODY.format(style="<styleUrl>#lineMap</styleUrl>")
+    )
+    _pins, _polygons, paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert [p.color for p in paths] == ["red"]
+
+
+def test_a_line_in_a_color_the_palette_has_no_name_for_arrives_green():
+    body = LINE_BODY.format(style="<Style><LineStyle><color>ffe07f3f</color></LineStyle></Style>")
+    _pins, _polygons, paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert [p.color for p in paths] == ["grn"]
+
+
+def test_a_line_with_no_style_at_all_arrives_green():
+    _pins, _polygons, paths, _cameras, _ = parse_kml_text(
+        KML_TEMPLATE.format(body=LINE_BODY.format(style=""))
+    )
+    assert [p.color for p in paths] == ["grn"]
+
+
 def test_nameless_placemark_defaults_to_pin():
     body = "<Placemark><Point><coordinates>-73.9,40.6</coordinates></Point></Placemark>"
     pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))

@@ -4,7 +4,12 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from .constants import DEFAULT_FILENAME_TEMPLATE, DEFAULT_OTHER_KEY, DEFAULT_REGION
+from .constants import (
+    DEFAULT_FILENAME_TEMPLATE,
+    DEFAULT_OTHER_KEY,
+    DEFAULT_PATH_COLOR,
+    DEFAULT_REGION,
+)
 
 # SOURCE is the "not classified yet" state: a pin that came in from a client's
 # own KMZ/KML and still wears that file's name, pushpin color and folder. It
@@ -12,6 +17,10 @@ from .constants import DEFAULT_FILENAME_TEMPLATE, DEFAULT_OTHER_KEY, DEFAULT_REG
 PinType = Literal["TMC", "ATR", "OTHER", "SOURCE"]
 RegionKey = Literal["NOCAL", "SOCAL", "FL_SE", "NE_MIDATL", "SOUTH_CENTRAL"]
 OtherColorKey = Literal["ylw", "blue", "grn", "red", "purple", "pink", "ltblu", "wht"]
+# What color a path was drawn in: the same palette an OTHER pin picks from, so a
+# line and the pin it belongs to can be given the one color. Keys KML_PATH_COLORS
+# in constants.py, which is what each becomes in the exported file.
+PathColor = OtherColorKey
 
 
 class CamelModel(BaseModel):
@@ -87,6 +96,10 @@ class MapPath(CamelModel):
     """
     name: str = ""
     points: list[LatLon]
+    # Which LineStyle the exported placemark points at. Defaulted rather than
+    # required: green is what every path was before there was a choice, and what
+    # an uploaded line in a color that is none of ours comes back as.
+    color: PathColor = DEFAULT_PATH_COLOR
     # Folder path the line sat in when it arrived, as for pins and cameras, so
     # a client's own tree survives the round trip. Empty for paths drawn here.
     source_folder: list[str] = Field(default_factory=list)

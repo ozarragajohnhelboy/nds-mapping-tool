@@ -15,10 +15,12 @@ recovery:
   study type instead: one <Folder> per used type, in TMC → ATR → OTHER order.
   Every folder is <open>1</open>.
 - Polygon overlays are re-emitted ring-for-ring, so an upload → edit → export
-  round-trip preserves them, but always under the name "Untitled Polygon". One
-  drawn around a pin is written directly after that pin inside its type folder;
-  the rest go to a trailing "Polygons" folder.
-- Paths are open LineString placemarks, always named "Untitled Path".
+  round-trip preserves them, but always under the name "Untitled Polygon", and
+  always closed back to their first corner — the map keeps a boundary's closure
+  implicit and KML does not. One drawn around a pin is written directly after
+  that pin inside its type folder; the rest go to a trailing "Polygons" folder.
+- Paths are open LineString placemarks, always named "Untitled Path", drawn in
+  whichever of the app's stock colors they were traced in.
 - Camera markers are point placemarks wearing Google Earth's stock movie-camera
   icon, under their own names.
 - Nothing gets a folder of its own. A camera placed in the app is filed directly
@@ -48,7 +50,7 @@ from .constants import (
     CAMERA_ICON_SCALE,
     CAMERA_ICON_URL,
     CAMERA_MARKER,
-    KML_PATH_COLOR,
+    KML_PATH_COLORS,
     KML_PATH_WIDTH,
     KML_POLY_BORDER,
     KML_POLY_FILL,
@@ -57,7 +59,7 @@ from .constants import (
     SOURCE_PIN_FALLBACK_KEY,
 )
 from .geometry import flat_distance, js_num, point_in_ring
-from .models import MapCamera, MapPath, MapPolygon, Pin
+from .models import LatLon, MapCamera, MapPath, MapPolygon, Pin
 from .naming import build_names, pad, seq_in_name
 
 
@@ -78,6 +80,10 @@ POLYGON_EXPORT_NAME = "Untitled Polygon"
 
 # And what an unlabelled path is called, for the same reason.
 PATH_EXPORT_NAME = "Untitled Path"
+
+# The style id each path color is written under — one per color, so two lines of
+# the same color share a style and no line has to carry one inline.
+PATH_STYLE_IDS = {color: f"mapPath-{color}" for color in KML_PATH_COLORS}
 
 
 def _icon_style(style_id: str, pushpin_key: str) -> str:
@@ -119,13 +125,34 @@ def _point_placemark(placemark_id: str, name: str, style_url: str, pin: Pin) -> 
     )
 
 
+def _closed_ring(ring: list[LatLon]) -> list[LatLon]:
+    """The ring with its first corner repeated at the end, unless it already is.
+
+    A KML <LinearRing> is closed by its coordinate list rather than by being a
+    ring: the last coordinate has to *be* the first one. Google Earth fills an
+    unclosed one anyway but strokes only the edges it was handed, so the side
+    running back to the start comes out missing — an area drawn in the app
+    exported as an open shape for exactly that reason. The map holds a boundary
+    the way google.maps.Polygon does, as its distinct corners with the closure
+    implied, and that is what reaches here.
+
+    An uploaded ring arrives closed already, having been read out of somebody
+    else's KML, and is passed through untouched. Compared exactly, not within a
+    tolerance: two corners a hair apart are two corners, and closing between
+    them costs an invisible edge where dropping one would move the boundary.
+    """
+    if len(ring) < 2 or (ring[0].lat, ring[0].lon) == (ring[-1].lat, ring[-1].lon):
+        return ring
+    return [*ring, ring[0]]
+
+
 def _polygon_placemark(polygon: MapPolygon) -> str:
     # Re-emit an overlay's stored ring, styled with the shared polygon style. No
     # ExtendedData — these are display-only. Every area exports under the same
     # name: "Area 1", "Area 2", … are labels for picking one out in the app's
     # own list, and carrying them into Google Earth would only clutter the tree
     # beside the pin the area is filed under.
-    ring = " ".join(f"{js_num(p.lon)},{js_num(p.lat)},0" for p in polygon.ring)
+    ring = " ".join(f"{js_num(p.lon)},{js_num(p.lat)},0" for p in _closed_ring(polygon.ring))
     return (
         f"<Placemark><name>{POLYGON_EXPORT_NAME}</name>"
         f"<styleUrl>#mapPoly</styleUrl><Polygon><outerBoundaryIs><LinearRing>"
@@ -140,10 +167,12 @@ def _path_placemark(path: MapPath) -> str:
     # like the areas are, after what Google Earth calls one drawn in its own
     # editor. <tessellate> is what makes the line follow the ground rather than
     # cutting through a hill, and is what Google Earth writes for its own paths.
+    # The color the line was drawn in is carried as the style it points at.
     points = " ".join(f"{js_num(p.lon)},{js_num(p.lat)},0" for p in path.points)
+    style_id = PATH_STYLE_IDS[path.color]
     return (
         f"<Placemark><name>{PATH_EXPORT_NAME}</name>"
-        f"<styleUrl>#mapPath</styleUrl><LineString><tessellate>1</tessellate>"
+        f"<styleUrl>#{style_id}</styleUrl><LineString><tessellate>1</tessellate>"
         f"<coordinates>{points}</coordinates></LineString></Placemark>"
     )
 
@@ -335,11 +364,14 @@ def build_kml(
             f"<width>3</width></LineStyle><PolyStyle><color>{KML_POLY_FILL}</color>"
             f"</PolyStyle>{HIDE_BALLOON}</Style>"
         )
-    if paths:
-        styles.append(
-            f'<Style id="mapPath"><LineStyle><color>{KML_PATH_COLOR}</color>'
-            f"<width>{KML_PATH_WIDTH}</width></LineStyle>{HIDE_BALLOON}</Style>"
-        )
+    # One style per color actually drawn with, in palette order, so a file with
+    # no red lines in it carries no red style either.
+    for color, style_id in PATH_STYLE_IDS.items():
+        if any(path.color == color for path in paths):
+            styles.append(
+                f'<Style id="{style_id}"><LineStyle><color>{KML_PATH_COLORS[color]}</color>'
+                f"<width>{KML_PATH_WIDTH}</width></LineStyle>{HIDE_BALLOON}</Style>"
+            )
     if cameras:
         styles.append(
             f'<Style id="cameraMarker"><IconStyle>'

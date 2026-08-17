@@ -43,6 +43,7 @@ import type {
   LatLon,
   MapCamera,
   MapRoute,
+  PathColor,
   PendingPlace,
   Pin,
   PinType,
@@ -52,12 +53,14 @@ import type {
   RouteLocationRow,
 } from "./types";
 import {
+  DEFAULT_PATH_COLOR,
   newCamera,
   newPath,
   newPin,
   newPolygon,
   newRoute,
   PATH_NAME,
+  pathLineHex,
   POLYGON_NAME,
   preferAppNameForClassifiedImport,
   retypePin,
@@ -104,7 +107,6 @@ type WorkflowMode = "pins" | "routes";
 
 const THEME_KEY = "mappingTool_theme";
 const MAP_THEME_KEY = "mappingTool_mapTheme";
-const MAP_VIEW_KEY = "mappingTool_mapView";
 const SIDEBAR_KEY = "mappingTool_sidebarCollapsed";
 
 const initialTheme = (): Theme => {
@@ -122,8 +124,15 @@ const initialMapTheme = (): Theme => {
   return initialTheme();
 };
 
-const initialMapView = (): MapView =>
-  localStorage.getItem(MAP_VIEW_KEY) === "satellite" ? "satellite" : "roadmap";
+// Every session opens on satellite: the work is placing points against what is
+// actually on the ground — kerbs, driveways, the lane a machine goes in — and
+// the roadmap's flat ribbons show none of that.
+//
+// Deliberately not remembered across reloads, the same bargain the pricing map
+// makes: switching to the roadmap is something you do to read a street name or
+// check a route number, a look taken mid-session rather than a preference about
+// how the map should open. Reloading puts the imagery back.
+const initialMapView = (): MapView => "satellite";
 
 const initialSidebarCollapsed = (): boolean =>
   localStorage.getItem(SIDEBAR_KEY) === "true";
@@ -565,6 +574,11 @@ export default function App() {
   const [drawMode, setDrawMode] = useState(false);
   // Draw-path mode: the same tracing gesture, left open instead of closed.
   const [pathMode, setPathMode] = useState(false);
+  // Which colour the next path is traced in — a key from the same palette an
+  // OTHER pin picks from. Held for the session rather than per line: a project's
+  // lines tend to mean one thing, so the colour picked once is usually the
+  // colour wanted next.
+  const [pathColor, setPathColor] = useState<PathColor>(DEFAULT_PATH_COLOR);
   // Add-camera mode: while on, a map click places a camera marker at that spot.
   const [cameraMode, setCameraMode] = useState(false);
 
@@ -648,10 +662,6 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(MAP_THEME_KEY, mapTheme);
   }, [mapTheme]);
-
-  useEffect(() => {
-    localStorage.setItem(MAP_VIEW_KEY, mapView);
-  }, [mapView]);
 
   useEffect(() => {
     localStorage.setItem(SIDEBAR_KEY, String(sidebarCollapsed));
@@ -887,6 +897,15 @@ export default function App() {
   const toggleDrawMode = () => armMode("draw");
   const togglePathMode = () => armMode("path");
   const toggleCameraMode = () => armMode("camera");
+
+  // Picking a colour arms the path tool with it. Deliberately not a toggle the
+  // way the tool row is: picking the colour already armed means "draw in it",
+  // not "stop drawing", and a colour picked mid-trace changes the line being
+  // drawn rather than abandoning it.
+  const armPathColor = (color: PathColor) => {
+    setPathColor(color);
+    if (!pathMode) armMode("path");
+  };
 
   const knownTemplates = useMemo(() => {
     if (!config) return new Set<string>();
@@ -1311,7 +1330,7 @@ export default function App() {
   // The polygon's twin, over an open line, and named the same way: what Google
   // Earth calls one drawn in its own editor, and what the export writes.
   const addPath = (points: LatLon[]) => {
-    const path = newPath(points, PATH_NAME);
+    const path = newPath(points, PATH_NAME, pathColor);
     commit(`drawing ${path.name}`, (d) => ({ ...d, paths: [...d.paths, path] }));
   };
 
@@ -2158,6 +2177,12 @@ export default function App() {
   }
 
   // ── Map tools ───────────────────────────────────────────────────────
+  // The armed path colour by name, for the prose the menu and the hint use —
+  // "light blue", not the "ltblu" the palette keys it by.
+  const pathColorLabel =
+    config.otherPinPresets.find((preset) => preset.key === pathColor)?.label.toLowerCase() ??
+    pathColor;
+
   // Everything the toolbar's tool menu offers. Adding a tool later — draw path,
   // measure — is one more entry here; the menu renders whatever it is given.
   //
@@ -2199,14 +2224,26 @@ export default function App() {
     {
       id: "draw-path",
       label: "Add path",
-      activeLabel: "Click map to draw path",
-      description: "Draw an open line",
+      activeLabel: `Click map to draw ${pathColorLabel} path`,
+      description: pathMode
+        ? "Click points along the line, right-click to finish — press Esc to stop"
+        : `Draw an open line, in ${pathColorLabel}`,
       icon: <IconPath size={14} />,
       active: pathMode,
       // Unlike placing a pin or a camera, a path takes many clicks, and the
       // panorama has no way to gather them — its trace tool draws areas.
       disabled: mapsStatus !== "ready" || streetViewOpen,
       onSelect: togglePathMode,
+      // The same palette an OTHER pin picks from, so a line and the pin it
+      // belongs to can be given the one colour.
+      optionsLabel: "Path color",
+      options: config.otherPinPresets.map((preset) => ({
+        id: preset.key,
+        label: preset.label,
+        color: preset.hex,
+        selected: pathColor === preset.key,
+        onSelect: () => armPathColor(preset.key),
+      })),
     },
     {
       id: "add-camera",
@@ -2615,11 +2652,13 @@ export default function App() {
               referenceLayer={pricingMap}
               showReferenceLayer={pricingMapOn}
               defaultOtherKey={config.defaultOtherKey}
+              otherPinPresets={config.otherPinPresets}
               mapTheme={mapTheme}
               mapView={mapView}
               dropMode={dropMode}
               drawMode={drawMode}
               pathMode={pathMode}
+              pathColor={pathColor}
               cameraMode={cameraMode}
               sidebarCollapsed={sidebarIsCollapsed}
               panelOpen={panelOpen}
@@ -2778,10 +2817,18 @@ export default function App() {
 
             {pathMode && (
               <div className="map-drop-hint" role="status">
-                <IconPath size={14} />
+                {/* Coloured in the line's own colour, so the pill that says a
+                    path is being drawn also says which one. */}
+                <span
+                  className="hint-swatch"
+                  style={{ color: pathLineHex(pathColor, config.otherPinPresets) }}
+                >
+                  <IconPath size={14} />
+                </span>
                 <span>
-                  Click points along the line, right-click to finish ·{" "}
-                  <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes one back · drag the line to reshape
+                  Drawing a {pathColorLabel} path · click points along the line, right-click
+                  to finish · <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes one back · drag the line to
+                  reshape
                 </span>
                 <kbd>Esc</kbd>
               </div>

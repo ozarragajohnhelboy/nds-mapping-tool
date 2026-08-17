@@ -64,6 +64,36 @@ export interface MapPolygon {
 export type ServerPolygon = Omit<MapPolygon, "id">;
 
 /**
+ * What colour a path is drawn and exported in, picked before it is traced.
+ *
+ * A key from the same palette an OTHER pin picks from ("ylw", "blue", …), so a
+ * line and the pin it belongs to can be given the same colour and read as one
+ * thing. The palette itself is the backend's: config.otherPinPresets carries
+ * the label and the hex of each key. Mirrors PathColor in backend/app/models.py.
+ */
+export type PathColor = string;
+
+/** What a path is drawn in when nothing has said otherwise — including one
+ *  uploaded from a file, which carries no colour of ours. */
+export const DEFAULT_PATH_COLOR: PathColor = "grn";
+
+/** What a path draws as when its colour key is not in the palette — a file
+ *  from a future palette, or config that arrived without presets. */
+const PATH_FALLBACK_HEX = "#2ecc71";
+
+/**
+ * What a path colour draws as on the map: the palette's own hex, the same one
+ * the OTHER pin of that colour wears on its card.
+ *
+ * Shared rather than kept in the map, because the tool menu offers a swatch of
+ * each colour and a swatch that did not match the line it draws would be worse
+ * than no swatch at all.
+ */
+export function pathLineHex(color: PathColor, presets: OtherPreset[]): string {
+  return presets.find((preset) => preset.key === color)?.hex ?? PATH_FALLBACK_HEX;
+}
+
+/**
  * An open line drawn on the map — Google Earth's "Add Path".
  *
  * A polygon's ring closes and encloses an area; a path does neither. It is a
@@ -75,6 +105,10 @@ export interface MapPath {
   id: string;
   name: string;
   points: LatLon[];
+  /** The palette key picked in the tool menu when the line was traced. Unlike
+   *  `id` this does reach the backend: it is which LineStyle the exported
+   *  placemark points at. */
+  color: PathColor;
   /** Folder path this line sat in in the file it was uploaded from. Carried
    *  into the export so a client gets their own folder tree back. Empty for
    *  paths drawn in the app. */
@@ -365,14 +399,25 @@ export function withPolygonClientId(polygon: ServerPolygon): MapPolygon {
   return { ...polygon, id: newId() };
 }
 
-/** A freshly traced path from its clicked points. */
-export function newPath(points: LatLon[], name: string): MapPath {
-  return { id: newId(), name, points, sourceFolder: [] };
+/** A freshly traced path from its clicked points, in the colour the tool was
+ *  armed with. */
+export function newPath(
+  points: LatLon[],
+  name: string,
+  color: PathColor = DEFAULT_PATH_COLOR,
+): MapPath {
+  return { id: newId(), name, points, color, sourceFolder: [] };
 }
 
 /** Attach a client id to a path parsed from an uploaded KMZ/KML. */
 export function withPathClientId(path: ServerPath): MapPath {
-  return { ...path, sourceFolder: path.sourceFolder ?? [], locked: true, id: newId() };
+  return {
+    ...path,
+    color: path.color ?? DEFAULT_PATH_COLOR,
+    sourceFolder: path.sourceFolder ?? [],
+    locked: true,
+    id: newId(),
+  };
 }
 
 /** A freshly placed camera at a clicked point, under the pin it was placed at
@@ -499,9 +544,11 @@ export const ROUTE_DOT_COLORS: Record<RouteEndRole, string> = {
 export const routeDotId = (routeId: string, role: RouteEndRole): string =>
   `${routeId}:${role}`;
 
-/** A route's own line. Blue where the user's paths are green: a path is drawn
- *  by hand and is exported, a route is scaffolding and is not, and nothing on
- *  the map should leave the two mistakable for each other. */
+/** A route's own line. Blue where a path drawn by hand defaults to green: a
+ *  path is drawn by hand and is exported, a route is scaffolding and is not, and
+ *  nothing on the map should leave the two mistakable for each other. (A user
+ *  who picks blue for a path is welcome to — this is the default that keeps them
+ *  apart, not a claim on the colour.) */
 export const ROUTE_LINE_COLOR = "#3f83e0";
 
 export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {

@@ -5,6 +5,7 @@ import {
   newCamera,
   newPath,
   newPin,
+  pathLineHex,
   pinAccentHex,
   pinIconUrl,
   preferAppNameForClassifiedImport,
@@ -298,14 +299,39 @@ describe("paths", () => {
     expect(path.id).not.toBe(newPath(points, "Path 1").id);
   });
 
-  it("keeps an uploaded path's folder so the export can put it back", () => {
-    const path = withPathClientId({ name: "Untitled Path", points, sourceFolder: ["CAM"] });
+  it("is traced in the colour the tool was armed with, green unless told otherwise", () => {
+    expect(newPath(points, "Path 3", "ltblu").color).toBe("ltblu");
+    expect(newPath(points, "Path 3").color).toBe("grn");
+  });
+
+  it("keeps an uploaded path's folder and colour so the export can put them back", () => {
+    const path = withPathClientId({
+      name: "Untitled Path",
+      points,
+      color: "purple",
+      sourceFolder: ["CAM"],
+    });
     expect(path.id).toBeTruthy();
-    expect(path).toMatchObject({ points, sourceFolder: ["CAM"] });
+    expect(path).toMatchObject({ points, color: "purple", sourceFolder: ["CAM"] });
   });
 
   it("fills in a missing folder rather than carrying undefined into the export", () => {
     expect(withPathClientId({ name: "p", points } as never).sourceFolder).toEqual([]);
+  });
+
+  // A response from before paths had a colour, or from anything else that left
+  // it out: green rather than an undefined the export would have to guess at.
+  it("falls back to green when a parsed path arrives with no colour", () => {
+    expect(withPathClientId({ name: "p", points } as never).color).toBe("grn");
+  });
+
+  it("draws in the palette's own hex, and in green for a key it has never heard of", () => {
+    const presets = [
+      { key: "grn", label: "Green", hex: "#2ECC71" },
+      { key: "ltblu", label: "Light Blue", hex: "#5DC8E8" },
+    ];
+    expect(pathLineHex("ltblu", presets)).toBe("#5DC8E8");
+    expect(pathLineHex("chartreuse", presets)).toBe("#2ecc71");
   });
 });
 

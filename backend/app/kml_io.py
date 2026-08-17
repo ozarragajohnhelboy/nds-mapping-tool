@@ -4,7 +4,8 @@
   preserved.
 - Every <Polygon> outer boundary is carried through as an editable overlay so
   uploaded study areas remain visible on the map, and every <LineString> as an
-  editable path, keeping the folder it sat in.
+  editable path, keeping the folder it sat in and coming back in whichever of
+  the app's path colors it was drawn in.
 - A point wearing Google Earth's stock movie-camera icon comes back as a camera
   rather than a pin, whether the app wrote it or somebody placed it in Google
   Earth Pro from the Icon picker. It keeps the folder it sat in, so a client
@@ -31,8 +32,8 @@ from defusedxml.ElementTree import ParseError as XmlParseError
 from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
-from .constants import CAMERA_MARKER
-from .models import CsvRow, LatLon, MapCamera, MapPath, MapPolygon, Pin
+from .constants import CAMERA_MARKER, DEFAULT_PATH_COLOR, KML_PATH_COLORS
+from .models import CsvRow, LatLon, MapCamera, MapPath, MapPolygon, PathColor, Pin
 
 _CSV_HEADER_RE = re.compile(r"street|city|state", re.IGNORECASE)
 _XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -57,6 +58,10 @@ _ICON_COLOR_ALIASES = {"yellow": "ylw", "blu": "blue", "green": "grn", "white": 
 # ExtendedData) is what lets a camera the client placed in Google Earth Pro come
 # in as a camera here.
 _CAMERA_ICON_RE = re.compile(r"/movies\.png(?:$|[?#])", re.IGNORECASE)
+# The app's path colors, looked up by the BGR half of a KML color — the way back
+# from what a file says a line is drawn in to which color the app calls that.
+# Exact, so a file we wrote re-imports as the colors it went out in.
+_PATH_COLOR_BY_BGR = {value[2:8].lower(): key for key, value in KML_PATH_COLORS.items()}
 
 
 class ParseError(ValueError):
@@ -96,14 +101,17 @@ def _icon_color_key(href: str) -> str:
     return _ICON_COLOR_ALIASES.get(token, token)
 
 
-def _style_icons(root: Any) -> dict[str, str]:
-    """Icon href of every <Style> id, with <StyleMap> ids resolved to their own.
+def _styles(root: Any) -> tuple[dict[str, str], dict[str, str]]:
+    """Icon href and line color of every <Style> id, keyed by id.
 
     Google Earth almost never points a placemark straight at a <Style>: it
     writes a <StyleMap> pairing a normal and a highlight style and references
-    that. Following the 'normal' pair is what makes the client's colors legible.
+    that. Following the 'normal' pair is what makes the client's colors legible,
+    and both maps get the same treatment — a line's color reaches a placemark by
+    exactly the same route its icon does.
     """
     icons: dict[str, str] = {}
+    line_colors: dict[str, str] = {}
     style_maps: dict[str, str] = {}
     for elem in root.iter():
         style_id = elem.attrib.get("id", "")
@@ -117,6 +125,10 @@ def _style_icons(root: Any) -> dict[str, str]:
             href = (_first_child_text(icon, "href") or "").strip() if icon is not None else ""
             if href:
                 icons[style_id] = href
+            line = next((e for e in elem.iter() if _local(e.tag) == "LineStyle"), None)
+            color = (_direct_child_text(line, "color") or "").strip() if line is not None else ""
+            if color:
+                line_colors[style_id] = color
         elif tag == "StyleMap":
             for pair in elem.iter():
                 if _local(pair.tag) != "Pair":
@@ -133,9 +145,10 @@ def _style_icons(root: Any) -> dict[str, str]:
         while target in style_maps and target not in seen:
             seen.add(target)
             target = style_maps[target]
-        if target in icons:
-            icons[map_id] = icons[target]
-    return icons
+        for values in (icons, line_colors):
+            if target in values:
+                values[map_id] = values[target]
+    return icons, line_colors
 
 
 def _placemark_icon_href(placemark: Any, icons: dict[str, str]) -> str:
@@ -285,7 +298,34 @@ def _polygon_rings(placemark: Any, name: str) -> list[MapPolygon]:
     return polygons
 
 
-def _line_strings(placemark: Any, name: str, folder: list[str]) -> list[MapPath]:
+def _placemark_line_color(placemark: Any, line_colors: dict[str, str]) -> str:
+    """The KML color this placemark's lines draw in — inline style or shared id."""
+    inline = next((e for e in placemark.iter() if _local(e.tag) == "LineStyle"), None)
+    if inline is not None:
+        color = (_direct_child_text(inline, "color") or "").strip()
+        if color:
+            return color
+    style_url = (_direct_child_text(placemark, "styleUrl") or "").strip()
+    return line_colors.get(style_url.lstrip("#"), "")
+
+
+def _path_color(kml_color: str) -> PathColor:
+    """Which of the app's path colors a KML line color is.
+
+    Alpha is ignored and only the BGR half compared, so a line Google Earth
+    wrote at a different opacity still reads as the color it looks. Anything the
+    palette has no name for — a client's own off-teal kerb line — comes in green,
+    the color every imported path had before there was a choice.
+    """
+    value = kml_color.strip().lstrip("#").lower()
+    if len(value) < 8:
+        return DEFAULT_PATH_COLOR
+    return _PATH_COLOR_BY_BGR.get(value[2:8], DEFAULT_PATH_COLOR)
+
+
+def _line_strings(
+    placemark: Any, name: str, folder: list[str], color: PathColor
+) -> list[MapPath]:
     """Every <LineString> in a placemark, as an editable path.
 
     Two points is a line; anything shorter is a stray coordinate rather than a
@@ -298,7 +338,9 @@ def _line_strings(placemark: Any, name: str, folder: list[str]) -> list[MapPath]
             continue
         points = _coordinates(_first_child_text(line, "coordinates") or "")
         if len(points) >= 2:
-            paths.append(MapPath(name=name, points=points, source_folder=list(folder)))
+            paths.append(
+                MapPath(name=name, points=points, color=color, source_folder=list(folder))
+            )
     return paths
 
 
@@ -307,6 +349,7 @@ def _read_placemark(
     *,
     folder: list[str],
     icons: dict[str, str],
+    line_colors: dict[str, str],
     pins: list[Pin],
     polygons: list[MapPolygon],
     paths: list[MapPath],
@@ -315,7 +358,14 @@ def _read_placemark(
     """Append this placemark's pin, camera, polygons and paths. Returns skipped."""
     raw_name = (_direct_child_text(placemark, "name") or "").strip()
     polygons.extend(_polygon_rings(placemark, raw_name))
-    paths.extend(_line_strings(placemark, raw_name, folder))
+    paths.extend(
+        _line_strings(
+            placemark,
+            raw_name,
+            folder,
+            _path_color(_placemark_line_color(placemark, line_colors)),
+        )
+    )
     point = next((el for el in placemark.iter() if _local(el.tag) == "Point"), None)
     if point is None:
         return 0  # polygon/line placemarks are not pins
@@ -376,6 +426,7 @@ def _collect(
     *,
     folder: list[str],
     icons: dict[str, str],
+    line_colors: dict[str, str],
     pins: list[Pin],
     polygons: list[MapPolygon],
     paths: list[MapPath],
@@ -383,21 +434,22 @@ def _collect(
 ) -> int:
     """Walk direct children in document order, carrying the folder path down."""
     skipped = 0
+    styles = {"icons": icons, "line_colors": line_colors}
     collected = {"pins": pins, "polygons": polygons, "paths": paths, "cameras": cameras}
     for child in container:
         tag = _local(child.tag)
         if tag == "Placemark":
-            skipped += _read_placemark(child, folder=folder, icons=icons, **collected)
+            skipped += _read_placemark(child, folder=folder, **styles, **collected)
         elif tag == "Folder":
             child_name = (_direct_child_text(child, "name") or "").strip()
             # An unnamed folder adds no level a reader could see, so its pins
             # are filed against whatever folder encloses it.
             nested = folder + [child_name] if child_name else folder
-            skipped += _collect(child, folder=nested, icons=icons, **collected)
+            skipped += _collect(child, folder=nested, **styles, **collected)
         elif tag == "Document":
             # A <Document> is the file, not a folder inside it — its name is the
             # file's own and would only add a level nobody drew.
-            skipped += _collect(child, folder=folder, icons=icons, **collected)
+            skipped += _collect(child, folder=folder, **styles, **collected)
     return skipped
 
 
@@ -415,10 +467,12 @@ def parse_kml_text(text: str) -> ParsedFile:
     polygons: list[MapPolygon] = []
     paths: list[MapPath] = []
     cameras: list[MapCamera] = []
+    icons, line_colors = _styles(root)
     skipped = _collect(
         root,
         folder=[],
-        icons=_style_icons(root),
+        icons=icons,
+        line_colors=line_colors,
         pins=pins,
         polygons=polygons,
         paths=paths,

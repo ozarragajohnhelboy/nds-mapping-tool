@@ -220,6 +220,7 @@ describe("importing a file's shapes", () => {
             { lat: 40.6, lon: -73.9 },
             { lat: 40.61, lon: -73.91 },
           ],
+          color: "grn",
           sourceFolder: ["CAM"],
         },
       ],
@@ -247,6 +248,7 @@ describe("importing a file's shapes", () => {
             { lat: 40.6, lon: -73.9 },
             { lat: 40.61, lon: -73.91 },
           ],
+          color: "ylw",
           sourceFolder: [],
         },
       ],
@@ -315,6 +317,45 @@ describe("isTextEntry", () => {
     expect(isTextEntry(null)).toBe(false);
     expect(isTextEntry(window)).toBe(false);
     expect(isTextEntry(document)).toBe(false);
+  });
+});
+
+/**
+ * Which basemap a session opens on. The work is placing points against what is
+ * on the ground, so every session starts on the imagery — a switch to the
+ * roadmap is a look taken mid-session, not a preference about how to open.
+ */
+describe("the map view", () => {
+  const viewToggle = () => screen.getByRole("group", { name: "Map view" });
+  const viewButton = (name: string) => within(viewToggle()).getByRole("button", { name });
+
+  it("opens on satellite", async () => {
+    await renderApp();
+
+    expect(viewButton("Satellite")).toHaveAttribute("aria-pressed", "true");
+    expect(viewButton("Map")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("switches to the roadmap and stays there for the rest of the session", async () => {
+    const user = userEvent.setup();
+    await renderApp();
+
+    await user.click(viewButton("Map"));
+    expect(viewButton("Map")).toHaveAttribute("aria-pressed", "true");
+    expect(viewButton("Satellite")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  // The reload is what the switch does not survive: cleanup() then a fresh
+  // render is the same app coming up again with whatever it stored last time.
+  it("comes back on satellite after a reload, however it was left", async () => {
+    const user = userEvent.setup();
+    await renderApp();
+    await user.click(viewButton("Map"));
+
+    cleanup();
+    await renderApp();
+
+    expect(viewButton("Satellite")).toHaveAttribute("aria-pressed", "true");
   });
 });
 

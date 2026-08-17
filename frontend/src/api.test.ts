@@ -10,7 +10,7 @@ import {
   postUsage,
 } from "./api";
 import { authFetch } from "./auth";
-import { newPin } from "./types";
+import { newPin, type MapPath } from "./types";
 
 // api.ts is the layer above auth.ts — the token plumbing has its own tests.
 vi.mock("./auth", () => ({ authFetch: vi.fn() }));
@@ -162,7 +162,7 @@ describe("generateKmz", () => {
         sourceFolder: ["CAM"],
       },
     ];
-    const paths = [
+    const paths: MapPath[] = [
       {
         id: "path-1",
         name: "Path 1",
@@ -170,6 +170,7 @@ describe("generateKmz", () => {
           { lat: 41.5, lon: -81.7 },
           { lat: 41.52, lon: -81.72 },
         ],
+        color: "ltblu",
         sourceFolder: [],
       },
     ];
@@ -181,6 +182,7 @@ describe("generateKmz", () => {
     expect(init?.method).toBe("POST");
     // The client-only ids are stripped; the wire keeps the boundary and the
     // camera's own placement, folder included so the export can put it back.
+    // A path's colour goes too — it is which style the export draws it with.
     expect(JSON.parse(init?.body as string)).toEqual({
       pins: JSON.parse(JSON.stringify(pins)),
       polygons: [{ name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] }],
@@ -191,6 +193,7 @@ describe("generateKmz", () => {
             { lat: 41.5, lon: -81.7 },
             { lat: 41.52, lon: -81.72 },
           ],
+          color: "ltblu",
           sourceFolder: [],
         },
       ],

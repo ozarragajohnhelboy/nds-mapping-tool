@@ -11,11 +11,29 @@ filename templates can never drift between client and server.
 KML_POLY_FILL = "4d00ffff"
 KML_POLY_BORDER = "ff00ffff"
 
-# Paths (Google Earth's "Add Path") draw as an open green line — green so a
-# route reads apart from the yellow study areas at a glance. KML colors are
-# AABBGGRR, so this is opaque pure green rather than the RRGGBB it looks like.
-KML_PATH_COLOR = "ff00ff00"
+# Paths (Google Earth's "Add Path") draw as an open line in a color picked per
+# path in the app, out of the same palette an OTHER pin picks from — the keys
+# below are OTHER_PIN_PRESETS keys, which is what a path carries in on generate.
+#
+# KML colors are AABBGGRR, not the RRGGBB they look like. Where Google Earth has
+# a stock saturated form of the color that is what goes out, the same way the
+# study areas export in pure yellow while the app draws them softer: a line in a
+# client's viewer should be unmistakably the color it was drawn in. The three
+# with no saturated form carry the palette's own hex instead.
+KML_PATH_COLORS = {
+    "ylw": "ff00ffff",
+    "blue": "ffff0000",
+    "grn": "ff00ff00",
+    "red": "ff0000ff",
+    "purple": "ffad448e",
+    "pink": "ffb67aff",
+    "ltblu": "ffe8c85d",
+    "wht": "ffffffff",
+}
 KML_PATH_WIDTH = "3"
+# A line drawn before there was a choice, and one uploaded in a color that is
+# none of ours: green, which is what every path in the app used to be.
+DEFAULT_PATH_COLOR = "grn"
 
 DEFAULT_FILENAME_TEMPLATE = "MAP-[mm.dd.yyyy] [client name]- [email subject] [city, state]"
 SOUTH_CENTRAL_FILENAME_TEMPLATE = "MAP_(Firm)_(Client)_(City, State)_(yyyy-mm-dd)_v#"

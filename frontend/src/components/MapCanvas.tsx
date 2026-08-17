@@ -7,6 +7,8 @@ import type {
   MapPath,
   MapPolygon,
   MapRoute,
+  OtherPreset,
+  PathColor,
   Pin,
   ReferenceFeature,
   ReferenceLayer,
@@ -14,6 +16,8 @@ import type {
 } from "../types";
 import {
   CAMERA_ICON_URL,
+  DEFAULT_PATH_COLOR,
+  pathLineHex,
   pinIconUrl,
   ROUTE_DOT_COLORS,
   ROUTE_LINE_COLOR,
@@ -53,6 +57,8 @@ interface Props {
   referenceLayer: ReferenceLayer | null;
   showReferenceLayer: boolean;
   defaultOtherKey: string;
+  /** The stock colour palette, used here for the colour a path draws in. */
+  otherPinPresets: OtherPreset[];
   /** The map's own light/dark setting — independent of the workspace theme. */
   mapTheme: "light" | "dark";
   mapView: "roadmap" | "satellite";
@@ -62,6 +68,9 @@ interface Props {
   drawMode: boolean;
   /** Draw-path mode: the same gesture, left open instead of closed into a ring. */
   pathMode: boolean;
+  /** The colour the path tool is armed with — what the preview is drawn in, so
+   *  a trace looks like the line it is about to become. */
+  pathColor: PathColor;
   /** Add-camera mode: a map click places a camera at that point. */
   cameraMode: boolean;
   sidebarCollapsed: boolean;
@@ -148,10 +157,11 @@ const POLYGON_STROKE = "#e7ad4a";
 const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.
 const POLYGON_SELECTED_STROKE = "#e2574c";
-// Paths are green, so a line reads apart from the amber study areas at a
-// glance. Softer here than the pure green the KML carries, the same way the
-// areas are drawn softer than the yellow they export as.
-const PATH_STROKE = "#2ecc71";
+// A path draws in the colour it was traced in, out of the same palette an OTHER
+// pin picks from. Green is what a line drawn before there was a choice is, and
+// what an uploaded one carries no answer for.
+const pathStroke = (color: PathColor | undefined, presets: OtherPreset[]): string =>
+  pathLineHex(color ?? DEFAULT_PATH_COLOR, presets);
 
 // A route's dot, in screen pixels: its radius, and how far clear of it the
 // location chip hangs. Small enough to read as a mark on the map rather than as
@@ -566,6 +576,17 @@ function buildReferenceOverlay(
   });
 }
 
+/** A corner dot on a trace in progress: white, ringed in the colour of whatever
+ *  is being drawn. Built per call because google.maps only exists once loaded. */
+const draftDotIcon = (stroke: string): google.maps.Symbol => ({
+  path: google.maps.SymbolPath.CIRCLE,
+  scale: 5,
+  fillColor: "#ffffff",
+  fillOpacity: 1,
+  strokeColor: stroke,
+  strokeWeight: 2,
+});
+
 const googleMapType = (view: "roadmap" | "satellite"): google.maps.MapTypeId =>
   view === "satellite"
     ? google.maps.MapTypeId.HYBRID
@@ -603,11 +624,13 @@ export function MapCanvas({
   referenceLayer,
   showReferenceLayer,
   defaultOtherKey,
+  otherPinPresets,
   mapTheme,
   mapView,
   dropMode,
   drawMode,
   pathMode,
+  pathColor,
   cameraMode,
   sidebarCollapsed,
   panelOpen,
@@ -683,6 +706,8 @@ export function MapCanvas({
   const draftRef = useRef<LatLon[]>([]);
   const draftLineRef = useRef<google.maps.Polyline | null>(null);
   const draftDotsRef = useRef<google.maps.Marker[]>([]);
+  // The colour those preview overlays are currently wearing — see renderDraft.
+  const draftStrokeRef = useRef("");
   // Whether the shapes have been framed yet — only an import (0 → N with no
   // pins) fits the camera; interactive drawing/editing never moves it.
   const shapesFramedRef = useRef(false);
@@ -1278,11 +1303,16 @@ export function MapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPolygonId, polygons, mapsStatus]);
 
-  // A path is green where an area is amber, but turns the same red when picked
-  // — one visual language for "this is the thing about to be deleted".
-  function applyPathStyle(overlay: google.maps.Polyline, selected: boolean) {
+  // A path draws in its own colour, but turns the same red as a picked area when
+  // picked — one visual language for "this is the thing about to be deleted",
+  // whichever colour the line is the rest of the time.
+  function applyPathStyle(
+    overlay: google.maps.Polyline,
+    selected: boolean,
+    color: PathColor | undefined,
+  ) {
     overlay.setOptions({
-      strokeColor: selected ? POLYGON_SELECTED_STROKE : PATH_STROKE,
+      strokeColor: selected ? POLYGON_SELECTED_STROKE : pathStroke(color, otherPinPresets),
       strokeOpacity: selected ? 1 : 0.95,
       strokeWeight: selected ? 5 : 3,
       zIndex: selected ? 4 : 3,
@@ -1309,7 +1339,7 @@ export function MapCanvas({
           editable: !locked,
           clickable: !anyClickMode,
         });
-        applyPathStyle(overlay, item.id === selectedPathId);
+        applyPathStyle(overlay, item.id === selectedPathId, item.color);
         if (!locked) attachPathListeners(item.id, overlay, emitPathChange);
         // Right-clicking a vertex drops it (never below the two points that
         // make a line); right-clicking the line itself removes the whole path,
@@ -1472,7 +1502,7 @@ export function MapCanvas({
 
   useEffect(() => {
     pathOverlaysRef.current.forEach((overlay, id) =>
-      applyPathStyle(overlay, id === selectedPathId),
+      applyPathStyle(overlay, id === selectedPathId, paths.find((p) => p.id === id)?.color),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPathId, paths, mapsStatus]);
@@ -1623,6 +1653,7 @@ export function MapCanvas({
     draftLineRef.current = null;
     draftDotsRef.current.forEach((dot) => dot.setMap(null));
     draftDotsRef.current = [];
+    draftStrokeRef.current = "";
   }
 
   // Redraw the preview: a line through the committed corners (optionally trailing
@@ -1632,7 +1663,12 @@ export function MapCanvas({
   function renderDraft(cursor?: google.maps.LatLng) {
     const map = mapRef.current;
     if (!map) return;
-    const stroke = tracing === "path" ? PATH_STROKE : POLYGON_STROKE;
+    const stroke = tracing === "path" ? pathStroke(pathColor, otherPinPresets) : POLYGON_STROKE;
+    // Switching a path from green to yellow part-way through has to reach the
+    // corners already down. Compared rather than reapplied, because this runs on
+    // every mousemove and a colour changes at most once in a trace.
+    const recolour = draftStrokeRef.current !== stroke;
+    draftStrokeRef.current = stroke;
     const corners = draftRef.current.map((p) => ({ lat: p.lat, lng: p.lon }));
     if (!draftLineRef.current) {
       draftLineRef.current = new google.maps.Polyline({
@@ -1643,30 +1679,33 @@ export function MapCanvas({
         strokeWeight: 2,
         zIndex: 5,
       });
+    } else if (recolour) {
+      draftLineRef.current.setOptions({ strokeColor: stroke });
     }
     draftLineRef.current.setPath(cursor ? [...corners, cursor] : corners);
 
     const dots = draftDotsRef.current;
+    if (recolour) dots.forEach((dot) => dot.setIcon(draftDotIcon(stroke)));
     while (dots.length < corners.length) {
       dots.push(
         new google.maps.Marker({
           map,
           clickable: false,
           zIndex: 6,
-          icon: {
-            path: google.maps.SymbolPath.CIRCLE,
-            scale: 5,
-            fillColor: "#ffffff",
-            fillOpacity: 1,
-            strokeColor: stroke,
-            strokeWeight: 2,
-          },
+          icon: draftDotIcon(stroke),
         }),
       );
     }
     while (dots.length > corners.length) dots.pop()?.setMap(null);
     dots.forEach((dot, i) => dot.setPosition(corners[i]));
   }
+
+  // A colour picked while a line is half-drawn: repaint what is on the map so
+  // the preview keeps matching the path it is going to become.
+  useEffect(() => {
+    if (tracing === "path" && draftRef.current.length > 0) renderDraft();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathColor]);
 
   // Turn the traced corners into the shape the armed tool was drawing. A
   // double-click finishes by way of two same-spot clicks, so any trailing
