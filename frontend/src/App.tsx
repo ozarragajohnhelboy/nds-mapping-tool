@@ -32,10 +32,11 @@ import {
   applyTypedNumber,
   commitNumbers,
   followPinNumbers,
-  movePin,
   nextSeq,
   seedSeqs,
+  shiftSeqsFrom,
 } from "./pinOrder";
+import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./panelOrder";
 import type {
   AppConfig,
   CurrentUser,
@@ -1167,11 +1168,31 @@ export default function App() {
     toast("info", `Removed “${pin.origName}”.`);
   };
 
-  // Reorder from a list drag: the dragged pin moves to its dropped index and the
-  // whole list renumbers so the manual order becomes the numbering (this is the
-  // one action that overrides the automatic numeric sort).
-  const movePinTo = (fromIndex: number, toIndex: number) => {
-    commitPins("reordering the list", (d) => withPins(d, movePin(d.pins, fromIndex, toIndex)));
+  // Reorder from a list drag: the dragged card moves to its dropped index and
+  // the whole list renumbers so the manual order becomes the numbering (this is
+  // the one action that overrides the automatic numeric sort).
+  //
+  // Cards, not pins: a route is one card carrying every counter standing on it,
+  // so dragging it moves that whole block and the numbers follow — and because
+  // a route moved by hand is no longer the row it was uploaded from, the routes
+  // renumber with it. See panelOrder.
+  const moveEntryTo = (fromIndex: number, toIndex: number) => {
+    commitPins("reordering the list", (d) => {
+      const next = moveEntry(d.pins, d.routes, fromIndex, toIndex);
+      if (next.pins === d.pins && next.routes === d.routes) return d;
+      return { ...d, pins: next.pins, routes: next.routes };
+    });
+  };
+
+  // Two of one route's counters trading places on its card. They trade numbers
+  // with each other and stay exactly where they are on the map: the row order is
+  // which counter is 002, and the stop order — untouched here — is where each
+  // one stands along the line. See panelOrder.moveWithinRoute.
+  const moveRoutePinTo = (routeId: string, fromIndex: number, toIndex: number) => {
+    const name = routes.find((r) => r.id === routeId)?.name ?? "the route";
+    commitPins(`reordering the pins on ${name}`, (d) =>
+      withPins(d, moveWithinRoute(d.pins, d.routes, routeId, fromIndex, toIndex)),
+    );
   };
 
   // Commit an export-name edit: the typed "-NNN" is treated as the slot the pin
@@ -1329,8 +1350,14 @@ export default function App() {
    *
    * The new pin joins the end of the stop list and every stop that has not been
    * dragged by hand re-spaces, so a route counted once at its middle becomes a
-   * route counted at its thirds. It joins the end of the ATR numbering too,
-   * like any other pin added to the map.
+   * route counted at its thirds.
+   *
+   * It takes the next number on *this route* rather than the next number on the
+   * map: a route counting up to ATR-003 gains ATR-004, and the pins wearing 004
+   * and beyond move up one to make room. That is what the route card promises by
+   * listing its counters in order — what a route counts has to read down the
+   * card — and it is why the pin is put into the list beside the ones it belongs
+   * with rather than at the bottom of it.
    */
   const addRoutePin = (routeId: string) => {
     const route = routes.find((r) => r.id === routeId);
@@ -1339,11 +1366,16 @@ export default function App() {
     // be replayable — the id comes from a random uuid.
     const pin = routeMidPin(route.beginning.at, route.name, config.defaultOtherKey);
     commitPins(`adding a pin to ${route.name}`, (d) => {
-      const seq = nextSeq(d.pins, "ATR");
-      const added = { ...d, pins: [...d.pins, { ...pin, seq }] };
+      const current = d.routes.find((r) => r.id === routeId);
+      if (!current) return d;
+      // A route holding no pins has no run to continue, so its first new one
+      // joins the end of the map's ATR numbering as any other pin would.
+      const seq = nextRouteSeq(d.pins, current) ?? nextSeq(d.pins, "ATR");
+      const pins = shiftSeqsFrom(d.pins, "ATR", seq);
+      pins.splice(routeInsertIndex(pins, current), 0, { ...pin, seq });
       // reshapeRoute is what actually places it: the new stop has no position
       // of its own until the route divides its line by the new count.
-      return reshapeRoute(added, routeId, (r) => ({
+      return reshapeRoute({ ...d, pins }, routeId, (r) => ({
         ...r,
         stops: [...r.stops, { pinId: pin.id, moved: false }],
       }));
@@ -2891,7 +2923,8 @@ export default function App() {
               // The map focus machinery is keyed by marker id, and a camera's is
               // as good as a pin's — so the same pan-and-pulse serves both.
               onCameraFocus={focusPin}
-              onMovePin={movePinTo}
+              onMoveEntry={moveEntryTo}
+              onMoveRoutePin={moveRoutePinTo}
               onCommitNumbers={commitPinNumbers}
               onPinHover={setHoveredPinId}
               onPinFocus={focusPin}

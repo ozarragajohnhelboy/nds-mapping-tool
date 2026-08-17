@@ -82,6 +82,26 @@ export function nextSeq(pins: Pin[], type: PinType): number {
 }
 
 /**
+ * Make room at `seq` within one type group: every pin of that type already
+ * standing at that number or past it moves up one, name overrides included.
+ *
+ * What inserting means to a list where the numbers are the point. Used when a
+ * pin joins the middle of a run rather than the end of it — a route's next
+ * counter follows the last number on *that route*, so the numbers below it
+ * shift rather than the new pin taking the highest number on the map.
+ */
+export function shiftSeqsFrom(pins: Pin[], type: PinType, seq: number): Pin[] {
+  return pins.map((p) => {
+    if (p.type !== type || (p.seq ?? 0) < seq) return p;
+    const next = (p.seq ?? 0) + 1;
+    const nameOverride = p.nameOverride.trim()
+      ? withSeqInName(p.nameOverride, next)
+      : p.nameOverride;
+    return { ...p, seq: next, nameOverride };
+  });
+}
+
+/**
  * Sync every pin's seq to its current visible number, then sort within types.
  * Used after a study-type change (single or bulk), where pins arrive in a new
  * group carrying their own numbers and have to be sorted back into place.
@@ -161,16 +181,6 @@ export function followPinNumbers(pins: Pin[], cameras: MapCamera[]): MapCamera[]
   return changed ? next : cameras;
 }
 
-/**
- * Move the pin at `fromIndex` to `toIndex` (the insertion index once it has been
- * lifted out), then renumber. Used by the pointer drag, which works in indices.
- */
-export function movePin(pins: Pin[], fromIndex: number, toIndex: number): Pin[] {
-  if (fromIndex < 0 || fromIndex >= pins.length) return pins;
-  const to = Math.max(0, Math.min(toIndex, pins.length - 1));
-  if (to === fromIndex) return pins;
-  const next = [...pins];
-  const [moved] = next.splice(fromIndex, 1);
-  next.splice(to, 0, moved);
-  return renumberByOrder(next);
-}
+// A list drag moves *cards*, not pins — a route's card carries every pin
+// standing on it — so the reorder itself lives in panelOrder.moveEntry, which
+// flattens the reordered cards back into pins and renumbers from there.

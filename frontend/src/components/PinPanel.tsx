@@ -1,20 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from "react";
 import type {
   AppConfig,
   MapCamera,
   MapRoute,
+  OtherPreset,
   Pin,
   PinType,
   RegionInfo,
   RouteEnd,
   RouteEndRole,
 } from "../types";
-import { pinAccentHex, ROUTE_DOT_COLORS, routeDotId } from "../types";
+import { pinAccentHex, ROUTE_DOT_COLORS, ROUTE_LINE_COLOR, routeDotId, TYPE_LABELS } from "../types";
 import { buildAppNames, buildNames } from "../naming";
+import { panelEntries, type PanelEntry } from "../panelOrder";
 import { PinCard } from "./PinCard";
-import { IconCamera, IconPath, IconPlus, IconTrash, IconX } from "./icons";
+import { PinDetails } from "./PinDetails";
+import {
+  IconCamera,
+  IconChevronRight,
+  IconGrip,
+  IconPath,
+  IconPin,
+  IconPlus,
+  IconTrash,
+  IconX,
+} from "./icons";
 
 interface Props {
   open: boolean;
@@ -23,11 +35,10 @@ interface Props {
    *  listed below it, for the one thing about them that is worth editing from a
    *  panel rather than the map: the label they export under. */
   cameras: MapCamera[];
-  /** Uploaded routes, listed above the pins as the working drawings they are.
-   *  Nothing about a route is editable from here: it is read from a file, and
-   *  the only thing to do with one from a panel is find its ends on the map or
-   *  take it away. The ATR pin each one placed is in `pins`, on a card of its
-   *  own like any other study location. */
+  /** Uploaded routes, listed among the pins as the cards they are. A route's
+   *  card carries every ATR pin standing on it — the only part of a route that
+   *  reaches the export — so those pins have no card of their own: they are
+   *  read, renamed and deleted inside the route that placed them. */
   routes: MapRoute[];
   region: RegionInfo | null;
   config: AppConfig;
@@ -49,7 +60,12 @@ interface Props {
   onRenameCamera: (id: string, name: string) => void;
   onDeleteCamera: (id: string) => void;
   onCameraFocus: (id: string) => void;
-  onMovePin: (fromIndex: number, toIndex: number) => void;
+  /** A card dropped in a new slot, in list positions: a route card carries
+   *  every pin standing on it, so this moves cards rather than pins. */
+  onMoveEntry: (fromIndex: number, toIndex: number) => void;
+  /** One of a route's own rows dropped in another of that route's slots — the
+   *  counters trade numbers without either of them leaving the route. */
+  onMoveRoutePin: (routeId: string, fromIndex: number, toIndex: number) => void;
   /** An export-name edit settled: adopt its typed number, moving the pin there. */
   onCommitNumbers: (id: string) => void;
   onPinHover: (id: string | null) => void;
@@ -59,6 +75,7 @@ interface Props {
 
 /** Live pointer-drag bookkeeping, captured once at the start of a drag. */
 interface DragInfo {
+  /** The dragged card's entry key — see panelOrder. */
   id: string;
   from: number;
   startY: number;
@@ -84,8 +101,22 @@ interface DropChip {
   ms: number;
 }
 
+/** One ATR pin on a route, with everything its row needs to draw and edit it. */
+interface RouteStopView {
+  pin: Pin;
+  name: string;
+  appName: string;
+  /** Dragged by hand on the map, and so no longer held in the route's slot. */
+  moved: boolean;
+  selected: boolean;
+  highlighted: boolean;
+  dragging: boolean;
+}
+
 /** Matches the .pin-card margin-bottom in styles.css. */
 const CARD_GAP = 10;
+/** Matches the .route-mid row gap in styles.css. */
+const ROW_GAP = 6;
 /** Pointer travel before a press becomes a drag (so clicks still focus). */
 const DRAG_THRESHOLD = 4;
 /** Offset from a slot's top to the middle of its card header — the chip is
@@ -106,6 +137,15 @@ const SHIFT_TRANSITION = "transform 200ms cubic-bezier(0.2, 0, 0, 1)";
 /** Length of the .is-renumbered pulse in styles.css. */
 const RENUMBER_PULSE_MS = 620;
 
+/** Every card that takes part in the drag — a route's card and a lone pin's,
+ *  but not the cameras below them, which are in no order worth dragging. */
+const CARD_SELECTOR = "[data-route-id],[data-pin-id]";
+
+/** The entry key a rendered card stands for, read back off the DOM. */
+function cardKey(el: HTMLElement): string {
+  return el.dataset.routeId ? `route:${el.dataset.routeId}` : `pin:${el.dataset.pinId}`;
+}
+
 /** Distance-scaled drop duration, clamped to the reference min/max. */
 function dropDuration(distance: number): number {
   return Math.min(DROP_MAX_MS, DROP_MIN_MS + Math.abs(distance) * 0.4);
@@ -113,7 +153,7 @@ function dropDuration(distance: number): number {
 
 /** Where the dragged card would land: number of other cards whose midpoint is
  *  above the pointer. */
-function targetIndex(info: DragInfo, y: number): number {
+function targetIndex(info: { from: number; mids: number[] }, y: number): number {
   let count = 0;
   for (let i = 0; i < info.mids.length; i++) {
     if (i !== info.from && info.mids[i] < y) count++;
@@ -124,10 +164,17 @@ function targetIndex(info: DragInfo, y: number): number {
 /**
  * Top edge every card would occupy — in drag-start viewport coords — if the drag
  * landed at index `to`. Laid out from real per-card heights rather than one
- * shared span, because TMC/ATR/OTHER cards are different heights and an averaged
- * span makes the gap drift out of true on a mixed list.
+ * shared span, because a route's card, a TMC card and an ATR card are different
+ * heights and an averaged span makes the gap drift out of true on a mixed list.
+ *
+ * Serves the ATR rows inside a route card too, which are laid out the same way
+ * and differ in height for the same reason (an opened row is a form).
  */
-function layoutFor(info: DragInfo, to: number): number[] {
+function layoutFor(
+  info: { from: number; tops: number[]; heights: number[] },
+  to: number,
+  gap: number,
+): number[] {
   const n = info.tops.length;
   const others: number[] = [];
   for (let i = 0; i < n; i++) if (i !== info.from) others.push(i);
@@ -136,7 +183,7 @@ function layoutFor(info: DragInfo, to: number): number[] {
   let y = info.tops[0];
   for (const idx of order) {
     next[idx] = y;
-    y += info.heights[idx] + CARD_GAP;
+    y += info.heights[idx] + gap;
   }
   return next;
 }
@@ -184,34 +231,417 @@ function RouteEndRow({
   );
 }
 
+/** Live bookkeeping for a row drag, captured once as the grip is pressed. */
+interface RowDragInfo {
+  from: number;
+  startY: number;
+  mids: number[];
+  tops: number[];
+  heights: number[];
+  /** The panel's scroll position when the rows were measured, and how far it has
+   *  moved since — the list can still be wheeled while a row is held. */
+  listScroll: number;
+  shift: number;
+  moved: boolean;
+}
+
 /**
- * One route in the list: its two ends, and the ATR pin it stands between them.
+ * Drag-to-reorder for the ATR rows inside one route card.
+ *
+ * Deliberately smaller than the card drag above. A row is a compact tile, so it
+ * is the thing under the pointer: no preview chip standing in for it, and no
+ * landing slot, because there is nowhere for it to land except this card. It is
+ * started from the row's grip alone — pressing anywhere else on a row still
+ * drags the route card it belongs to, which is the gesture that was there first.
+ *
+ * No auto-scroll either: a row can only be dropped between its own siblings, and
+ * a card taller than the panel is a card with more counters on one route than
+ * anyone has yet had.
+ */
+function useRowDrag(
+  midRef: RefObject<HTMLDivElement | null>,
+  scrollRef: RefObject<HTMLDivElement | null>,
+  /** Raised for the drop's trailing click, which must not also focus the pin on
+   *  the map. The panel's own, so one drag can only ever swallow one click. */
+  suppressClickRef: RefObject<boolean>,
+  /** The rows as they now stand, so a finished drop can find the row it moved. */
+  order: string,
+  onMove: (from: number, to: number) => void,
+) {
+  const infoRef = useRef<RowDragInfo | null>(null);
+  const [dragFrom, setDragFrom] = useState<number | null>(null);
+  const [dragY, setDragY] = useState(0);
+  const landingRef = useRef<{ id: string; offset: number } | null>(null);
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
+
+  /** Rows were measured in viewport coords; the panel may have scrolled since. */
+  const trackScroll = useCallback(
+    (info: RowDragInfo) => {
+      info.shift = (scrollRef.current?.scrollTop ?? 0) - info.listScroll;
+      return info.shift;
+    },
+    [scrollRef],
+  );
+
+  // Stable identities (empty deps) so add/removeEventListener always pair up.
+  const handleMove = useCallback(
+    (event: PointerEvent) => {
+      const info = infoRef.current;
+      if (!info) return;
+      if (!info.moved) {
+        if (Math.abs(event.clientY - info.startY) < DRAG_THRESHOLD) return;
+        info.moved = true;
+        suppressClickRef.current = true;
+        setDragFrom(info.from);
+      }
+      event.preventDefault(); // stop text selection while dragging
+      trackScroll(info);
+      setDragY(event.clientY);
+    },
+    [suppressClickRef, trackScroll],
+  );
+
+  const handleUp = useCallback(
+    (event: PointerEvent) => {
+      const info = infoRef.current;
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      infoRef.current = null;
+      setDragFrom(null);
+      if (!info?.moved) return;
+      window.setTimeout(() => (suppressClickRef.current = false), 0);
+      const shift = trackScroll(info);
+      const to = targetIndex(info, event.clientY + shift);
+      if (to === info.from) return;
+      // How far the row still is from the slot it was dropped over: the pointer
+      // rarely stops exactly on it, and the row is re-rendered *in* it.
+      const slot = layoutFor(info, to, ROW_GAP)[info.from] - info.tops[info.from];
+      const id = midRef.current
+        ?.querySelectorAll<HTMLElement>("[data-stop-id]")
+        [info.from]?.dataset.stopId;
+      if (id) landingRef.current = { id, offset: event.clientY - info.startY + shift - slot };
+      onMoveRef.current(info.from, to);
+    },
+    [handleMove, midRef, suppressClickRef, trackScroll],
+  );
+
+  // The dropped row finishes its move: it is put back under the pointer with no
+  // transition and then released, so it slides the last few pixels into its new
+  // slot rather than appearing there. The same trick, and the same curve, as the
+  // card list's FLIP.
+  useLayoutEffect(() => {
+    const landing = landingRef.current;
+    if (!landing) return;
+    landingRef.current = null;
+    const el = midRef.current?.querySelector<HTMLElement>(`[data-stop-id="${landing.id}"]`);
+    if (!el || Math.abs(landing.offset) < 0.5) return;
+    const ms = dropDuration(landing.offset);
+    el.style.transition = "none";
+    el.style.transform = `translateY(${landing.offset}px)`;
+    el.getBoundingClientRect(); // force reflow before releasing it
+    el.style.transition = `transform ${ms}ms ${DROP_EASE}`;
+    el.style.transform = "";
+    window.setTimeout(() => {
+      el.style.transition = "";
+    }, ms);
+  }, [order, midRef]);
+
+  useEffect(
+    () => () => {
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+    },
+    [handleMove, handleUp],
+  );
+
+  const begin = (from: number, event: ReactPointerEvent) => {
+    if (event.button !== 0) return; // left button only
+    event.stopPropagation(); // never also start the route card's own drag
+    const mid = midRef.current;
+    if (!mid) return;
+    const rows = Array.from(mid.querySelectorAll<HTMLElement>("[data-stop-id]"));
+    if (rows.length < 2 || from >= rows.length) return;
+    const rects = rows.map((row) => row.getBoundingClientRect());
+    infoRef.current = {
+      from,
+      startY: event.clientY,
+      mids: rects.map((r) => r.top + r.height / 2),
+      tops: rects.map((r) => r.top),
+      heights: rects.map((r) => r.height),
+      listScroll: scrollRef.current?.scrollTop ?? 0,
+      shift: 0,
+      moved: false,
+    };
+    window.addEventListener("pointermove", handleMove);
+    window.addEventListener("pointerup", handleUp);
+  };
+
+  const info = dragFrom !== null ? infoRef.current : null;
+  const layout = info ? layoutFor(info, targetIndex(info, dragY + info.shift), ROW_GAP) : null;
+
+  /** The dragged row follows the pointer; the rest slide to open its gap. */
+  const styleFor = (index: number): CSSProperties => {
+    if (!info || !layout) return {};
+    if (index === info.from) {
+      return {
+        // Plus the scroll: the row has already moved with the list's content,
+        // and this is what keeps it under the pointer that is holding it.
+        transform: `translateY(${dragY - info.startY + info.shift}px)`,
+        position: "relative",
+        zIndex: 2,
+      };
+    }
+    return {
+      transform: `translateY(${layout[index] - info.tops[index]}px)`,
+      transition: SHIFT_TRANSITION,
+      position: "relative",
+    };
+  };
+
+  return { dragging: dragFrom !== null, dragFrom, begin, styleFor };
+}
+
+/**
+ * One ATR pin standing on a route, as a row inside that route's card.
+ *
+ * This is the pin's card — it has no other. A counter placed by a route is read
+ * where the route is read: the same header a pin card carries (tick it, focus
+ * it, open it, delete it) over the same fields, so renaming the third counter on
+ * a route is done in the card that says it is the third counter on that route.
+ */
+function RouteStopRow({
+  stop,
+  region,
+  presets,
+  defaultOtherKey,
+  reorderable,
+  reordering,
+  dragStyle,
+  routeName,
+  onGripPointerDown,
+  onToggleSelect,
+  onPatch,
+  onTypeChange,
+  onDelete,
+  onCommitName,
+  onFocus,
+  onHover,
+}: {
+  stop: RouteStopView;
+  region: RegionInfo | null;
+  presets: OtherPreset[];
+  defaultOtherKey: string;
+  /** There is another row to trade places with. */
+  reorderable: boolean;
+  /** This row is the one being dragged within its card. */
+  reordering: boolean;
+  dragStyle: CSSProperties;
+  routeName: string;
+  onGripPointerDown: (event: ReactPointerEvent) => void;
+  onToggleSelect: () => void;
+  onPatch: (patch: Partial<Pin>) => void;
+  onTypeChange: (type: PinType) => void;
+  onDelete: () => void;
+  onCommitName: () => void;
+  onFocus: () => void;
+  onHover: (hovered: boolean) => void;
+}) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const { pin, name } = stop;
+  const detailsId = `route-stop-details-${pin.id}`;
+
+  return (
+    <div
+      className={`route-atr ${detailsOpen ? "is-expanded" : ""} ${
+        stop.selected ? "is-selected" : ""
+      } ${stop.highlighted ? "flash" : ""} ${stop.dragging ? "is-dragging" : ""} ${
+        reordering ? "is-reordering-row" : ""
+      }`}
+      // The accent follows the pin rather than the row: a counter switched to a
+      // speed request turns green on the map, and this is that pin.
+      style={{ borderLeftColor: pinAccentHex(pin, presets, defaultOtherKey), ...dragStyle }}
+      data-stop-id={pin.id}
+      title="Click to focus this pin on the map"
+      onMouseEnter={() => onHover(true)}
+      onMouseLeave={() => onHover(false)}
+      onClick={(event) => {
+        const target = event.target as HTMLElement;
+        if (!target.closest("button, input, select, label")) onFocus();
+      }}
+    >
+      <div className={`route-atr-head ${reorderable ? "has-grip" : ""}`}>
+        <label className="pin-select" title="Select this pin for bulk study changes">
+          <input
+            type="checkbox"
+            checked={stop.selected}
+            aria-label={`Select ${name}`}
+            onChange={onToggleSelect}
+          />
+        </label>
+        {/* `display: contents`, like a pin card's title block: the three lines
+            take their own places in the header grid, so the name and the
+            coordinates get the full width under the row of buttons. */}
+        <div className="route-atr-title">
+          <span className="route-atr-tag">{TYPE_LABELS[pin.type]} exported</span>
+          <div className="route-atr-name">
+            <strong title={`Current export name: ${name}`}>{name}</strong>
+            {/* Beside the name rather than up on the tag line, which is the one
+                line the row's buttons share and so the one with no room. Worth
+                saying at all because it is why this pin stays put while the
+                rest re-space around it. */}
+            {stop.moved && <em>· moved by hand</em>}
+          </div>
+          <small className="route-atr-coord">
+            {pin.lat.toFixed(6)}, {pin.lon.toFixed(6)}
+          </small>
+        </div>
+        <button
+          className="icon-btn pin-focus-btn"
+          title="Focus this pin on the map"
+          aria-label={`Focus ${name} on the map`}
+          onClick={onFocus}
+        >
+          <IconPin size={13} />
+        </button>
+        <button
+          type="button"
+          className="pin-details-toggle"
+          aria-expanded={detailsOpen}
+          aria-controls={detailsId}
+          aria-label={detailsOpen ? `Hide details for ${name}` : `Show details for ${name}`}
+          title={detailsOpen ? "Hide pin details" : "Rename this pin and set its study details"}
+          onClick={() => setDetailsOpen((open) => !open)}
+        >
+          <IconChevronRight size={13} />
+        </button>
+        <button
+          className="icon-btn icon-btn-danger"
+          title="Remove this pin from the route"
+          aria-label={`Remove pin ${name}`}
+          onClick={onDelete}
+        >
+          <IconX size={13} />
+        </button>
+        {/* The one part of the row that drags the row: everywhere else still
+            picks up the whole route card, which is the gesture that was here
+            first and the one that moves this pin's number *out* of the route.
+            Only offered where there is another counter to trade places with. */}
+        {reorderable && (
+          <button
+            type="button"
+            className="route-atr-grip"
+            title={`Drag to reorder ${name} within ${routeName}`}
+            aria-label={`Reorder ${name} within ${routeName}`}
+            onPointerDown={onGripPointerDown}
+          >
+            <IconGrip size={13} />
+          </button>
+        )}
+      </div>
+      {detailsOpen && (
+        <div id={detailsId} className="pin-card-body route-atr-body">
+          <PinDetails
+            pin={pin}
+            name={name}
+            appName={stop.appName}
+            region={region}
+            presets={presets}
+            defaultOtherKey={defaultOtherKey}
+            onPatch={onPatch}
+            onCommitName={onCommitName}
+            // No type control in the row above, so it opens with the rest of
+            // the settings — a counter retyped out of ATR is still this
+            // route's pin, and the row's label follows what it became.
+            onTypeChange={onTypeChange}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One route in the list: its two ends, and the ATR pins it stands between them.
  *
  * Laid out the way the route itself is — beginning, middle, ending — because
- * that is what the ATR pin's position means: it is not a footnote about the
- * route, it is a place on it. The pin is named here rather than only on its own
- * card further down, since the export carries it and nothing else of the route,
- * which is worth saying where somebody is looking at the route.
+ * that is what an ATR pin's position means: it is not a footnote about the
+ * route, it is a place on it. The pins are named and edited here rather than on
+ * cards of their own further down, since the export carries them and nothing
+ * else of the route; and the whole card drags as one, so a route moved up the
+ * list takes its counters — and their numbers — with it.
  */
 function RouteCard({
   route,
   stops,
+  region,
+  presets,
+  defaultOtherKey,
+  highlighted,
+  reordering,
+  dragStyle,
+  onDragPointerDown,
   onFocusDot,
   onFocusPin,
+  onHoverPin,
   onAddPin,
   onDelete,
+  onToggleSelect,
+  onPatchPin,
+  onTypeChange,
+  onDeletePin,
+  onCommitName,
+  onMoveStop,
+  scrollRef,
+  suppressClickRef,
 }: {
   route: MapRoute;
-  /** The pins standing on this route, in order along the line, each with the
-   *  name and coordinates it will export under. */
-  stops: { id: string; name: string; lat: number; lon: number; moved: boolean }[];
+  /** The pins standing on this route, in the order the card lists them. */
+  stops: RouteStopView[];
+  region: RegionInfo | null;
+  presets: OtherPreset[];
+  defaultOtherKey: string;
+  /** One of this route's pins was just clicked on the map. */
+  highlighted: boolean;
+  reordering: boolean;
+  dragStyle: CSSProperties;
+  onDragPointerDown: (event: ReactPointerEvent) => void;
   onFocusDot: (role: RouteEndRole) => void;
   onFocusPin: (pinId: string) => void;
+  onHoverPin: (pinId: string, hovered: boolean) => void;
   onAddPin: () => void;
   onDelete: () => void;
+  onToggleSelect: (pinId: string) => void;
+  onPatchPin: (pinId: string, patch: Partial<Pin>) => void;
+  onTypeChange: (pinId: string, type: PinType) => void;
+  onDeletePin: (pinId: string) => void;
+  onCommitName: (pinId: string) => void;
+  /** One of this route's rows dropped in another of its slots. */
+  onMoveStop: (fromIndex: number, toIndex: number) => void;
+  /** The panel's scrolling list, so a row drag can follow it if it is wheeled. */
+  scrollRef: RefObject<HTMLDivElement | null>;
+  /** The panel's click guard, raised while either kind of drag is running. */
+  suppressClickRef: RefObject<boolean>;
 }) {
+  const midRef = useRef<HTMLDivElement>(null);
+  const rows = useRowDrag(
+    midRef,
+    scrollRef,
+    suppressClickRef,
+    stops.map((stop) => stop.pin.id).join("|"),
+    onMoveStop,
+  );
   return (
-    <div className="route-card" data-route-id={route.id}>
+    <div
+      className={`route-card ${highlighted ? "flash" : ""} ${reordering ? "is-reordering" : ""}`}
+      style={dragStyle}
+      data-route-id={route.id}
+      // What the highlight machinery looks a route up by: a pin clicked on the
+      // map has no card of its own to scroll to, so it scrolls to this one.
+      data-pin-ids={stops.map((stop) => stop.pin.id).join(" ")}
+      title="Drag to reorder this route and the pins on it"
+      onPointerDown={onDragPointerDown}
+    >
       <div className="route-card-head">
         <span className="route-card-icon">
           <IconPath size={15} />
@@ -224,7 +654,7 @@ function RouteCard({
         </div>
         <button
           className="icon-btn icon-btn-danger"
-          title="Remove this route, its dots and the ATR pin at its middle"
+          title="Remove this route, its dots and the ATR pins along it"
           aria-label={`Remove ${route.name}`}
           onClick={onDelete}
         >
@@ -241,25 +671,27 @@ function RouteCard({
             segment of the rail, and it has no border or padding of its own — so
             the segment measures from the same edge the two end rows measure
             from, rather than from inside an ATR row's 4px accent border. */}
-        <div className="route-mid">
-          {stops.map((stop) => (
-            <button
-              key={stop.id}
-              type="button"
-              className="route-atr"
-              onClick={() => onFocusPin(stop.id)}
-            >
-              <span>
-                ATR exported
-                {/* Worth saying, because it is why this one stays put while the
-                    rest re-space around it. */}
-                {stop.moved && <em> · moved by hand</em>}
-              </span>
-              <strong>{stop.name}</strong>
-              <small>
-                {stop.lat.toFixed(6)}, {stop.lon.toFixed(6)}
-              </small>
-            </button>
+        <div className={`route-mid ${rows.dragging ? "is-reordering-rows" : ""}`} ref={midRef}>
+          {stops.map((stop, index) => (
+            <RouteStopRow
+              key={stop.pin.id}
+              stop={stop}
+              region={region}
+              presets={presets}
+              defaultOtherKey={defaultOtherKey}
+              reorderable={stops.length > 1}
+              reordering={rows.dragFrom === index}
+              dragStyle={rows.styleFor(index)}
+              routeName={route.name}
+              onGripPointerDown={(event) => rows.begin(index, event)}
+              onToggleSelect={() => onToggleSelect(stop.pin.id)}
+              onPatch={(patch) => onPatchPin(stop.pin.id, patch)}
+              onTypeChange={(type) => onTypeChange(stop.pin.id, type)}
+              onDelete={() => onDeletePin(stop.pin.id)}
+              onCommitName={() => onCommitName(stop.pin.id)}
+              onFocus={() => onFocusPin(stop.pin.id)}
+              onHover={(hovered) => onHoverPin(stop.pin.id, hovered)}
+            />
           ))}
           {stops.length === 0 && (
             <p className="route-card-note">
@@ -365,7 +797,8 @@ export function PinPanel({
   onRenameCamera,
   onDeleteCamera,
   onCameraFocus,
-  onMovePin,
+  onMoveEntry,
+  onMoveRoutePin,
   onCommitNumbers,
   onPinHover,
   onPinFocus,
@@ -376,29 +809,16 @@ export function PinPanel({
   // What each pin would be called under the app's own naming — offered on the
   // cards of pins that are still wearing the name a client's file gave them.
   const appNames = buildAppNames(pins);
+  const nameById = new Map(pins.map((pin, index) => [pin.id, names[index]]));
+  const appNameById = new Map(pins.map((pin, index) => [pin.id, appNames[index]]));
 
-  // Every pin is an ordinary card now, a route's ATR pin included: it is a study
-  // location that happens to have been placed by a route, and there is nothing
-  // about it that the list should treat differently.
-  const normalEntries = pins.map((pin, index) => ({
-    pin,
-    index,
-    name: names[index],
-    appName: appNames[index],
-  }));
-  // What each pin standing on a route is called and where it stands, so a route
-  // card can list what that route will export as.
-  const pinById = new Map(
-    pins.map((pin, index) => [
-      pin.id,
-      { id: pin.id, name: names[index], lat: pin.lat, lon: pin.lon },
-    ]),
-  );
+  // The list as it is drawn: a card per route, carrying the pins standing on
+  // it, and a card per pin standing on none. This is also the order a drag
+  // works in — see panelOrder.
+  const entries = panelEntries(pins, routes);
 
-  const selectedCount = normalEntries.reduce((n, { pin }) => (selectedIds.has(pin.id) ? n + 1 : n), 0);
-  const allSelected = normalEntries.length > 0 && selectedCount === normalEntries.length;
-  const orderIndexesRef = useRef<number[]>([]);
-  orderIndexesRef.current = normalEntries.map(({ index }) => index);
+  const selectedCount = pins.reduce((n, pin) => (selectedIds.has(pin.id) ? n + 1 : n), 0);
+  const allSelected = pins.length > 0 && selectedCount === pins.length;
   // Show the "some but not all" tick state on the Select-all checkbox.
   const selectAllRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
@@ -422,19 +842,17 @@ export function PinPanel({
   // A completed drag ends in a click event we must swallow (so the drop doesn't
   // also focus the pin on the map).
   const suppressClickRef = useRef(false);
-  // Live copies for the stable window listeners below (which never re-bind).
-  const pinsRef = useRef(pins);
-  pinsRef.current = pins;
-  const onMovePinRef = useRef(onMovePin);
-  onMovePinRef.current = onMovePin;
+  // Live copy for the stable window listeners below (which never re-bind).
+  const onMoveEntryRef = useRef(onMoveEntry);
+  onMoveEntryRef.current = onMoveEntry;
   const pointerYRef = useRef(0);
   const autoScrollRef = useRef<number | null>(null);
 
-  /** Where every card is drawn right now, by pin id — the "First" of a FLIP. */
+  /** Where every card is drawn right now, by entry — the "First" of a FLIP. */
   const captureTops = useCallback((): Map<string, number> => {
     const tops = new Map<string, number>();
-    listRef.current?.querySelectorAll<HTMLElement>("[data-pin-id]").forEach((el) => {
-      tops.set(el.dataset.pinId!, el.getBoundingClientRect().top);
+    listRef.current?.querySelectorAll<HTMLElement>(CARD_SELECTOR).forEach((el) => {
+      tops.set(cardKey(el), el.getBoundingClientRect().top);
     });
     return tops;
   }, []);
@@ -451,8 +869,8 @@ export function PinPanel({
   const playFlip = useCallback((firstTops: Map<string, number>, pulseId?: string) => {
     const list = listRef.current;
     if (!list) return;
-    list.querySelectorAll<HTMLElement>("[data-pin-id]").forEach((el) => {
-      const id = el.dataset.pinId!;
+    list.querySelectorAll<HTMLElement>(CARD_SELECTOR).forEach((el) => {
+      const id = cardKey(el);
       const first = firstTops.get(id);
       if (first === undefined) return;
       const delta = first - el.getBoundingClientRect().top;
@@ -485,8 +903,8 @@ export function PinPanel({
   // — otherwise the reorder flashes into place and the slide starts from there.
   const nameFlipRef = useRef<{ tops: Map<string, number>; id: string } | null>(null);
 
-  const commitName = (id: string) => {
-    nameFlipRef.current = { tops: captureTops(), id };
+  const commitName = (id: string, key: string) => {
+    nameFlipRef.current = { tops: captureTops(), id: key };
     onCommitNumbers(id);
     // An edit that changes no numbers re-renders nothing, so the layout effect
     // below never runs; drop the measurement rather than leave it to fire on
@@ -510,7 +928,7 @@ export function PinPanel({
   }, []);
 
   // Runs every frame for the life of the drag: scrolls the list when the pointer
-  // sits in an edge zone, so a pin can be moved further than one screenful.
+  // sits in an edge zone, so a card can be moved further than one screenful.
   const autoScrollStep = useCallback(() => {
     const info = dragRef.current;
     const list = listRef.current;
@@ -570,7 +988,7 @@ export function PinPanel({
       const to = targetIndex(info, event.clientY + shift);
       // Send the preview chip flying into the slot it was hovering over, rather
       // than letting it blink out — the flight is what makes the drop land.
-      const projected = layoutFor(info, to)[info.from] - shift + CHIP_CENTRE;
+      const projected = layoutFor(info, to, CARD_GAP)[info.from] - shift + CHIP_CENTRE;
       const slotTop = Number.isFinite(projected) ? projected : event.clientY;
       setDropChip({
         id: info.id,
@@ -582,19 +1000,11 @@ export function PinPanel({
       });
 
       // FLIP: record where every card is drawn right now, reorder the underlying
-      // array, then let playFlip slide each card from there into its real final
+      // list, then let playFlip slide each card from there into its real final
       // slot. The cards have mostly slid there already during the drag, so this
       // is what absorbs the reflow when renumbering changes a card's height.
       const firstTops = captureTops();
-      if (to !== info.from) {
-        const orderIndexes = orderIndexesRef.current;
-        const fromFull = orderIndexes[info.from];
-        const toFull =
-          to >= orderIndexes.length
-            ? (orderIndexes[orderIndexes.length - 1] ?? pinsRef.current.length - 1)
-            : orderIndexes[to];
-        onMovePinRef.current(fromFull, toFull);
-      }
+      if (to !== info.from) onMoveEntryRef.current(info.from, to);
       setDragId(null);
       setScrollShift(0);
       requestAnimationFrame(() => playFlip(firstTops));
@@ -624,16 +1034,16 @@ export function PinPanel({
     };
   }, [dropChip]);
 
-  const beginDrag = (id: string, event: ReactPointerEvent) => {
+  const beginDrag = (key: string, event: ReactPointerEvent) => {
     if (event.button !== 0) return; // left button only
     const target = event.target as HTMLElement;
     // Form controls keep their normal behavior — never start a drag from them.
     if (target.closest("input, select, textarea, button, label, a, option")) return;
     const list = listRef.current;
     if (!list) return;
-    const from = normalEntries.findIndex(({ pin }) => pin.id === id);
-    const cards = Array.from(list.querySelectorAll<HTMLElement>("[data-pin-id]"));
-    if (from < 0 || cards.length !== normalEntries.length) return;
+    const from = entries.findIndex((entry) => entry.key === key);
+    const cards = Array.from(list.querySelectorAll<HTMLElement>(CARD_SELECTOR));
+    if (from < 0 || cards.length !== entries.length) return;
     // Measured plainly, with no attempt to suspend the cards' `content-visibility`
     // first: toggling that while forcing synchronous layout crashes the Chrome
     // renderer, and this runs on every pointerdown, plain clicks included. Cards
@@ -645,7 +1055,7 @@ export function PinPanel({
     pointerYRef.current = event.clientY;
     setScrollShift(0);
     dragRef.current = {
-      id,
+      id: key,
       from,
       startY: event.clientY,
       mids: rects.map((r) => r.top + r.height / 2),
@@ -662,7 +1072,9 @@ export function PinPanel({
 
   // Live drag geometry, recomputed each render from the frozen measurements.
   const active = dragId ? dragRef.current : null;
-  const layout = active ? layoutFor(active, targetIndex(active, dragY + scrollShift)) : null;
+  const layout = active
+    ? layoutFor(active, targetIndex(active, dragY + scrollShift), CARD_GAP)
+    : null;
 
   // Every card — the dragged one included — sits at its projected slot. The
   // dragged card's slot is what the chip is aiming at, so it must move too.
@@ -675,18 +1087,16 @@ export function PinPanel({
     };
   };
 
-  const chipIndex = active
-    ? pins.findIndex((p) => p.id === active.id)
-    : dropChip
-      ? pins.findIndex((p) => p.id === dropChip.id)
-      : -1;
-  const chipPin = chipIndex >= 0 ? pins[chipIndex] : null;
+  const chipKey = active ? active.id : dropChip ? dropChip.id : null;
+  const chipEntry = chipKey ? (entries.find((entry) => entry.key === chipKey) ?? null) : null;
 
-  // Scroll the clicked marker's card into view, flash it, then clear.
+  // Scroll the clicked marker's card into view, flash it, then clear. A pin
+  // standing on a route has no card of its own, so the route's card answers for
+  // it — which is where that pin is read and edited.
   useEffect(() => {
     if (!open || !highlightId) return;
     const card = listRef.current?.querySelector(
-      `[data-pin-id="${highlightId}"]`,
+      `[data-pin-id="${highlightId}"], [data-pin-ids~="${highlightId}"]`,
     );
     card?.scrollIntoView({ behavior: "smooth", block: "center" });
     const timer = window.setTimeout(onHighlightDone, 1600);
@@ -696,7 +1106,7 @@ export function PinPanel({
   useEffect(() => {
     if (!open || !draggingId) return;
     listRef.current
-      ?.querySelector(`[data-pin-id="${draggingId}"]`)
+      ?.querySelector(`[data-pin-id="${draggingId}"], [data-pin-ids~="${draggingId}"]`)
       ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [open, draggingId]);
 
@@ -708,6 +1118,22 @@ export function PinPanel({
       stopAutoScroll();
     };
   }, [handleMove, handleUp, stopAutoScroll]);
+
+  /** The pins of one route entry, dressed with everything a row needs. */
+  const stopViews = (entry: Extract<PanelEntry, { kind: "route" }>): RouteStopView[] => {
+    // By id rather than by position: a stop whose pin has already gone from the
+    // list is skipped when the entry is built, so the two are not index-aligned.
+    const moved = new Map(entry.route.stops.map((stop) => [stop.pinId, stop.moved]));
+    return entry.pins.map((pin) => ({
+      pin,
+      name: nameById.get(pin.id) ?? pin.origName,
+      appName: appNameById.get(pin.id) ?? "",
+      moved: moved.get(pin.id) ?? false,
+      selected: selectedIds.has(pin.id),
+      highlighted: highlightId === pin.id,
+      dragging: draggingId === pin.id,
+    }));
+  };
 
   const panel = (
     <aside
@@ -743,14 +1169,14 @@ export function PinPanel({
           </button>
         </div>
       </div>
-      {normalEntries.length > 0 && (
+      {pins.length > 0 && (
         <div className="pin-panel-selectbar">
           <label className="select-all-toggle">
             <input
               ref={selectAllRef}
               type="checkbox"
               checked={allSelected}
-              disabled={normalEntries.length === 0}
+              disabled={pins.length === 0}
               onChange={(event) => onToggleSelectAll(event.target.checked)}
             />
             <span>Select all</span>
@@ -761,56 +1187,77 @@ export function PinPanel({
         </div>
       )}
       <div className={`pin-panel-list ${active ? "is-dragging-list" : ""}`} ref={listRef}>
-        {routes.map((route) => (
-          <RouteCard
-            key={route.id}
-            route={route}
-            stops={route.stops.flatMap((stop) => {
-              // A stop whose pin has gone from the list has nothing to show —
-              // it is on its way out in the same commit that removed the pin.
-              const found = pinById.get(stop.pinId);
-              return found
-                ? [{ ...found, moved: stop.moved }]
-                : [];
-            })}
-            onFocusDot={(role) => onRouteDotFocus(routeDotId(route.id, role))}
-            onFocusPin={onPinFocus}
-            onAddPin={() => onAddRoutePin(route.id)}
-            onDelete={() => onDeleteRoute(route.id)}
-          />
-        ))}
-        {normalEntries.map(({ pin, name, appName }, visibleIndex) => (
-          <PinCard
-            key={pin.id}
-            pin={pin}
-            name={name}
-            appName={appName}
-            region={region}
-            presets={config.otherPinPresets}
-            defaultOtherKey={config.defaultOtherKey}
-            highlighted={highlightId === pin.id}
-            dragging={draggingId === pin.id}
-            reordering={dragId === pin.id}
-            selected={selectedIds.has(pin.id)}
-            onToggleSelect={() => onToggleSelect(pin.id)}
-            dragStyle={dragStyleFor(visibleIndex)}
-            onPatch={(patch) => onPatchPin(pin.id, patch)}
-            onTypeChange={(type) => onTypeChange(pin.id, type)}
-            onDelete={() => onDeletePin(pin.id)}
-            onCommitName={() => commitName(pin.id)}
-            onDragPointerDown={(event) => beginDrag(pin.id, event)}
-            // The pointer sweeps across neighbours mid-drag; ignore the hover
-            // they report or it would strobe markers on the map.
-            onHover={(hovered) => {
-              if (dragId) return;
-              onPinHover(hovered ? pin.id : null);
-            }}
-            onFocusMap={() => {
-              if (suppressClickRef.current) return;
-              onPinFocus(pin.id);
-            }}
-          />
-        ))}
+        {entries.map((entry, index) =>
+          entry.kind === "route" ? (
+            <RouteCard
+              key={entry.key}
+              route={entry.route}
+              stops={stopViews(entry)}
+              region={region}
+              presets={config.otherPinPresets}
+              defaultOtherKey={config.defaultOtherKey}
+              highlighted={entry.pins.some((pin) => pin.id === highlightId)}
+              reordering={dragId === entry.key}
+              dragStyle={dragStyleFor(index)}
+              onDragPointerDown={(event) => beginDrag(entry.key, event)}
+              onFocusDot={(role) => {
+                if (suppressClickRef.current) return;
+                onRouteDotFocus(routeDotId(entry.route.id, role));
+              }}
+              onFocusPin={(pinId) => {
+                if (suppressClickRef.current) return;
+                onPinFocus(pinId);
+              }}
+              // The pointer sweeps across rows mid-drag; ignore the hover they
+              // report or it would strobe markers on the map.
+              onHoverPin={(pinId, hovered) => {
+                if (dragId) return;
+                onPinHover(hovered ? pinId : null);
+              }}
+              onAddPin={() => onAddRoutePin(entry.route.id)}
+              onDelete={() => onDeleteRoute(entry.route.id)}
+              onToggleSelect={onToggleSelect}
+              onPatchPin={onPatchPin}
+              onTypeChange={onTypeChange}
+              onDeletePin={onDeletePin}
+              onCommitName={(pinId) => commitName(pinId, entry.key)}
+              onMoveStop={(from, to) => onMoveRoutePin(entry.route.id, from, to)}
+              scrollRef={listRef}
+              suppressClickRef={suppressClickRef}
+            />
+          ) : (
+            <PinCard
+              key={entry.key}
+              pin={entry.pin}
+              name={nameById.get(entry.pin.id) ?? entry.pin.origName}
+              appName={appNameById.get(entry.pin.id) ?? ""}
+              region={region}
+              presets={config.otherPinPresets}
+              defaultOtherKey={config.defaultOtherKey}
+              highlighted={highlightId === entry.pin.id}
+              dragging={draggingId === entry.pin.id}
+              reordering={dragId === entry.key}
+              selected={selectedIds.has(entry.pin.id)}
+              onToggleSelect={() => onToggleSelect(entry.pin.id)}
+              dragStyle={dragStyleFor(index)}
+              onPatch={(patch) => onPatchPin(entry.pin.id, patch)}
+              onTypeChange={(type) => onTypeChange(entry.pin.id, type)}
+              onDelete={() => onDeletePin(entry.pin.id)}
+              onCommitName={() => commitName(entry.pin.id, entry.key)}
+              onDragPointerDown={(event) => beginDrag(entry.key, event)}
+              // The pointer sweeps across neighbours mid-drag; ignore the hover
+              // they report or it would strobe markers on the map.
+              onHover={(hovered) => {
+                if (dragId) return;
+                onPinHover(hovered ? entry.pin.id : null);
+              }}
+              onFocusMap={() => {
+                if (suppressClickRef.current) return;
+                onPinFocus(entry.pin.id);
+              }}
+            />
+          ),
+        )}
         {/* Under the pins, not among them: a camera is equipment placed for a
             location rather than a location, and it takes no part in the
             numbering or the drag-to-reorder the cards above it are built on. */}
@@ -840,7 +1287,7 @@ export function PinPanel({
           for `position: fixed` descendants — so a chip rendered inside it would
           resolve these viewport coordinates against the panel and land far off
           screen, dragging a large blurred shadow across a promoted layer. */}
-      {chipPin &&
+      {chipEntry &&
         (active || dropChip) &&
         createPortal(
           <div
@@ -857,19 +1304,51 @@ export function PinPanel({
             <span
               className="pin-drag-chip-dot"
               style={{
-                background: pinAccentHex(chipPin, config.otherPinPresets, config.defaultOtherKey),
+                background:
+                  chipEntry.kind === "route"
+                    ? ROUTE_LINE_COLOR
+                    : pinAccentHex(
+                        chipEntry.pin,
+                        config.otherPinPresets,
+                        config.defaultOtherKey,
+                      ),
               }}
             />
             <span className="pin-drag-chip-body">
-              <span className="pin-drag-chip-name">{names[chipIndex]}</span>
-              {/* Same condition the card header uses — the source line is only
-                  meaningful while it still differs from the export name. */}
-              {chipPin.origName !== names[chipIndex] && (
-                <span className="pin-drag-chip-origin">Source: {chipPin.origName}</span>
+              {chipEntry.kind === "route" ? (
+                <>
+                  <span className="pin-drag-chip-name">{chipEntry.route.name}</span>
+                  <span className="pin-drag-chip-origin">
+                    {chipEntry.route.beginning.label} to {chipEntry.route.ending.label}
+                  </span>
+                  {/* What actually moves with the card: the pins it carries are
+                      the only part of a route the export ever sees. */}
+                  <span className="pin-drag-chip-coord">
+                    {chipEntry.pins.length} ATR pin
+                    {chipEntry.pins.length !== 1 ? "s" : ""}
+                    {chipEntry.pins.length > 0 &&
+                      ` · ${chipEntry.pins
+                        .map((pin) => nameById.get(pin.id) ?? pin.origName)
+                        .join(", ")}`}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span className="pin-drag-chip-name">
+                    {nameById.get(chipEntry.pin.id) ?? chipEntry.pin.origName}
+                  </span>
+                  {/* Same condition the card header uses — the source line is only
+                      meaningful while it still differs from the export name. */}
+                  {chipEntry.pin.origName !== nameById.get(chipEntry.pin.id) && (
+                    <span className="pin-drag-chip-origin">
+                      Source: {chipEntry.pin.origName}
+                    </span>
+                  )}
+                  <span className="pin-drag-chip-coord">
+                    {chipEntry.pin.lat.toFixed(6)}, {chipEntry.pin.lon.toFixed(6)}
+                  </span>
+                </>
               )}
-              <span className="pin-drag-chip-coord">
-                {chipPin.lat.toFixed(6)}, {chipPin.lon.toFixed(6)}
-              </span>
             </span>
           </div>,
           document.body,

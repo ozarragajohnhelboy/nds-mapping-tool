@@ -4,10 +4,10 @@ import {
   applyTypedNumber,
   commitNumbers,
   followPinNumbers,
-  movePin,
   nextSeq,
   renumberByOrder,
   seedSeqs,
+  shiftSeqsFrom,
 } from "./pinOrder";
 import { newCamera, newPin } from "./types";
 import type { MapCamera, Pin, PinType } from "./types";
@@ -161,34 +161,6 @@ describe("applyTypedNumber — a typed number moves the pin to that slot", () =>
   });
 });
 
-describe("movePin — a drag renumbers to match the new order", () => {
-  it("moves the dragged pin to its index and renumbers 1..n", () => {
-    const a = pin({ type: "TMC", seq: 2 });
-    const b = pin({ type: "TMC", seq: 3 });
-    const c = pin({ type: "TMC", seq: 4, nameOverride: "TMC-004" });
-    // Drag c (index 2) to the top (index 0).
-    const result = movePin([a, b, c], 2, 0);
-    expect(namesOf(result)).toEqual(["TMC-001", "TMC-002", "TMC-003"]);
-    expect(result.map((p) => p.id)).toEqual([c.id, a.id, b.id]);
-  });
-
-  it("rewrites the '-NNN' inside a manual override to match the new position", () => {
-    const a = pin({ type: "TMC", seq: 1, nameOverride: "TMC-001 6HR (2 PERSON)" });
-    const b = pin({ type: "TMC", seq: 2 });
-    const result = movePin([a, b], 0, 1); // move a below b
-    expect(namesOf(result)).toEqual(["TMC-001", "TMC-002 6HR (2 PERSON)"]);
-  });
-
-  it("clamps out-of-range indices and no-ops when nothing moves", () => {
-    const a = pin({ type: "TMC", seq: 1 });
-    const b = pin({ type: "TMC", seq: 2 });
-    expect(movePin([a, b], 0, 0)).toEqual([a, b]);
-    expect(movePin([a, b], 5, 0)).toEqual([a, b]);
-    // toIndex past the end clamps to the last slot.
-    expect(movePin([a, b], 0, 9).map((p) => p.id)).toEqual([b.id, a.id]);
-  });
-});
-
 describe("seedSeqs — imported numbers survive", () => {
   it("takes each pin's number from its imported name, gaps included", () => {
     const pins = [
@@ -210,11 +182,45 @@ describe("renumberByOrder + nextSeq", () => {
     expect(renumberByOrder(pins).map((p) => p.seq)).toEqual([1, 1, 2]);
   });
 
+  it("rewrites the '-NNN' inside a manual override to match the new position", () => {
+    const pins = renumberByOrder([
+      pin({ type: "TMC", seq: 2 }),
+      pin({ type: "TMC", seq: 1, nameOverride: "TMC-001 6HR (2 PERSON)" }),
+    ]);
+    expect(namesOf(pins)).toEqual(["TMC-001", "TMC-002 6HR (2 PERSON)"]);
+  });
+
   it("nextSeq is one past the highest seq of that type", () => {
     const pins = [pin({ type: "TMC", seq: 1 }), pin({ type: "TMC", seq: 4 }), pin({ type: "ATR", seq: 9 })];
     expect(nextSeq(pins, "TMC")).toBe(5);
     expect(nextSeq(pins, "ATR")).toBe(10);
     expect(nextSeq(pins, "OTHER")).toBe(1);
+  });
+});
+
+/**
+ * A pin joining the middle of a run rather than the end of it — the next
+ * counter on a route, which follows the last number on *that* route however
+ * far the map's numbering has run on past it.
+ */
+describe("shiftSeqsFrom — making room in the middle of a run", () => {
+  it("moves the pins at that number and past it up one", () => {
+    const pins = [
+      pin({ type: "ATR", seq: 3 }),
+      pin({ type: "ATR", seq: 4 }),
+      pin({ type: "ATR", seq: 5 }),
+    ];
+    expect(shiftSeqsFrom(pins, "ATR", 4).map((p) => p.seq)).toEqual([3, 5, 6]);
+  });
+
+  it("leaves the other type groups where they are", () => {
+    const pins = [pin({ type: "ATR", seq: 2 }), pin({ type: "TMC", seq: 2 })];
+    expect(shiftSeqsFrom(pins, "ATR", 2).map((p) => p.seq)).toEqual([3, 2]);
+  });
+
+  it("rewrites the '-NNN' inside a manual override with it", () => {
+    const pins = [pin({ type: "ATR", seq: 4, nameOverride: "MAIN ST-004 48-HR" })];
+    expect(namesOf(shiftSeqsFrom(pins, "ATR", 4))).toEqual(["MAIN ST-005 48-HR"]);
   });
 });
 

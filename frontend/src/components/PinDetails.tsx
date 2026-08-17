@@ -1,0 +1,255 @@
+import { useState } from "react";
+import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
+import { IconPin } from "./icons";
+
+interface Props {
+  pin: Pin;
+  /** The name this pin exports under as things stand. */
+  name: string;
+  /** The name it would carry under the app's own naming, offered as a one-click
+   *  alternative to the name it was uploaded with. */
+  appName: string;
+  region: RegionInfo | null;
+  presets: OtherPreset[];
+  defaultOtherKey: string;
+  onPatch: (patch: Partial<Pin>) => void;
+  onCommitName: () => void;
+  /** Given only where the card around these fields has no type control of its
+   *  own — a route's ATR rows, which are compact enough that the study type
+   *  belongs down here with the rest of the settings rather than in the row. */
+  onTypeChange?: (type: PinType) => void;
+}
+
+/**
+ * Everything about a pin that is edited rather than read: its study settings,
+ * the name it exports under, and the note and folder it was uploaded with.
+ *
+ * Its own component because two different cards open it. A pin standing on no
+ * route has a card of its own and shows these under its header; a pin standing
+ * on a route has no card of its own at all — it is a row inside that route's
+ * card, and opens the same fields there, so a counter is renamed where the
+ * route that placed it is being read rather than three cards further down.
+ */
+export function PinDetails({
+  pin,
+  name,
+  appName,
+  region,
+  presets,
+  defaultOtherKey,
+  onPatch,
+  onCommitName,
+  onTypeChange,
+}: Props) {
+  // What is actually in the export-name box while it is being edited. Null when
+  // nobody is editing, so the field goes back to tracking the pin's live name.
+  const [draft, setDraft] = useState<string | null>(null);
+
+  // A classified pin from a client's file keeps their name, so the app's own
+  // "TMC-001" has to be offered rather than imposed. The swap is written as a
+  // name override — the same thing typing it would do — so it is undone by the
+  // button changing to read the client's name again.
+  const keepsUploadedName = Boolean(pin.sourceName) && pin.type !== "SOURCE";
+  const renamed = Boolean(pin.nameOverride.trim());
+  const swapTo = renamed ? pin.sourceName : appName;
+
+  return (
+    <>
+      {onTypeChange && (
+        <div className="extra-field">
+          <label htmlFor={`pin-type-${pin.id}`}>Study type</label>
+          <select
+            id={`pin-type-${pin.id}`}
+            className="mini-select"
+            value={pin.type}
+            aria-label="Pin study type"
+            onChange={(event) => onTypeChange(event.target.value as PinType)}
+          >
+            {/* Always offered, so classifying a pin by mistake is one click to
+                undo: back to unassigned restores the name it was uploaded with. */}
+            <option value="SOURCE">— unassigned —</option>
+            <option value="TMC">TMC</option>
+            <option value="ATR">ATR</option>
+            <option value="OTHER">OTHER</option>
+          </select>
+        </div>
+      )}
+
+      {pin.type === "TMC" && (
+        <div className="extra-grid">
+          <div className="extra-field">
+            <label>Duration</label>
+            <input
+              className="mini-input"
+              type="text"
+              placeholder="e.g. 6HR, 48HR"
+              value={pin.tmcDuration}
+              onChange={(event) => onPatch({ tmcDuration: event.target.value })}
+            />
+          </div>
+          <div className="extra-field">
+            <label>Persons</label>
+            <input
+              className="mini-input"
+              type="number"
+              min={1}
+              value={pin.persons}
+              onChange={(event) => {
+                const parsed = parseInt(event.target.value, 10);
+                onPatch({ persons: Number.isNaN(parsed) || parsed < 1 ? 1 : parsed });
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {pin.type === "ATR" && (
+        <>
+          <div className="extra-grid">
+            {region && !region.hideAtrDuration && (
+              <div className="extra-field">
+                <label>Duration</label>
+                <input
+                  className="mini-input"
+                  type="text"
+                  placeholder="e.g. 48-HR, 72-HR"
+                  value={pin.atrDurationCustom}
+                  onChange={(event) => onPatch({ atrDurationCustom: event.target.value })}
+                />
+              </div>
+            )}
+            {region && region.atrSubtypes.length > 0 && (
+              <div className="extra-field">
+                <label>Count type</label>
+                <select
+                  className="mini-select"
+                  value={pin.atrSubtypeSelect}
+                  onChange={(event) => onPatch({ atrSubtypeSelect: event.target.value })}
+                >
+                  <option value="">— select —</option>
+                  {region.atrSubtypes.map((subtype) => (
+                    <option key={subtype} value={subtype}>
+                      {subtype}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+          {region && region.allowSpeedToggle && (
+            <label className={`speed-toggle ${pin.speedRequest ? "checked" : ""}`}>
+              <input
+                type="checkbox"
+                checked={pin.speedRequest}
+                onChange={(event) => onPatch({ speedRequest: event.target.checked })}
+              />
+              <span>
+                {pin.speedRequest ? "🟢 Green pin (speed requested)" : "🔴 Red pin (standard)"}
+              </span>
+            </label>
+          )}
+        </>
+      )}
+
+      {pin.type === "OTHER" && (
+        <div className="extra-field">
+          <label>Pin color</label>
+          <div className="swatch-row" role="radiogroup" aria-label="Pin color">
+            {presets.map((preset) => (
+              <button
+                key={preset.key}
+                type="button"
+                role="radio"
+                aria-checked={(pin.otherColorKey || defaultOtherKey) === preset.key}
+                className={`swatch ${
+                  (pin.otherColorKey || defaultOtherKey) === preset.key ? "selected" : ""
+                }`}
+                style={{ background: preset.hex }}
+                title={preset.label}
+                onClick={() => onPatch({ otherColorKey: preset.key })}
+              />
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="extra-field name-field-group">
+        <div className="name-field-label">
+          <label htmlFor={`export-name-${pin.id}`}>Export name</label>
+          {keepsUploadedName && swapTo && swapTo !== name && (
+            <button
+              type="button"
+              className="name-swap-btn"
+              title={
+                renamed
+                  ? "Put back the name this pin was uploaded with"
+                  : "Use the app's automatic name instead of the uploaded one"
+              }
+              onClick={() => {
+                onPatch({ nameOverride: renamed ? "" : appName });
+                onCommitName();
+              }}
+            >
+              {swapTo}
+            </button>
+          )}
+        </div>
+        <div className="name-field">
+          <IconPin size={14} />
+          <input
+            id={`export-name-${pin.id}`}
+            className="name-field-input"
+            type="text"
+            // Pre-filled with the live auto-name until the user edits it. While
+            // no override is set the value tracks the fields above; the first
+            // edit captures the shown text as the override and freezes it.
+            // Clearing the field returns to the automatic name — but only once
+            // editing is over, hence the draft: an empty box has no override to
+            // show, and refilling it from the automatic name mid-edit would
+            // make the last character impossible to delete.
+            value={draft ?? (pin.nameOverride || name)}
+            aria-label={`Export name for ${pin.origName}`}
+            title="Editing the -NNN number moves this pin to that position in the list"
+            onChange={(event) => {
+              setDraft(event.target.value);
+              onPatch({ nameOverride: event.target.value });
+            }}
+            // Move the pin to the typed number's slot once editing settles (on
+            // blur, so the row doesn't jump around while you type), and hand the
+            // field back to the automatic name if it was left empty.
+            onBlur={() => {
+              setDraft(null);
+              onCommitName();
+            }}
+            // Enter is the other way to say "done" — commit without having to
+            // click away first.
+            onKeyDown={(event) => {
+              if (event.key === "Enter") event.currentTarget.blur();
+            }}
+          />
+        </div>
+      </div>
+
+      {/* What the uploaded file said about this location. Read-only: it is
+          the client's note and their folder, and both go back out as they
+          came in. Shown for classified pins too, so an analyst can still see
+          where a pin will be filed after they have retyped it.
+          Kept last, under the export name, for two reasons: the folder is the
+          other half of what that field decides — this pin leaves as TMC-001,
+          filed under North Points — and a read-only block sitting between the
+          editable fields read as a stray line hanging off whichever input
+          happened to precede it. */}
+      {(pin.sourceFolder.length > 0 || pin.description) && (
+        <div className="pin-source-meta">
+          <span className="pin-source-meta-label">From the uploaded file</span>
+          {pin.sourceFolder.length > 0 && (
+            <div title="Folder this pin keeps in the exported file">
+              📁 {pin.sourceFolder.join(" › ")}
+            </div>
+          )}
+          {pin.description && <div title="Note from the uploaded file">{pin.description}</div>}
+        </div>
+      )}
+    </>
+  );
+}

@@ -149,6 +149,22 @@ export const IconList = (p: IconProps) =>
     p,
   );
 
+/** A drag handle: two columns of dots, the shape every reorderable row wears.
+ *  Dots rather than the usual bars, so it reads as "pick this up" beside the
+ *  stroked icons around it rather than as another line of text. */
+export const IconGrip = (p: IconProps) =>
+  base(
+    <>
+      <circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none" />
+    </>,
+    p,
+  );
+
 export const IconChevronLeft = (p: IconProps) =>
   base(<path d="m15 18-6-6 6-6" />, p);
 

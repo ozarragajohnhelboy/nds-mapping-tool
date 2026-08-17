@@ -143,6 +143,11 @@ export interface MapRoute {
    * counters divide the run rather than crowding one end of it. See
    * routeStopPositions.
    *
+   * Along the line, and *only* along the line: the order the route's card lists
+   * these pins in is the order they stand in the pin list, which the card's rows
+   * can be dragged into independently (panelOrder.moveWithinRoute). Reordering
+   * these would move pins on the map; reordering those only renumbers them.
+   *
    * Empty once every one of them has been deleted, which leaves the route drawn
    * but exporting nothing.
    */
