@@ -101,9 +101,8 @@ class MapPath(CamelModel):
     """
     name: str = ""
     points: list[LatLon]
-    # Which LineStyle the exported placemark points at. Defaulted rather than
-    # required: green is what every path was before there was a choice, and what
-    # an uploaded line in a color that is none of ours comes back as.
+    # Defaulted, not required: paths drawn before there was a choice, and
+    # uploads in a color that is none of ours, both come back green.
     color: PathColor = DEFAULT_PATH_COLOR
     # Folder path the line sat in when it arrived, as for pins and cameras, so
     # a client's own tree survives the round trip. Empty for paths drawn here.

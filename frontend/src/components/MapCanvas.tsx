@@ -507,20 +507,9 @@ const REFERENCE_FILL_DAMPING = 0.5;
 // Names in this layer are reference text, not the user's labels: smaller and
 // lighter than a pin's chip so the two never compete for the same read.
 const REFERENCE_LABEL_FONT_SIZE = "11px";
-/**
- * On-screen size of a pricing-map point, in pixels.
- *
- * There is a ladder here and this is the bottom rung of it. A study pin draws
- * at the stock pushpin's own 64px, because it is the work; a camera is damped
- * to 34, because it is equipment placed at that work; a hub point is smaller
- * again, because it is the backdrop the work is being read against — and the
- * order has to survive a glance at a map carrying all three.
- *
- * 28 rather than the 22 this started at: at 22 a hub was small enough to be
- * taken for a basemap POI, and these are now points you click, so the target
- * has to look like one. Still comfortably under the camera, and well under half
- * the pushpin, which is what keeps the ladder legible.
- */
+// Bottom rung of the icon-size ladder: pin 64px > camera 34 > hub 28, so a map
+// carrying all three still reads in that order. 28 rather than 22 because these
+// are clickable now and need to look like a target.
 const REFERENCE_ICON_PX = 28;
 
 function referenceLabel(name: string, onDark: boolean): google.maps.MarkerLabel {

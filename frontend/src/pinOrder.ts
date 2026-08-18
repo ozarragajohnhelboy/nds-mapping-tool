@@ -28,9 +28,7 @@ const zeroPerType = (): Record<PinType, number> => ({
 
 /** A pin's sort key: its visible sequence number, falling back to its seq.
  *
- *  A pin numbered by the client's own id has neither, and sorts to the head of
- *  its type group — which is where a route import puts it anyway. It has no
- *  number to be placed by, and its route's card holds it wherever it lands. */
+ *  A custom-ID pin has neither, so it sorts to the head of its type group. */
 function orderKey(pin: Pin, name: string): number {
   return visibleSeq(pin, name) ?? pin.seq ?? 0;
 }
@@ -61,9 +59,8 @@ export function sortWithinTypes(pins: Pin[]): Pin[] {
 export function renumberByOrder(pins: Pin[]): Pin[] {
   const counters = zeroPerType();
   return pins.map((p) => {
-    // A pin numbered by the client's own id is outside the run: it is not given
-    // a number, and the counter passes over it, so the pins the app does number
-    // still read 001, 002, … around it.
+    // A custom-ID pin is outside the run: the counter passes over it, so the
+    // pins the app does number still read 001, 002, … around it.
     if (customNumber(p)) return p.seq === undefined ? p : { ...p, seq: undefined };
     const seq = (counters[p.type] += 1);
     const nameOverride = p.nameOverride.trim()
@@ -82,8 +79,7 @@ export function seedSeqs(pins: Pin[]): Pin[] {
   const names = buildNames(pins);
   const counters = zeroPerType();
   return pins.map((p, i) => {
-    // As in renumberByOrder: a pin carrying the client's id holds no number and
-    // is not counted for the ones that do.
+    // As in renumberByOrder: a custom-ID pin holds no number and is not counted.
     if (customNumber(p)) return p;
     const fallback = (counters[p.type] += 1);
     return { ...p, seq: visibleSeq(p, names[i]) ?? fallback };
@@ -93,9 +89,8 @@ export function seedSeqs(pins: Pin[]): Pin[] {
 /**
  * The next free sequence number for a new pin of the given type.
  *
- * Pins numbered by the client's own id hold none of these, so a map whose ATR
- * pins all came in as ATR-821007, ATR-821014, … still has ATR-001 free: the
- * first counter this app deals out on it is 001, the second 002.
+ * Custom-ID pins hold no seq, so a map of ATR-821007, ATR-821014, … still has
+ * ATR-001 free.
  */
 export function nextSeq(pins: Pin[], type: PinType): number {
   const max = pins.reduce((m, p) => (p.type === type ? Math.max(m, p.seq ?? 0) : m), 0);
