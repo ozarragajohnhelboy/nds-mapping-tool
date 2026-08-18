@@ -56,6 +56,14 @@ interface Props {
    */
   referenceLayer: ReferenceLayer | null;
   showReferenceLayer: boolean;
+  /**
+   * A click landed on one of the pricing map's named points, which happens only
+   * while a pin is picked out — see the effect that makes them clickable. The
+   * one exception to "nothing in this layer takes a click": measuring a pin
+   * against a hub is a reading *about* the backdrop, so the backdrop is where
+   * it is asked for, and it stays inert the rest of the time.
+   */
+  onReferencePointClick: (point: { name: string; lat: number; lon: number }) => void;
   defaultOtherKey: string;
   /** The stock colour palette, used here for the colour a path draws in. */
   otherPinPresets: OtherPreset[];
@@ -499,6 +507,21 @@ const REFERENCE_FILL_DAMPING = 0.5;
 // Names in this layer are reference text, not the user's labels: smaller and
 // lighter than a pin's chip so the two never compete for the same read.
 const REFERENCE_LABEL_FONT_SIZE = "11px";
+/**
+ * On-screen size of a pricing-map point, in pixels.
+ *
+ * There is a ladder here and this is the bottom rung of it. A study pin draws
+ * at the stock pushpin's own 64px, because it is the work; a camera is damped
+ * to 34, because it is equipment placed at that work; a hub point is smaller
+ * again, because it is the backdrop the work is being read against — and the
+ * order has to survive a glance at a map carrying all three.
+ *
+ * 28 rather than the 22 this started at: at 22 a hub was small enough to be
+ * taken for a basemap POI, and these are now points you click, so the target
+ * has to look like one. Still comfortably under the camera, and well under half
+ * the pushpin, which is what keeps the ladder legible.
+ */
+const REFERENCE_ICON_PX = 28;
 
 function referenceLabel(name: string, onDark: boolean): google.maps.MarkerLabel {
   return {
@@ -561,9 +584,16 @@ function buildReferenceOverlay(
     position: { lat, lng },
     // Google Earth's paddle and pushpin icons are 64px; drawn at their native
     // size they would tower over the user's pins, which is the wrong order of
-    // importance for a backdrop.
+    // importance for a backdrop. See REFERENCE_ICON_PX for where the size
+    // lands. Anchored bottom-centre, which is where the point of a paddle and
+    // the spike of a pushpin both are — so the icon marks the coordinate rather
+    // than hovering above it.
     icon: icon
-      ? { url: icon, scaledSize: new google.maps.Size(22, 22), anchor: new google.maps.Point(11, 22) }
+      ? {
+          url: icon,
+          scaledSize: new google.maps.Size(REFERENCE_ICON_PX, REFERENCE_ICON_PX),
+          anchor: new google.maps.Point(REFERENCE_ICON_PX / 2, REFERENCE_ICON_PX),
+        }
       : undefined,
     label: feature.name && !style.hideLabel ? referenceLabel(feature.name, onDark) : undefined,
     title: feature.name,
@@ -623,6 +653,7 @@ export function MapCanvas({
   routes,
   referenceLayer,
   showReferenceLayer,
+  onReferencePointClick,
   defaultOtherKey,
   otherPinPresets,
   mapTheme,
@@ -698,6 +729,12 @@ export function MapCanvas({
   // only thing that ever happens to it is setMap(map) or setMap(null).
   const referenceOverlaysRef = useRef<ReferenceOverlay[]>([]);
   const referenceKeyRef = useRef<string>("");
+  // Just the layer's named points, out of the overlays above — the only part of
+  // the backdrop that is ever made clickable, and then only to be measured
+  // against. A second list rather than a filter at use time: this is walked
+  // every time the pick changes, over a layer that runs to sixteen hundred
+  // shapes to find the three hundred markers among them.
+  const referencePointsRef = useRef<google.maps.Marker[]>([]);
   // Bumped when a picked marker's red border finishes tracing, to run the sync
   // pass that puts it on. See the effect that fills the highlight cache.
   const [highlightTick, setHighlightTick] = useState(0);
@@ -774,6 +811,8 @@ export function MapCanvas({
   polygonSelectRef.current = onPolygonSelect;
   const selectionClearRef = useRef(onSelectionClear);
   selectionClearRef.current = onSelectionClear;
+  const referencePointClickRef = useRef(onReferencePointClick);
+  referencePointClickRef.current = onReferencePointClick;
   // Read by applyMarkerStacking(), which marker listeners call — they are bound
   // once and would otherwise close over the first render's values.
   const hoveredPinIdRef = useRef(hoveredPinId);
@@ -1238,12 +1277,32 @@ export function MapCanvas({
 
     const key = referenceLayer ? `${referenceLayer.fileName}@${referenceLayer.updatedAt}` : "";
     if (key !== referenceKeyRef.current) {
-      referenceOverlaysRef.current.forEach((overlay) => overlay.setMap(null));
+      referenceOverlaysRef.current.forEach((overlay) => {
+        google.maps.event.clearInstanceListeners(overlay);
+        overlay.setMap(null);
+      });
+      const points: google.maps.Marker[] = [];
       referenceOverlaysRef.current = referenceLayer
         ? referenceLayer.features
-            .map((feature) => buildReferenceOverlay(feature, labelOnDark(mapTheme, mapView)))
+            .map((feature) => {
+              const overlay = buildReferenceOverlay(feature, labelOnDark(mapTheme, mapView));
+              // Bound as the layer is built, and left bound: the marker only
+              // ever *receives* the click while it is clickable, which the
+              // effect below turns on and off. The handler reads a ref so a
+              // listener attached once still calls the current callback.
+              if (feature.kind === "point" && overlay instanceof google.maps.Marker) {
+                const [lon, lat] = feature.at;
+                const name = feature.name ?? "";
+                overlay.addListener("click", () =>
+                  referencePointClickRef.current({ name, lat, lon }),
+                );
+                points.push(overlay);
+              }
+              return overlay;
+            })
             .filter((overlay): overlay is ReferenceOverlay => overlay !== null)
         : [];
+      referencePointsRef.current = points;
       referenceKeyRef.current = key;
     }
 
@@ -1253,6 +1312,32 @@ export function MapCanvas({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [referenceLayer, showReferenceLayer, mapsStatus]);
+
+  /**
+   * Let the pricing map's named points be clicked — but only while a pin is
+   * picked out and no tool is armed.
+   *
+   * The layer is a backdrop and everything in it is built unclickable, which is
+   * what guarantees it can never swallow a click meant for the map or for the
+   * user's own work. Measuring is the one thing that has to reach it, and this
+   * is the narrowest opening that allows it: with a pin picked there is a
+   * question a hub point can answer, and clicking one is unambiguous, because
+   * there is nothing else a pricing point does. With nothing picked — or with
+   * the pin tool, the camera tool or a trace armed, whose clicks belong to the
+   * ground — the layer is inert again, exactly as before.
+   *
+   * (Arming a tool already drops the pick, so `anyClickMode` is belt and
+   * braces: it keeps the guarantee readable here rather than resting on that.)
+   */
+  useEffect(() => {
+    const live = showReferenceLayer && selectedPinId !== null && !anyClickMode;
+    referencePointsRef.current.forEach((marker) => {
+      // null, not undefined: setOptions ignores a key it is handed undefined
+      // for, which would leave the crosshair on a point that is inert again.
+      marker.setOptions({ clickable: live, cursor: live ? "crosshair" : null });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showReferenceLayer, selectedPinId, anyClickMode, referenceLayer, mapsStatus]);
 
   // The layer's names are themed off the basemap like the pins' are, so a theme
   // or view change has to repaint them. Only the markers carry text.
@@ -2102,7 +2187,13 @@ export function MapCanvas({
       google.maps.event.clearInstanceListeners(dot);
       dot.setMap(null);
     });
-    referenceOverlaysRef.current.forEach((overlay) => overlay.setMap(null));
+    referenceOverlaysRef.current.forEach((overlay) => {
+      // The layer's points carry a click listener now, so it comes off with
+      // them — everything else in here is still listener-free geometry.
+      google.maps.event.clearInstanceListeners(overlay);
+      overlay.setMap(null);
+    });
+    referencePointsRef.current = [];
     draftLineRef.current?.setMap(null);
     draftDotsRef.current.forEach((dot) => dot.setMap(null));
     streetViewDotsRef.current.forEach((dot) => dot.setMap(null));

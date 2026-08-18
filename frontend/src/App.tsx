@@ -22,6 +22,7 @@ import {
 } from "./history";
 import { loadGoogleMaps } from "./maps";
 import { buildAppNames, buildNames, countByType, customNumber, pad, seqInName } from "./naming";
+import { isPricingDistanceStale, measurePricingDistance } from "./pricingDistance";
 import {
   routeStopPositions,
   SPREAD_METRES,
@@ -464,6 +465,17 @@ export function markRoutePinMoved(routes: MapRoute[], pinId: string): MapRoute[]
  *  spend a request swapping the line for the same line. */
 const MIN_REROUTE_METRES = 2;
 
+/**
+ * How long a pin has to sit still before its pricing mileage is taken again.
+ *
+ * A drag reports a position every animation frame, and each one restarts this
+ * timer, so the router is asked once — when the pin has been put down — rather
+ * than sixty times a second on the way there. Long enough to sit out the pause
+ * mid-drag when somebody stops to look at where they are; short enough that a
+ * number which is briefly wrong is only briefly wrong.
+ */
+const REMEASURE_SETTLE_MS = 700;
+
 /** Metres between two points, treating the map as a plane — exact enough over
  *  the few hundred metres between a camera and the pin it was placed at. */
 function flatDistance(a: LatLon, b: LatLon): number {
@@ -588,6 +600,19 @@ export default function App() {
   // Whether the one fetch has been started. See the effect below for why this
   // cannot be derived from pricingMapState.
   const pricingMapFetchedRef = useRef(false);
+  // Pins with a mileage in flight, so their cards can say "Measuring…" rather
+  // than sit unchanged for the second OSRM takes to answer. Deliberately not in
+  // `doc`: a request that is still out is not a fact about the map, and undoing
+  // into or out of one would be meaningless. The reading it produces *is*
+  // committed, once, when it lands.
+  const [measuringPinIds, setMeasuringPinIds] = useState<Set<string>>(new Set());
+  // Latest measurement asked for per pin. An answer that comes back to find a
+  // newer token was about a different point, or a position the pin has left.
+  const measureSeqRef = useRef(new Map<string, number>());
+  // Re-takes one pin's reading against the point it was already measured to.
+  // Filled in below, once that work exists; reached through a ref so the effect
+  // that watches for a moved pin can sit above the early return on config.
+  const remeasureRef = useRef<(pin: Pin) => void>(() => {});
 
   const [mapsStatus, setMapsStatus] = useState<MapsStatus>("loading");
   const [mapsError, setMapsError] = useState("");
@@ -959,6 +984,36 @@ export default function App() {
     });
   }, [pins]);
 
+  /**
+   * Take a pricing reading again once the pin it belongs to has moved.
+   *
+   * A mileage is about *where the pin is*, so it has to follow the pin — a
+   * counter dragged onto the right kerb, or re-spaced by the route it stands
+   * on, is a different distance from the hub than it was, and a number left
+   * standing at what it used to be is worse than no number.
+   *
+   * Written as a watch on the pins rather than as something the drag calls,
+   * because a pin moves in more ways than one: dragged on the map, re-spaced
+   * when another counter joins its route, put back by an undo. All of them
+   * land here, so none of them can be the one that was forgotten.
+   *
+   * The settle window is what makes that affordable. A drag reports a position
+   * every animation frame and each one re-runs this effect, whose cleanup
+   * cancels the timer the last frame set — so nothing is asked of the router
+   * until the pin has been still for a moment, and one drag across three
+   * counties costs one request rather than three hundred.
+   */
+  useEffect(() => {
+    const moved = pins.filter(
+      (pin) => isPricingDistanceStale(pin) && !measuringPinIds.has(pin.id),
+    );
+    if (moved.length === 0) return;
+    const timer = window.setTimeout(() => {
+      moved.forEach((pin) => remeasureRef.current(pin));
+    }, REMEASURE_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [pins, measuringPinIds]);
+
   // Same for the picked area: a delete, an import or a clear-all leaves the
   // selection pointing at an area that no longer exists.
   useEffect(() => {
@@ -1060,6 +1115,119 @@ export default function App() {
       (d) => withPins(d, d.pins.map((p) => (p.id === id ? { ...p, ...patch } : p))),
       { coalesceKey: `field:${id}:${Object.keys(patch).join(",")}` },
     );
+  };
+
+  /**
+   * Ask the router how far one pin is from one point, and put the answer on
+   * that pin's card.
+   *
+   * The one door both readings go through — the one an analyst asks for by
+   * clicking a hub, and the one the app takes again by itself when the pin has
+   * moved out from under an earlier answer. They differ only in whether the
+   * result is a step in the history, which is what `announce` decides:
+   *
+   * - Clicked, it is something the user did, so it is a labelled step and a
+   *   fallback to the straight line is worth saying out loud.
+   * - Re-taken after a move, it is a consequence of the drag rather than a
+   *   second thing the user did — the drag is already the undo step, and
+   *   undoing it puts back both the position and the reading that went with
+   *   it. So it lands quietly, and it does not toast: a pin dragged around a
+   *   county with no route to the hub would otherwise raise the same notice
+   *   over and over.
+   *
+   * Either way the answer is written when it lands, not when it is asked for:
+   * the drive is fetched and the straight line is only the fallback, so
+   * writing up front would put a number on the card that the next second
+   * replaces. Until then the card says it is measuring, out of state that is
+   * deliberately not the document.
+   */
+  const takePricingReading = async (
+    pin: Pin,
+    point: { name: string; lat: number; lon: number },
+    announce: boolean,
+  ) => {
+    const from: LatLon = { lat: pin.lat, lon: pin.lon };
+    const label = point.name.trim() || "that pricing point";
+
+    const token = (measureSeqRef.current.get(pin.id) ?? 0) + 1;
+    measureSeqRef.current.set(pin.id, token);
+    setMeasuringPinIds((prev) => new Set(prev).add(pin.id));
+
+    const distance = await measurePricingDistance(from, point);
+
+    // A later reading for this same pin has been asked for since — another hub
+    // clicked, or the pin dragged on again. This answer is about a question
+    // that has been superseded, and the newer one owns the card from here.
+    if (measureSeqRef.current.get(pin.id) !== token) return;
+    setMeasuringPinIds((prev) => {
+      const next = new Set(prev);
+      next.delete(pin.id);
+      return next;
+    });
+
+    // The pin may have been deleted or cleared away while the router was
+    // thinking. Returned untouched rather than mapped over an absent id,
+    // because map() hands back a new array either way — and a new array is a
+    // new document, which is an undo step for a reading that landed on nothing.
+    const write: DocMutation = (d) =>
+      d.pins.some((p) => p.id === pin.id)
+        ? withPins(
+            d,
+            d.pins.map((p) => (p.id === pin.id ? { ...p, pricingDistance: distance } : p)),
+          )
+        : d;
+
+    if (!announce) {
+      updateQuietly(write);
+      return;
+    }
+    commitPins(`measuring ${pinName(pin.id)} to ${label}`, write);
+    if (distance.by === "line") {
+      toast(
+        "info",
+        `Could not drive ${pinName(pin.id)} to ${label} — showing the straight-line distance instead.`,
+      );
+    }
+  };
+
+  /**
+   * Measure the picked pin against a point on the pricing map.
+   *
+   * The second half of a two-click gesture: click your pin, then click the hub
+   * you want its mileage to. What arms the pricing point is the pick itself —
+   * see the clickable effect in MapCanvas — so there is no mode to enter and
+   * none to leave, and the pin stays picked afterwards, which makes measuring
+   * it against a second hub one more click rather than three.
+   */
+  const measurePinToPricingPoint = (point: { name: string; lat: number; lon: number }) => {
+    const pin = pins.find((p) => p.id === selectedPinId);
+    if (pin) void takePricingReading(pin, point, true);
+  };
+
+  // Re-take a reading against the hub it was already taken to, from wherever
+  // the pin now stands. Reached by the watch effect above through its ref.
+  remeasureRef.current = (pin: Pin) => {
+    const previous = pin.pricingDistance;
+    if (!previous) return;
+    void takePricingReading(
+      pin,
+      { name: previous.refName, lat: previous.refAt.lat, lon: previous.refAt.lon },
+      false,
+    );
+  };
+
+  /** Take the reading off a pin's card. Its own step, so it can be undone like
+   *  any other edit to the pin. */
+  const clearPricingDistance = (id: string) => {
+    commitPins(`clearing the pricing distance on ${pinName(id)}`, (d) => {
+      // Same guard as above: clearing a pin that carries no reading — or is no
+      // longer there — is not a step to undo.
+      if (!d.pins.some((p) => p.id === id && p.pricingDistance)) return d;
+      return withPins(
+        d,
+        d.pins.map((p) => (p.id === id ? { ...p, pricingDistance: undefined } : p)),
+      );
+    });
   };
 
   // A marker dragged across the map. Positions arrive every frame of the drag;
@@ -2713,6 +2881,7 @@ export default function App() {
               routes={routes}
               referenceLayer={pricingMap}
               showReferenceLayer={pricingMapOn}
+              onReferencePointClick={measurePinToPricingPoint}
               defaultOtherKey={config.defaultOtherKey}
               otherPinPresets={config.otherPinPresets}
               mapTheme={mapTheme}
@@ -2921,6 +3090,14 @@ export default function App() {
                 <span>
                   <b className="map-hint-name">{mapSelectionLabel}</b> selected · press{" "}
                   <kbd>Del</kbd> to remove
+                  {/* The measure gesture has nowhere else to announce itself:
+                      it arms no tool and adds no button, and a pricing point
+                      that only takes a click while a pin is picked would
+                      otherwise never be discovered. Only said when there is a
+                      layer up with points on it to click. */}
+                  {selectedPin && pricingMapOn && pricingMap && (
+                    <> · click a pricing-map point to measure the distance</>
+                  )}
                 </span>
               </div>
             )}
@@ -3012,6 +3189,8 @@ export default function App() {
               highlightId={highlightId}
               draggingId={draggingPinId}
               selectedIds={selectedPinIds}
+              measuringIds={measuringPinIds}
+              onClearMeasure={clearPricingDistance}
               onToggleSelect={togglePinSelected}
               onToggleSelectAll={toggleSelectAllPins}
               onClose={() => {

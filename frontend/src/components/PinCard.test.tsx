@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { PinCard } from "./PinCard";
 import { buildAppNames, buildNames } from "../naming";
 import { newPin } from "../types";
-import type { OtherPreset, Pin, RegionInfo } from "../types";
+import type { OtherPreset, Pin, PricingDistance, RegionInfo } from "../types";
 
 const presets: OtherPreset[] = [
   { key: "red", label: "Red", hex: "#E74C3C" },
@@ -48,6 +48,8 @@ const card = (pin: Pin, overrides: Partial<CardProps> = {}): CardProps => ({
   reordering: false,
   selected: false,
   onToggleSelect: vi.fn(),
+  measuring: false,
+  onClearMeasure: vi.fn(),
   dragStyle: {},
   onPatch: vi.fn(),
   onTypeChange: vi.fn(),
@@ -187,5 +189,63 @@ describe("PinCard — a pin uploaded from a client's file", () => {
 
     expect(screen.queryByTitle(SWAP_TO_APP)).not.toBeInTheDocument();
     expect(screen.queryByTitle(SWAP_TO_CLIENT)).not.toBeInTheDocument();
+  });
+});
+
+describe("the pricing-map mileage", () => {
+  /** A study pin measured to a hub, from where it stood at the time. */
+  const measured = (over: Partial<PricingDistance> = {}): Pin => ({
+    ...newPin(41.784543, -73.91366, "Creek Rd & CR 40", "purple"),
+    type: "ATR",
+    pricingDistance: {
+      refName: "41-Northeast - Hartford, CT",
+      refAt: { lat: 41.7655, lon: -72.67342 },
+      miles: 78.4,
+      by: "road",
+      from: { lat: 41.784543, lon: -73.91366 },
+      ...over,
+    },
+  });
+
+  it("shows nothing at all until a reading has been taken", () => {
+    render(<PinCard {...card({ ...newPin(1, 2, "Dropped pin", "purple"), type: "ATR" })} />);
+    expect(screen.queryByText(/mi\b/)).not.toBeInTheDocument();
+  });
+
+  it("reads the mileage and the point it was taken to, without opening the card", () => {
+    render(<PinCard {...card(measured())} />);
+    expect(screen.getByText("78.4 mi by road")).toBeInTheDocument();
+    expect(screen.getByText("to 41-Northeast - Hartford, CT")).toBeInTheDocument();
+  });
+
+  it("says when the number is the straight line rather than the drive", () => {
+    render(<PinCard {...card(measured({ by: "line" }))} />);
+    expect(screen.getByText("78.4 mi straight line")).toBeInTheDocument();
+  });
+
+  it("marks a reading taken before the pin was dragged", () => {
+    // The reading was taken ~330 m north of where the pin now stands.
+    render(<PinCard {...card(measured({ from: { lat: 41.7875, lon: -73.91366 } }))} />);
+    expect(screen.getByText(/pin moved/)).toBeInTheDocument();
+  });
+
+  it("does not cry stale over a nudge too small to change the number", () => {
+    render(<PinCard {...card(measured({ from: { lat: 41.78474, lon: -73.91366 } }))} />);
+    expect(screen.queryByText(/pin moved/)).not.toBeInTheDocument();
+  });
+
+  it("says it is measuring while the router is being asked", () => {
+    render(<PinCard {...card(measured(), { measuring: true })} />);
+    expect(screen.getByText("Measuring to the pricing map…")).toBeInTheDocument();
+    // The old number is not left standing beside the new one being fetched.
+    expect(screen.queryByText("78.4 mi by road")).not.toBeInTheDocument();
+  });
+
+  it("can be cleared off the card", async () => {
+    const onClearMeasure = vi.fn();
+    render(<PinCard {...card(measured(), { onClearMeasure })} />);
+
+    await userEvent.click(screen.getByTitle("Clear this pricing-map distance"));
+    expect(onClearMeasure).toHaveBeenCalled();
   });
 });

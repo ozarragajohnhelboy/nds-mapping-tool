@@ -3,6 +3,42 @@
  *  analyst picks a study type for it. */
 export type PinType = "TMC" | "ATR" | "OTHER" | "SOURCE";
 
+/**
+ * A mileage taken from a pin to a named point on the national pricing map.
+ *
+ * A reading, not content: pricing a job asks how far the study location is from
+ * the hub that would service it, and the pricing map is where those hubs are
+ * drawn. It hangs off the pin because that is the question — *this* location's
+ * distance — and it goes no further: nothing here is sent to /api/generate in a
+ * way the backend reads, and the KMZ a client gets carries no trace of it.
+ *
+ * Two numbers are possible and the reading says which one it is. `road` is the
+ * drive, which is what the pricing map's own "50/100/200 Mile Driving Points"
+ * folders are counted in; `line` is the great-circle fallback, taken only when
+ * no drive could be got, and always shorter — so it is labelled rather than
+ * quietly substituted.
+ */
+export interface PricingDistance {
+  /** The pricing-map point's name as the KML wrote it ("41-Northeast - Hartford, CT"). */
+  refName: string;
+  /** Where that point is, so the reading can be redrawn or retaken from the pin
+   *  alone — the layer itself may since have been switched off or replaced. */
+  refAt: LatLon;
+  miles: number;
+  by: "road" | "line";
+  /**
+   * Where the pin stood when the reading was taken.
+   *
+   * Kept because a pin moves after it is measured — dragged onto the right
+   * kerb, re-spaced by the route it stands on — and a mileage from somewhere it
+   * no longer is would go on reading as current. Against the pin's live
+   * position this is what says the reading has been left behind, which is both
+   * how the card marks it and how the app knows to take it again. See
+   * isPricingDistanceStale.
+   */
+  from: LatLon;
+}
+
 export interface Pin {
   /** Client-side id for React keys and marker bookkeeping (not sent meaning to backend). */
   id: string;
@@ -48,6 +84,10 @@ export interface Pin {
   /** The placemark's description from the uploaded file. Carried through the
    *  export verbatim — it is the client's note about the location, not ours. */
   description: string;
+  /** The last mileage taken from this pin to a point on the national pricing
+   *  map, shown on its card. Undefined until somebody takes one, and cleared
+   *  from the card's own control. */
+  pricingDistance?: PricingDistance;
 }
 
 /** Pin as returned by POST /api/parse (no client id yet). */

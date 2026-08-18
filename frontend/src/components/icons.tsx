@@ -247,6 +247,18 @@ export const IconLayers = (p: IconProps) =>
     p,
   );
 
+/** A ruler laid on the diagonal — the mileage a pin has been measured at. */
+export const IconRuler = (p: IconProps) =>
+  base(
+    <>
+      <path d="M15.5 2.5 21.5 8.5 8.5 21.5 2.5 15.5 15.5 2.5Z" />
+      <path d="m6 12 2 2" />
+      <path d="m9 9 2 2" />
+      <path d="m12 6 2 2" />
+    </>,
+    p,
+  );
+
 export const IconSpinner = (p: IconProps) =>
   base(<path d="M21 12a9 9 0 1 1-6.22-8.56" />, {
     ...p,

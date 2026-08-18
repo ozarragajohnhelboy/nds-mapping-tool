@@ -17,6 +17,7 @@ import { buildAppNames, buildNames } from "../naming";
 import { panelEntries, type PanelEntry } from "../panelOrder";
 import { PinCard } from "./PinCard";
 import { PinDetails } from "./PinDetails";
+import { PricingDistanceRow } from "./PricingDistanceRow";
 import {
   IconCamera,
   IconChevronRight,
@@ -45,6 +46,11 @@ interface Props {
   highlightId: string | null;
   draggingId: string | null;
   selectedIds: Set<string>;
+  /** Pins whose pricing-map mileage is still being measured, so their cards can
+   *  say so instead of sitting unchanged while the routing service answers. */
+  measuringIds: Set<string>;
+  /** Take the pricing-map mileage off one pin's card. */
+  onClearMeasure: (id: string) => void;
   onToggleSelect: (id: string) => void;
   onToggleSelectAll: (checked: boolean) => void;
   onClose: () => void;
@@ -111,6 +117,8 @@ interface RouteStopView {
   selected: boolean;
   highlighted: boolean;
   dragging: boolean;
+  /** A pricing-map mileage for this pin is still being measured. */
+  measuring: boolean;
 }
 
 /** Matches the .pin-card margin-bottom in styles.css. */
@@ -427,6 +435,7 @@ function RouteStopRow({
   onCommitName,
   onFocus,
   onHover,
+  onClearMeasure,
 }: {
   stop: RouteStopView;
   region: RegionInfo | null;
@@ -446,6 +455,7 @@ function RouteStopRow({
   onCommitName: () => void;
   onFocus: () => void;
   onHover: (hovered: boolean) => void;
+  onClearMeasure: () => void;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { pin, name } = stop;
@@ -539,6 +549,7 @@ function RouteStopRow({
           </button>
         )}
       </div>
+      <PricingDistanceRow pin={pin} measuring={stop.measuring} onClear={onClearMeasure} />
       {detailsOpen && (
         <div id={detailsId} className="pin-card-body route-atr-body">
           <PinDetails
@@ -591,6 +602,7 @@ function RouteCard({
   onTypeChange,
   onDeletePin,
   onCommitName,
+  onClearMeasure,
   onMoveStop,
   scrollRef,
   suppressClickRef,
@@ -616,6 +628,7 @@ function RouteCard({
   onTypeChange: (pinId: string, type: PinType) => void;
   onDeletePin: (pinId: string) => void;
   onCommitName: (pinId: string) => void;
+  onClearMeasure: (pinId: string) => void;
   /** One of this route's rows dropped in another of its slots. */
   onMoveStop: (fromIndex: number, toIndex: number) => void;
   /** The panel's scrolling list, so a row drag can follow it if it is wheeled. */
@@ -691,6 +704,7 @@ function RouteCard({
               onCommitName={() => onCommitName(stop.pin.id)}
               onFocus={() => onFocusPin(stop.pin.id)}
               onHover={(hovered) => onHoverPin(stop.pin.id, hovered)}
+              onClearMeasure={() => onClearMeasure(stop.pin.id)}
             />
           ))}
           {stops.length === 0 && (
@@ -784,6 +798,8 @@ export function PinPanel({
   highlightId,
   draggingId,
   selectedIds,
+  measuringIds,
+  onClearMeasure,
   onToggleSelect,
   onToggleSelectAll,
   onClose,
@@ -1132,6 +1148,7 @@ export function PinPanel({
       selected: selectedIds.has(pin.id),
       highlighted: highlightId === pin.id,
       dragging: draggingId === pin.id,
+      measuring: measuringIds.has(pin.id),
     }));
   };
 
@@ -1221,6 +1238,7 @@ export function PinPanel({
               onTypeChange={onTypeChange}
               onDeletePin={onDeletePin}
               onCommitName={(pinId) => commitName(pinId, entry.key)}
+              onClearMeasure={onClearMeasure}
               onMoveStop={(from, to) => onMoveRoutePin(entry.route.id, from, to)}
               scrollRef={listRef}
               suppressClickRef={suppressClickRef}
@@ -1239,6 +1257,8 @@ export function PinPanel({
               reordering={dragId === entry.key}
               selected={selectedIds.has(entry.pin.id)}
               onToggleSelect={() => onToggleSelect(entry.pin.id)}
+              measuring={measuringIds.has(entry.pin.id)}
+              onClearMeasure={() => onClearMeasure(entry.pin.id)}
               dragStyle={dragStyleFor(index)}
               onPatch={(patch) => onPatchPin(entry.pin.id, patch)}
               onTypeChange={(type) => onTypeChange(entry.pin.id, type)}
