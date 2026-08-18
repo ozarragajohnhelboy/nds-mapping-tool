@@ -3,6 +3,7 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
 import { pinAccentHex } from "../types";
 import { PinDetails } from "./PinDetails";
+import { PricingDistanceRow } from "./PricingDistanceRow";
 import { IconChevronRight, IconPin, IconX } from "./icons";
 
 interface Props {
@@ -21,6 +22,10 @@ interface Props {
   /** Pin is ticked for the bulk "set study" action. */
   selected: boolean;
   onToggleSelect: () => void;
+  /** A pricing-map mileage for this pin is still being measured. */
+  measuring: boolean;
+  /** Take the pricing-map mileage off this pin. */
+  onClearMeasure: () => void;
   /** Transform/z-index applied while a drag is in progress (follow the pointer,
    *  or slide aside to open a gap). Empty when no drag is happening. */
   dragStyle: CSSProperties;
@@ -45,6 +50,8 @@ export function PinCard({
   reordering,
   selected,
   onToggleSelect,
+  measuring,
+  onClearMeasure,
   dragStyle,
   onPatch,
   onTypeChange,
@@ -171,6 +178,8 @@ export function PinCard({
           <IconX size={13} />
         </button>
       </div>
+
+      <PricingDistanceRow pin={pin} measuring={measuring} onClear={onClearMeasure} />
 
       {detailsOpen && (
         <div id={detailsId} className="pin-card-body">

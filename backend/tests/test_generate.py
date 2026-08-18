@@ -26,6 +26,7 @@ import io
 import re
 import zipfile
 
+from app.constants import KML_PATH_COLORS
 from app.kml_io import parse_kml_text, parse_kmz_bytes
 from app.kmz_builder import build_kml, build_kmz
 from app.models import LatLon, MapCamera, MapPath, MapPolygon, Pin
@@ -307,6 +308,35 @@ def drawn(name: str = "Area 1", ring: list[LatLon] | None = None) -> MapPolygon:
     return MapPolygon(name=name, ring=ring or SQUARE)
 
 
+def ring_coords(kml: str) -> list[str]:
+    """The first exported boundary's coordinates, one string per corner."""
+    match = re.search(r"<LinearRing><coordinates>(.*?)</coordinates>", kml)
+    assert match is not None
+    return match.group(1).split(" ")
+
+
+def test_a_drawn_area_closes_back_to_its_first_corner():
+    """The exported area that came out with one side missing.
+
+    google.maps.Polygon holds a boundary as its distinct corners and closes it
+    implicitly, so an area drawn on the map arrives here with no repeat of the
+    first one. A KML <LinearRing> has no such convention — Google Earth strokes
+    the coordinates it is handed and stops — so the export writes the closing
+    corner itself, or the shape opens up along that last side.
+    """
+    corners = ring_coords(build_kml([Pin(lat=41.6, lon=-72.9)], [drawn()]))
+    assert len(corners) == len(SQUARE) + 1
+    assert corners[0] == corners[-1] == "-74,40,0"
+
+
+def test_a_ring_that_already_closes_is_not_closed_again():
+    """An uploaded boundary arrives closed; repeating it again is a stray corner."""
+    closed = drawn(ring=[*SQUARE, SQUARE[0]])
+    corners = ring_coords(build_kml([Pin(lat=41.6, lon=-72.9)], [closed]))
+    assert len(corners) == len(SQUARE) + 1
+    assert corners[0] == corners[-1] == "-74,40,0"
+
+
 def test_every_exported_area_is_named_untitled_polygon():
     """The app's own "Area N" labels are for its list, not for Google Earth."""
     kml = build_kml([Pin(lat=40.6, lon=-73.9)], [drawn("Area 1"), drawn("Area 2")])
@@ -366,9 +396,13 @@ def test_nested_and_loose_polygons_both_survive_a_round_trip():
     assert "<Folder><name>Polygons</name>" in kml  # the loose one still lands here
     _pins, restored, _paths, _cameras, skipped = parse_kml_text(kml)
     assert skipped == 0
-    # Rings survive intact; the names do not — both come back as exported.
+    # Rings survive intact, plus the closing corner the export writes to make
+    # Google Earth draw the last side. The names do not survive: both come back
+    # as exported.
     assert [p.name for p in restored] == ["Untitled Polygon"] * 2
-    assert [(p.lat, p.lon) for p in restored[0].ring] == [(p.lat, p.lon) for p in SQUARE]
+    assert [(p.lat, p.lon) for p in restored[0].ring] == [
+        (p.lat, p.lon) for p in [*SQUARE, SQUARE[0]]
+    ]
 
 
 # ── Paths ───────────────────────────────────────────────────────────────
@@ -376,8 +410,10 @@ def test_nested_and_loose_polygons_both_survive_a_round_trip():
 # ring. Everything here is about it staying open and staying visible.
 
 
-def line(*points: tuple[float, float]) -> MapPath:
-    return MapPath(name="Path 1", points=[LatLon(lat=la, lon=lo) for la, lo in points])
+def line(*points: tuple[float, float], color: str = "grn") -> MapPath:
+    return MapPath(
+        name="Path 1", points=[LatLon(lat=la, lon=lo) for la, lo in points], color=color
+    )
 
 
 def test_paths_export_as_an_open_linestring():
@@ -389,12 +425,40 @@ def test_paths_export_as_an_open_linestring():
     assert "<name>Untitled Path</name>" in kml
 
 
-def test_paths_draw_green_so_a_route_reads_apart_from_a_study_area():
+def test_a_path_left_alone_draws_green_the_way_it_always_has():
     kml = build_kml([], None, None, [line((40.5, -73.5), (40.6, -73.4))])
-    assert '<Style id="mapPath">' in kml
+    assert '<Style id="mapPath-grn">' in kml
     # AABBGGRR, so this is opaque pure green — not the yellow the areas carry.
     assert "<LineStyle><color>ff00ff00</color><width>3</width></LineStyle>" in kml
-    assert "<styleUrl>#mapPath</styleUrl>" in kml
+    assert "<styleUrl>#mapPath-grn</styleUrl>" in kml
+
+
+def test_a_path_drawn_in_another_color_carries_a_style_of_its_own():
+    kml = build_kml([], None, None, [line((40.5, -73.5), (40.6, -73.4), color="purple")])
+    assert '<Style id="mapPath-purple">' in kml
+    # The palette's own purple, which has no saturated form to write instead.
+    assert "<LineStyle><color>ffad448e</color><width>3</width></LineStyle>" in kml
+    assert "<styleUrl>#mapPath-purple</styleUrl>" in kml
+    # A color nothing was drawn in is not written at all.
+    assert "mapPath-grn" not in kml
+
+
+def test_every_color_drawn_with_gets_its_own_style_and_nothing_else_does():
+    kml = build_kml(
+        [],
+        None,
+        None,
+        [
+            line((40.5, -73.5), (40.6, -73.4)),
+            line((41.0, -74.0), (41.1, -74.1), color="ylw"),
+            line((42.0, -75.0), (42.1, -75.1), color="ylw"),
+        ],
+    )
+    assert '<Style id="mapPath-grn">' in kml and '<Style id="mapPath-ylw">' in kml
+    assert kml.count('<Style id="mapPath-ylw">') == 1  # two lines, one style
+    assert kml.count("<styleUrl>#mapPath-grn</styleUrl>") == 1
+    assert kml.count("<styleUrl>#mapPath-ylw</styleUrl>") == 2
+    assert "mapPath-red" not in kml
 
 
 def test_a_project_with_no_paths_carries_no_path_style():
@@ -415,6 +479,16 @@ def test_paths_survive_a_round_trip_with_their_points_in_order():
         (40.55, -73.45),
         (40.6, -73.4),
     ]
+
+
+def test_every_path_color_comes_back_out_of_a_round_trip_as_itself():
+    drawn = [
+        line((40.0 + i / 10, -73.5), (40.1 + i / 10, -73.4), color=color)
+        for i, color in enumerate(KML_PATH_COLORS)
+    ]
+    kml = build_kml([], None, None, drawn)
+    _pins, _polygons, restored, _cameras, _skipped = parse_kml_text(kml)
+    assert [path.color for path in restored] == list(KML_PATH_COLORS)
 
 
 def test_an_uploaded_path_goes_back_into_the_folder_it_came_from():

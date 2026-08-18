@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MapToolsMenu, type MapTool } from "./MapToolsMenu";
 import { IconPin, IconPolygon } from "./icons";
@@ -176,5 +176,146 @@ describe("MapToolsMenu", () => {
     render(<MapToolsMenu tools={twoTools([{ disabled: true }, { disabled: true }])} />);
 
     expect(screen.getByRole("button")).toBeDisabled();
+  });
+});
+
+/**
+ * A tool that draws in a colour of its own — the path tool and its palette. The
+ * row still arms the tool; the ">" beside it is where the colour is changed.
+ */
+describe("MapToolsMenu — a tool's palette", () => {
+  const picked = vi.fn();
+
+  const PALETTE = [
+    { key: "grn", label: "Green", hex: "#2ECC71" },
+    { key: "ylw", label: "Yellow", hex: "#FFD700" },
+    { key: "ltblu", label: "Light Blue", hex: "#5DC8E8" },
+  ];
+
+  const withPalette = (overrides: Partial<MapTool> = {}): MapTool[] =>
+    twoTools([
+      {},
+      {
+        id: "draw-path",
+        label: "Add path",
+        description: "Draw an open line, in green",
+        optionsLabel: "Path color",
+        options: PALETTE.map((color) => ({
+          id: color.key,
+          label: color.label,
+          color: color.hex,
+          selected: color.key === "grn",
+          onSelect: () => picked(color.key),
+        })),
+        ...overrides,
+      },
+    ]);
+
+  const chevron = () => screen.getByRole("menuitem", { name: "Add path: Path color" });
+
+  beforeEach(() => picked.mockClear());
+
+  it("keeps the palette behind the row's own trigger", async () => {
+    render(<MapToolsMenu tools={withPalette()} />);
+
+    await userEvent.click(trigger());
+    expect(screen.queryByRole("menu", { name: "Path color" })).not.toBeInTheDocument();
+
+    await userEvent.click(chevron());
+
+    expect(screen.getByRole("menu", { name: "Path color" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: "Green" })).toBeChecked();
+    expect(screen.getByRole("menuitemradio", { name: "Light Blue" })).not.toBeChecked();
+  });
+
+  // Every colour is offered, each one wearing the colour it draws in — a swatch
+  // that did not match its line would be worse than no swatch at all.
+  it("offers the whole palette, each swatch in its own colour", async () => {
+    render(<MapToolsMenu tools={withPalette()} />);
+
+    await userEvent.click(trigger());
+    await userEvent.click(chevron());
+
+    const swatches = within(screen.getByRole("menu", { name: "Path color" })).getAllByRole(
+      "menuitemradio",
+    );
+    expect(swatches.map((s) => s.getAttribute("aria-label"))).toEqual([
+      "Green",
+      "Yellow",
+      "Light Blue",
+    ]);
+    expect(swatches[2]).toHaveStyle({ background: "#5DC8E8" });
+  });
+
+  it("arms the tool with the colour picked, and closes", async () => {
+    render(<MapToolsMenu tools={withPalette()} />);
+
+    await userEvent.click(trigger());
+    await userEvent.click(chevron());
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Light Blue" }));
+
+    expect(picked).toHaveBeenCalledExactlyOnceWith("ltblu");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  // The row on its own is still the tool: reaching the palette is a choice,
+  // never a step on the way to drawing.
+  it("leaves the row arming the tool by itself", async () => {
+    const onSelect = vi.fn();
+    render(<MapToolsMenu tools={withPalette({ onSelect })} />);
+
+    await userEvent.click(trigger());
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /Add path/ }));
+
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(picked).not.toHaveBeenCalled();
+  });
+
+  it("opens the palette with ArrowRight and walks it with the arrow keys", async () => {
+    render(<MapToolsMenu tools={withPalette()} />);
+
+    await userEvent.click(trigger());
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitemradio", { name: /Add path/ })).toHaveFocus();
+
+    await userEvent.keyboard("{ArrowRight}");
+    expect(screen.getByRole("menuitemradio", { name: "Green" })).toHaveFocus();
+
+    // The swatches wrap over more than one line, so every arrow walks the one
+    // order they are in rather than guessing at rows and columns.
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitemradio", { name: "Yellow" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(screen.getByRole("menuitemradio", { name: "Light Blue" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(screen.getByRole("menuitemradio", { name: "Yellow" })).toHaveFocus();
+
+    await userEvent.keyboard("{Enter}");
+    expect(picked).toHaveBeenCalledExactlyOnceWith("ylw");
+  });
+
+  // One step back, not all the way out: the tools are still there to pick from.
+  it("steps back to the row on Escape, leaving the menu open", async () => {
+    render(<MapToolsMenu tools={withPalette()} />);
+
+    await userEvent.click(trigger());
+    await userEvent.keyboard("{ArrowDown}{ArrowRight}");
+    await userEvent.keyboard("{Escape}");
+
+    expect(screen.queryByRole("menu", { name: "Path color" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menu", { name: "Map tools" })).toBeInTheDocument();
+    expect(screen.getByRole("menuitemradio", { name: /Add path/ })).toHaveFocus();
+  });
+
+  // Arrowing the menu is walking the tools, whatever a row has hanging off it.
+  it("walks the tools past the palette they carry", async () => {
+    render(<MapToolsMenu tools={withPalette()} />);
+
+    await userEvent.click(trigger());
+    await userEvent.click(chevron());
+    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard("{ArrowDown}");
+
+    expect(screen.getByRole("menuitemradio", { name: /Drop pin/ })).toHaveFocus();
   });
 });

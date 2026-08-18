@@ -298,3 +298,83 @@ describe("countByType", () => {
     expect(countByType([])).toEqual({ TMC: 0, ATR: 0, OTHER: 0, SOURCE: 0 });
   });
 });
+
+// ── The client's own Custom ID ──────────────────────────────────────────────
+// A route list can carry the client's reference for each location. When it does,
+// that id is the pin's number: "ATR-821007", not "ATR-001". Mirrors the
+// custom-id tests in backend/tests/test_naming.py.
+
+describe("buildNames — a client's Custom ID", () => {
+  it("stands in for the counter", () => {
+    expect(nameOf(pin({ type: "ATR", customId: "821007" }))).toBe("ATR-821007");
+  });
+
+  it("is kept verbatim — an id is a label, not a number", () => {
+    expect(nameOf(pin({ type: "ATR", customId: "0042-B" }))).toBe("ATR-0042-B");
+  });
+
+  it("takes no place in the run, so the app's own numbering still starts at 001", () => {
+    const pins = [
+      pin({ type: "ATR", customId: "821007" }),
+      pin({ type: "ATR" }),
+      pin({ type: "ATR", customId: "821014" }),
+      pin({ type: "ATR" }),
+    ];
+    expect(buildNames(pins)).toEqual(["ATR-821007", "ATR-001", "ATR-821014", "ATR-002"]);
+  });
+
+  it("still carries the study settings", () => {
+    const p = pin({
+      type: "ATR",
+      customId: "821007",
+      atrDurationCustom: "48",
+      atrSubtypeSelect: "24-HR VOLUME CLASS",
+    });
+    expect(nameOf(p)).toBe("ATR-821007 48-HR VOLUME CLASS");
+  });
+
+  it("follows a label", () => {
+    expect(nameOf(pin({ type: "ATR", label: "ASBW", customId: "821007" }))).toBe(
+      "ASBW-821007",
+    );
+  });
+
+  it("falls back to the counter when blank", () => {
+    expect(nameOf(pin({ type: "ATR", customId: "   " }))).toBe("ATR-001");
+  });
+
+  it("is outranked by a name override", () => {
+    const p = pin({ type: "ATR", customId: "821007", nameOverride: "Count 7" });
+    expect(nameOf(p)).toBe("Count 7");
+  });
+
+  it("is outranked by a client's own name for the placemark", () => {
+    const p = pin({ type: "ATR", customId: "821007", sourceName: "Bon Air St" });
+    expect(nameOf(p)).toBe("Bon Air St");
+  });
+
+  it("is outranked by a suffix typed onto an OTHER pin", () => {
+    const pins = [
+      pin({ type: "OTHER", customId: "821007", otherSuffix: "ABC" }),
+      pin({ type: "OTHER", customId: "821014" }),
+    ];
+    expect(buildNames(pins)).toEqual(["OTHER-ABC", "OTHER-821014"]);
+  });
+});
+
+describe("visibleSeq — a pin numbered by a Custom ID offers none", () => {
+  it("does not read the id as a position", () => {
+    const p = pin({ type: "ATR", customId: "821007" });
+    expect(visibleSeq(p, nameOf(p))).toBeNull();
+  });
+
+  it("still offers none once a name has been typed over it", () => {
+    // Adding a duration in the name box must not read as "move me to 821007".
+    const p = pin({
+      type: "ATR",
+      customId: "821007",
+      nameOverride: "ATR-821007 48-HR VOLUME",
+    });
+    expect(visibleSeq(p, nameOf(p))).toBeNull();
+  });
+});

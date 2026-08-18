@@ -7,6 +7,8 @@ import type {
   MapPath,
   MapPolygon,
   MapRoute,
+  OtherPreset,
+  PathColor,
   Pin,
   ReferenceFeature,
   ReferenceLayer,
@@ -14,6 +16,8 @@ import type {
 } from "../types";
 import {
   CAMERA_ICON_URL,
+  DEFAULT_PATH_COLOR,
+  pathLineHex,
   pinIconUrl,
   ROUTE_DOT_COLORS,
   ROUTE_LINE_COLOR,
@@ -52,7 +56,17 @@ interface Props {
    */
   referenceLayer: ReferenceLayer | null;
   showReferenceLayer: boolean;
+  /**
+   * A click landed on one of the pricing map's named points, which happens only
+   * while a pin is picked out — see the effect that makes them clickable. The
+   * one exception to "nothing in this layer takes a click": measuring a pin
+   * against a hub is a reading *about* the backdrop, so the backdrop is where
+   * it is asked for, and it stays inert the rest of the time.
+   */
+  onReferencePointClick: (point: { name: string; lat: number; lon: number }) => void;
   defaultOtherKey: string;
+  /** The stock colour palette, used here for the colour a path draws in. */
+  otherPinPresets: OtherPreset[];
   /** The map's own light/dark setting — independent of the workspace theme. */
   mapTheme: "light" | "dark";
   mapView: "roadmap" | "satellite";
@@ -62,6 +76,9 @@ interface Props {
   drawMode: boolean;
   /** Draw-path mode: the same gesture, left open instead of closed into a ring. */
   pathMode: boolean;
+  /** The colour the path tool is armed with — what the preview is drawn in, so
+   *  a trace looks like the line it is about to become. */
+  pathColor: PathColor;
   /** Add-camera mode: a map click places a camera at that point. */
   cameraMode: boolean;
   sidebarCollapsed: boolean;
@@ -148,10 +165,11 @@ const POLYGON_STROKE = "#e7ad4a";
 const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.
 const POLYGON_SELECTED_STROKE = "#e2574c";
-// Paths are green, so a line reads apart from the amber study areas at a
-// glance. Softer here than the pure green the KML carries, the same way the
-// areas are drawn softer than the yellow they export as.
-const PATH_STROKE = "#2ecc71";
+// A path draws in the colour it was traced in, out of the same palette an OTHER
+// pin picks from. Green is what a line drawn before there was a choice is, and
+// what an uploaded one carries no answer for.
+const pathStroke = (color: PathColor | undefined, presets: OtherPreset[]): string =>
+  pathLineHex(color ?? DEFAULT_PATH_COLOR, presets);
 
 // A route's dot, in screen pixels: its radius, and how far clear of it the
 // location chip hangs. Small enough to read as a mark on the map rather than as
@@ -489,6 +507,10 @@ const REFERENCE_FILL_DAMPING = 0.5;
 // Names in this layer are reference text, not the user's labels: smaller and
 // lighter than a pin's chip so the two never compete for the same read.
 const REFERENCE_LABEL_FONT_SIZE = "11px";
+// Bottom rung of the icon-size ladder: pin 64px > camera 34 > hub 28, so a map
+// carrying all three still reads in that order. 28 rather than 22 because these
+// are clickable now and need to look like a target.
+const REFERENCE_ICON_PX = 28;
 
 function referenceLabel(name: string, onDark: boolean): google.maps.MarkerLabel {
   return {
@@ -551,9 +573,16 @@ function buildReferenceOverlay(
     position: { lat, lng },
     // Google Earth's paddle and pushpin icons are 64px; drawn at their native
     // size they would tower over the user's pins, which is the wrong order of
-    // importance for a backdrop.
+    // importance for a backdrop. See REFERENCE_ICON_PX for where the size
+    // lands. Anchored bottom-centre, which is where the point of a paddle and
+    // the spike of a pushpin both are — so the icon marks the coordinate rather
+    // than hovering above it.
     icon: icon
-      ? { url: icon, scaledSize: new google.maps.Size(22, 22), anchor: new google.maps.Point(11, 22) }
+      ? {
+          url: icon,
+          scaledSize: new google.maps.Size(REFERENCE_ICON_PX, REFERENCE_ICON_PX),
+          anchor: new google.maps.Point(REFERENCE_ICON_PX / 2, REFERENCE_ICON_PX),
+        }
       : undefined,
     label: feature.name && !style.hideLabel ? referenceLabel(feature.name, onDark) : undefined,
     title: feature.name,
@@ -565,6 +594,17 @@ function buildReferenceOverlay(
     zIndex: 1,
   });
 }
+
+/** A corner dot on a trace in progress: white, ringed in the colour of whatever
+ *  is being drawn. Built per call because google.maps only exists once loaded. */
+const draftDotIcon = (stroke: string): google.maps.Symbol => ({
+  path: google.maps.SymbolPath.CIRCLE,
+  scale: 5,
+  fillColor: "#ffffff",
+  fillOpacity: 1,
+  strokeColor: stroke,
+  strokeWeight: 2,
+});
 
 const googleMapType = (view: "roadmap" | "satellite"): google.maps.MapTypeId =>
   view === "satellite"
@@ -602,12 +642,15 @@ export function MapCanvas({
   routes,
   referenceLayer,
   showReferenceLayer,
+  onReferencePointClick,
   defaultOtherKey,
+  otherPinPresets,
   mapTheme,
   mapView,
   dropMode,
   drawMode,
   pathMode,
+  pathColor,
   cameraMode,
   sidebarCollapsed,
   panelOpen,
@@ -675,6 +718,12 @@ export function MapCanvas({
   // only thing that ever happens to it is setMap(map) or setMap(null).
   const referenceOverlaysRef = useRef<ReferenceOverlay[]>([]);
   const referenceKeyRef = useRef<string>("");
+  // Just the layer's named points, out of the overlays above — the only part of
+  // the backdrop that is ever made clickable, and then only to be measured
+  // against. A second list rather than a filter at use time: this is walked
+  // every time the pick changes, over a layer that runs to sixteen hundred
+  // shapes to find the three hundred markers among them.
+  const referencePointsRef = useRef<google.maps.Marker[]>([]);
   // Bumped when a picked marker's red border finishes tracing, to run the sync
   // pass that puts it on. See the effect that fills the highlight cache.
   const [highlightTick, setHighlightTick] = useState(0);
@@ -683,6 +732,8 @@ export function MapCanvas({
   const draftRef = useRef<LatLon[]>([]);
   const draftLineRef = useRef<google.maps.Polyline | null>(null);
   const draftDotsRef = useRef<google.maps.Marker[]>([]);
+  // The colour those preview overlays are currently wearing — see renderDraft.
+  const draftStrokeRef = useRef("");
   // Whether the shapes have been framed yet — only an import (0 → N with no
   // pins) fits the camera; interactive drawing/editing never moves it.
   const shapesFramedRef = useRef(false);
@@ -749,6 +800,8 @@ export function MapCanvas({
   polygonSelectRef.current = onPolygonSelect;
   const selectionClearRef = useRef(onSelectionClear);
   selectionClearRef.current = onSelectionClear;
+  const referencePointClickRef = useRef(onReferencePointClick);
+  referencePointClickRef.current = onReferencePointClick;
   // Read by applyMarkerStacking(), which marker listeners call — they are bound
   // once and would otherwise close over the first render's values.
   const hoveredPinIdRef = useRef(hoveredPinId);
@@ -1213,12 +1266,32 @@ export function MapCanvas({
 
     const key = referenceLayer ? `${referenceLayer.fileName}@${referenceLayer.updatedAt}` : "";
     if (key !== referenceKeyRef.current) {
-      referenceOverlaysRef.current.forEach((overlay) => overlay.setMap(null));
+      referenceOverlaysRef.current.forEach((overlay) => {
+        google.maps.event.clearInstanceListeners(overlay);
+        overlay.setMap(null);
+      });
+      const points: google.maps.Marker[] = [];
       referenceOverlaysRef.current = referenceLayer
         ? referenceLayer.features
-            .map((feature) => buildReferenceOverlay(feature, labelOnDark(mapTheme, mapView)))
+            .map((feature) => {
+              const overlay = buildReferenceOverlay(feature, labelOnDark(mapTheme, mapView));
+              // Bound as the layer is built, and left bound: the marker only
+              // ever *receives* the click while it is clickable, which the
+              // effect below turns on and off. The handler reads a ref so a
+              // listener attached once still calls the current callback.
+              if (feature.kind === "point" && overlay instanceof google.maps.Marker) {
+                const [lon, lat] = feature.at;
+                const name = feature.name ?? "";
+                overlay.addListener("click", () =>
+                  referencePointClickRef.current({ name, lat, lon }),
+                );
+                points.push(overlay);
+              }
+              return overlay;
+            })
             .filter((overlay): overlay is ReferenceOverlay => overlay !== null)
         : [];
+      referencePointsRef.current = points;
       referenceKeyRef.current = key;
     }
 
@@ -1228,6 +1301,32 @@ export function MapCanvas({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [referenceLayer, showReferenceLayer, mapsStatus]);
+
+  /**
+   * Let the pricing map's named points be clicked — but only while a pin is
+   * picked out and no tool is armed.
+   *
+   * The layer is a backdrop and everything in it is built unclickable, which is
+   * what guarantees it can never swallow a click meant for the map or for the
+   * user's own work. Measuring is the one thing that has to reach it, and this
+   * is the narrowest opening that allows it: with a pin picked there is a
+   * question a hub point can answer, and clicking one is unambiguous, because
+   * there is nothing else a pricing point does. With nothing picked — or with
+   * the pin tool, the camera tool or a trace armed, whose clicks belong to the
+   * ground — the layer is inert again, exactly as before.
+   *
+   * (Arming a tool already drops the pick, so `anyClickMode` is belt and
+   * braces: it keeps the guarantee readable here rather than resting on that.)
+   */
+  useEffect(() => {
+    const live = showReferenceLayer && selectedPinId !== null && !anyClickMode;
+    referencePointsRef.current.forEach((marker) => {
+      // null, not undefined: setOptions ignores a key it is handed undefined
+      // for, which would leave the crosshair on a point that is inert again.
+      marker.setOptions({ clickable: live, cursor: live ? "crosshair" : null });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showReferenceLayer, selectedPinId, anyClickMode, referenceLayer, mapsStatus]);
 
   // The layer's names are themed off the basemap like the pins' are, so a theme
   // or view change has to repaint them. Only the markers carry text.
@@ -1278,11 +1377,16 @@ export function MapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPolygonId, polygons, mapsStatus]);
 
-  // A path is green where an area is amber, but turns the same red when picked
-  // — one visual language for "this is the thing about to be deleted".
-  function applyPathStyle(overlay: google.maps.Polyline, selected: boolean) {
+  // A path draws in its own colour, but turns the same red as a picked area when
+  // picked — one visual language for "this is the thing about to be deleted",
+  // whichever colour the line is the rest of the time.
+  function applyPathStyle(
+    overlay: google.maps.Polyline,
+    selected: boolean,
+    color: PathColor | undefined,
+  ) {
     overlay.setOptions({
-      strokeColor: selected ? POLYGON_SELECTED_STROKE : PATH_STROKE,
+      strokeColor: selected ? POLYGON_SELECTED_STROKE : pathStroke(color, otherPinPresets),
       strokeOpacity: selected ? 1 : 0.95,
       strokeWeight: selected ? 5 : 3,
       zIndex: selected ? 4 : 3,
@@ -1309,7 +1413,7 @@ export function MapCanvas({
           editable: !locked,
           clickable: !anyClickMode,
         });
-        applyPathStyle(overlay, item.id === selectedPathId);
+        applyPathStyle(overlay, item.id === selectedPathId, item.color);
         if (!locked) attachPathListeners(item.id, overlay, emitPathChange);
         // Right-clicking a vertex drops it (never below the two points that
         // make a line); right-clicking the line itself removes the whole path,
@@ -1472,7 +1576,7 @@ export function MapCanvas({
 
   useEffect(() => {
     pathOverlaysRef.current.forEach((overlay, id) =>
-      applyPathStyle(overlay, id === selectedPathId),
+      applyPathStyle(overlay, id === selectedPathId, paths.find((p) => p.id === id)?.color),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPathId, paths, mapsStatus]);
@@ -1623,6 +1727,7 @@ export function MapCanvas({
     draftLineRef.current = null;
     draftDotsRef.current.forEach((dot) => dot.setMap(null));
     draftDotsRef.current = [];
+    draftStrokeRef.current = "";
   }
 
   // Redraw the preview: a line through the committed corners (optionally trailing
@@ -1632,7 +1737,12 @@ export function MapCanvas({
   function renderDraft(cursor?: google.maps.LatLng) {
     const map = mapRef.current;
     if (!map) return;
-    const stroke = tracing === "path" ? PATH_STROKE : POLYGON_STROKE;
+    const stroke = tracing === "path" ? pathStroke(pathColor, otherPinPresets) : POLYGON_STROKE;
+    // Switching a path from green to yellow part-way through has to reach the
+    // corners already down. Compared rather than reapplied, because this runs on
+    // every mousemove and a colour changes at most once in a trace.
+    const recolour = draftStrokeRef.current !== stroke;
+    draftStrokeRef.current = stroke;
     const corners = draftRef.current.map((p) => ({ lat: p.lat, lng: p.lon }));
     if (!draftLineRef.current) {
       draftLineRef.current = new google.maps.Polyline({
@@ -1643,30 +1753,33 @@ export function MapCanvas({
         strokeWeight: 2,
         zIndex: 5,
       });
+    } else if (recolour) {
+      draftLineRef.current.setOptions({ strokeColor: stroke });
     }
     draftLineRef.current.setPath(cursor ? [...corners, cursor] : corners);
 
     const dots = draftDotsRef.current;
+    if (recolour) dots.forEach((dot) => dot.setIcon(draftDotIcon(stroke)));
     while (dots.length < corners.length) {
       dots.push(
         new google.maps.Marker({
           map,
           clickable: false,
           zIndex: 6,
-          icon: {
-            path: google.maps.SymbolPath.CIRCLE,
-            scale: 5,
-            fillColor: "#ffffff",
-            fillOpacity: 1,
-            strokeColor: stroke,
-            strokeWeight: 2,
-          },
+          icon: draftDotIcon(stroke),
         }),
       );
     }
     while (dots.length > corners.length) dots.pop()?.setMap(null);
     dots.forEach((dot, i) => dot.setPosition(corners[i]));
   }
+
+  // A colour picked while a line is half-drawn: repaint what is on the map so
+  // the preview keeps matching the path it is going to become.
+  useEffect(() => {
+    if (tracing === "path" && draftRef.current.length > 0) renderDraft();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathColor]);
 
   // Turn the traced corners into the shape the armed tool was drawing. A
   // double-click finishes by way of two same-spot clicks, so any trailing
@@ -2063,7 +2176,13 @@ export function MapCanvas({
       google.maps.event.clearInstanceListeners(dot);
       dot.setMap(null);
     });
-    referenceOverlaysRef.current.forEach((overlay) => overlay.setMap(null));
+    referenceOverlaysRef.current.forEach((overlay) => {
+      // The layer's points carry a click listener now, so it comes off with
+      // them — everything else in here is still listener-free geometry.
+      google.maps.event.clearInstanceListeners(overlay);
+      overlay.setMap(null);
+    });
+    referencePointsRef.current = [];
     draftLineRef.current?.setMap(null);
     draftDotsRef.current.forEach((dot) => dot.setMap(null));
     streetViewDotsRef.current.forEach((dot) => dot.setMap(null));

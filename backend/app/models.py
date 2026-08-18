@@ -4,7 +4,12 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
-from .constants import DEFAULT_FILENAME_TEMPLATE, DEFAULT_OTHER_KEY, DEFAULT_REGION
+from .constants import (
+    DEFAULT_FILENAME_TEMPLATE,
+    DEFAULT_OTHER_KEY,
+    DEFAULT_PATH_COLOR,
+    DEFAULT_REGION,
+)
 
 # SOURCE is the "not classified yet" state: a pin that came in from a client's
 # own KMZ/KML and still wears that file's name, pushpin color and folder. It
@@ -12,6 +17,10 @@ from .constants import DEFAULT_FILENAME_TEMPLATE, DEFAULT_OTHER_KEY, DEFAULT_REG
 PinType = Literal["TMC", "ATR", "OTHER", "SOURCE"]
 RegionKey = Literal["NOCAL", "SOCAL", "FL_SE", "NE_MIDATL", "SOUTH_CENTRAL"]
 OtherColorKey = Literal["ylw", "blue", "grn", "red", "purple", "pink", "ltblu", "wht"]
+# What color a path was drawn in: the same palette an OTHER pin picks from, so a
+# line and the pin it belongs to can be given the one color. Keys KML_PATH_COLORS
+# in constants.py, which is what each becomes in the exported file.
+PathColor = OtherColorKey
 
 
 class CamelModel(BaseModel):
@@ -26,6 +35,11 @@ class Pin(CamelModel):
     # Optional free-text label — replaces the TMC/ATR/OTHER prefix in the
     # generated name; the -001, -002… suffix is always appended.
     label: str = ""
+    # The client's own reference for this location, read from the "Custom ID"
+    # column of an uploaded route list. When set it stands in for the app's
+    # "-NNN" counter — "ATR-821007" rather than "ATR-001" — and the pin takes no
+    # place in that counter's run, so the next app-numbered pin is still -001.
+    custom_id: str = ""
     # Full export-name override. When non-blank it is used verbatim as the
     # pin's name, bypassing the auto-composed "<label|type>-NNN …" entirely.
     name_override: str = ""
@@ -87,6 +101,9 @@ class MapPath(CamelModel):
     """
     name: str = ""
     points: list[LatLon]
+    # Defaulted, not required: paths drawn before there was a choice, and
+    # uploads in a color that is none of ours, both come back green.
+    color: PathColor = DEFAULT_PATH_COLOR
     # Folder path the line sat in when it arrived, as for pins and cameras, so
     # a client's own tree survives the round trip. Empty for paths drawn here.
     source_folder: list[str] = Field(default_factory=list)
@@ -124,6 +141,9 @@ class CsvRow(CamelModel):
     city: str
     state: str
     address: str
+    # The row's "Custom ID" cell, when the file has that column. Blank for a
+    # file without one, and for a row that left the cell empty.
+    custom_id: str = ""
 
 
 class ParseCsvResponse(CamelModel):

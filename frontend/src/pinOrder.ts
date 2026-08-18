@@ -6,12 +6,16 @@
  * the drag order becomes the numbering. Numbers are owned per pin (`Pin.seq`),
  * so a delete or an import can leave gaps in the run.
  *
+ * A pin carrying the client's own Custom ID sits outside all of this — it is
+ * numbered by them, so it is never renumbered here and never counted for the
+ * pins that are. See customNumber in naming.ts.
+ *
  * Typing a number into a pin's export name is the same gesture as dragging it
  * there (see applyTypedNumber): the pin moves to that slot and the pins it
  * displaces shift to close the gap, rather than two pins wearing one number.
  */
 import type { MapCamera, Pin, PinType } from "./types";
-import { buildNames, seqInName, visibleSeq, withSeqInName } from "./naming";
+import { buildNames, customNumber, seqInName, visibleSeq, withSeqInName } from "./naming";
 
 const TYPES: PinType[] = ["TMC", "ATR", "OTHER", "SOURCE"];
 
@@ -22,7 +26,9 @@ const zeroPerType = (): Record<PinType, number> => ({
   SOURCE: 0,
 });
 
-/** A pin's sort key: its visible sequence number, falling back to its seq. */
+/** A pin's sort key: its visible sequence number, falling back to its seq.
+ *
+ *  A custom-ID pin has neither, so it sorts to the head of its type group. */
 function orderKey(pin: Pin, name: string): number {
   return visibleSeq(pin, name) ?? pin.seq ?? 0;
 }
@@ -53,6 +59,9 @@ export function sortWithinTypes(pins: Pin[]): Pin[] {
 export function renumberByOrder(pins: Pin[]): Pin[] {
   const counters = zeroPerType();
   return pins.map((p) => {
+    // A custom-ID pin is outside the run: the counter passes over it, so the
+    // pins the app does number still read 001, 002, … around it.
+    if (customNumber(p)) return p.seq === undefined ? p : { ...p, seq: undefined };
     const seq = (counters[p.type] += 1);
     const nameOverride = p.nameOverride.trim()
       ? withSeqInName(p.nameOverride, seq)
@@ -70,12 +79,19 @@ export function seedSeqs(pins: Pin[]): Pin[] {
   const names = buildNames(pins);
   const counters = zeroPerType();
   return pins.map((p, i) => {
+    // As in renumberByOrder: a custom-ID pin holds no number and is not counted.
+    if (customNumber(p)) return p;
     const fallback = (counters[p.type] += 1);
     return { ...p, seq: visibleSeq(p, names[i]) ?? fallback };
   });
 }
 
-/** The next free sequence number for a new pin of the given type. */
+/**
+ * The next free sequence number for a new pin of the given type.
+ *
+ * Custom-ID pins hold no seq, so a map of ATR-821007, ATR-821014, … still has
+ * ATR-001 free.
+ */
 export function nextSeq(pins: Pin[], type: PinType): number {
   const max = pins.reduce((m, p) => (p.type === type ? Math.max(m, p.seq ?? 0) : m), 0);
   return max + 1;

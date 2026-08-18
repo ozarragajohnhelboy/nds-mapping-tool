@@ -90,9 +90,12 @@ export async function generateKmz(
   // The client-side ids are presentation-only — send just what the backend
   // needs: the geometry, plus the folder each shape has to be put back into.
   const wirePolygons = polygons.map(({ name, ring }) => ({ name, ring }));
-  const wirePaths = paths.map(({ name, points, sourceFolder }) => ({
+  // A path's colour goes with it: it is which LineStyle the placemark points at,
+  // not a way of drawing it here.
+  const wirePaths = paths.map(({ name, points, color, sourceFolder }) => ({
     name,
     points,
+    color,
     sourceFolder,
   }));
   const wireCameras = cameras.map(({ name, lat, lon, sourceFolder }) => ({

@@ -7,6 +7,16 @@ import type { Pin } from "./types";
 
 export const pad = (n: number): string => String(n).padStart(3, "0");
 
+/**
+ * The client's own id for this pin's location, when their file gave one.
+ *
+ * It stands in for the app's "-NNN" counter, which is also to say the pin holds
+ * no place in that counter's run: it is not numbered by us, so it is not
+ * renumbered by us, and the numbers around it are dealt out as though it were
+ * not there. Blank — the ordinary case — leaves everything to the counter.
+ */
+export const customNumber = (pin: Pin): string => pin.customId.trim();
+
 /** The "-NNN" sequence group in a name (the number after the first hyphen). */
 const SEQ_RE = /-(\d+)/;
 
@@ -42,7 +52,9 @@ function nameFor(p: Pin, n: number): string {
   if (p.type === "SOURCE") return stem || p.origName;
 
   const prefix = p.label.trim() || p.type;
-  const automaticSuffix = pad(n);
+  // The client's own id for the location stands in for our counter, so a route
+  // row that arrived carrying 821007 exports as ATR-821007.
+  const automaticSuffix = customNumber(p) || pad(n);
   // A client's name stands in for the whole "<prefix>-NNN" stem, so a pin they
   // named keeps that name once it is classified.
   let name = stem || `${prefix}-${automaticSuffix}`;
@@ -59,6 +71,8 @@ function nameFor(p: Pin, n: number): string {
     // A client's name takes a suffix only when one was actually typed —
     // "Bon Air St-001" would be the app numbering it never asked for.
     if (stem) return suffix ? `${stem}-${suffix}` : stem;
+    // A suffix typed here is the analyst's decision about this pin and outranks
+    // the id the file arrived with.
     return `${prefix}-${suffix || automaticSuffix}`;
   }
 
@@ -90,7 +104,10 @@ const emptyCounts = (): Record<Pin["type"], number> => ({
 export function buildNames(pins: Pin[]): string[] {
   const counters = emptyCounts();
   return pins.map((p) => {
-    counters[p.type] += 1;
+    // A pin wearing the client's own id is numbered by them, not by us, so it
+    // takes no place in the counter's run: three routes imported as
+    // ATR-821007/14/17 leave ATR-001 free for the next pin dropped on them.
+    if (!customNumber(p)) counters[p.type] += 1;
     return nameFor(p, p.seq && p.seq > 0 ? p.seq : counters[p.type]);
   });
 }
@@ -110,8 +127,14 @@ export function buildAppNames(pins: Pin[]): string[] {
  * A pin still wearing the name a client gave it offers none: a street called
  * "Route-66" is not asking to be pin 66. Typing a name over it does offer one,
  * because that is a name somebody chose, like any other override.
+ *
+ * Nor does a pin numbered by the client's own id — ATR-821007 is not asking to
+ * be pin 821007, and here that holds through an override too: the id is in the
+ * name, so adding a duration to it in the name box would otherwise read as a
+ * demand to be moved to position 821007 and renumber every ATR pin behind it.
  */
 export function visibleSeq(pin: Pin, name: string): number | null {
+  if (customNumber(pin)) return null;
   if (pin.nameOverride.trim()) return seqInName(name);
   if (pin.type === "SOURCE" || pin.sourceName.trim()) return null;
   return seqInName(name);

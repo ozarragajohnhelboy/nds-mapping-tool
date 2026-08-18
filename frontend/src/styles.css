@@ -769,7 +769,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .dot-source { background: #8a93a6; }
 /* Drawn/imported study-area polygons — matches the map's amber outline. */
 .dot-area { background: #e7ad4a; }
-/* Drawn/imported paths — green, matching the line drawn on the map. */
+/* Drawn/imported paths. Green because that is what a path draws in unless the
+   tool menu was told otherwise — the chip counts lines of every colour. */
 .dot-path { background: #2ecc71; }
 /* Camera markers — the yellow of Google Earth's own movie-camera icon. */
 .dot-camera { background: #f5d020; }
@@ -1042,8 +1043,14 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
   animation: reveal-up 0.16s var(--ease-out) both;
 }
 
+/* A row is the tool plus, where it has settings, the ">" that opens them —
+   laid out as one line so the chevron sits at the row's right edge. */
+.map-tools-row { position: relative; display: flex; align-items: stretch; }
+
 .map-tools-item {
   display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
   align-items: flex-start;
   gap: 9px;
   padding: 8px 9px;
@@ -1057,14 +1064,72 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 }
 
 .map-tools-item:hover:not(:disabled), .map-tools-item:focus-visible { background: var(--surface-soft); }
-.map-tools-item:focus-visible { outline: 2px solid var(--amber-500); outline-offset: -2px; }
-.map-tools-item:disabled { cursor: not-allowed; opacity: 0.45; }
+.map-tools-item:focus-visible, .map-tools-more:focus-visible {
+  outline: 2px solid var(--amber-500);
+  outline-offset: -2px;
+}
+.map-tools-item:disabled, .map-tools-more:disabled { cursor: not-allowed; opacity: 0.45; }
 .map-tools-item-icon { display: flex; flex: 0 0 auto; margin-top: 2px; color: var(--ink-faint); }
 .map-tools-item.is-active .map-tools-item-icon, .map-tools-item-check { color: var(--amber-500); }
 .map-tools-item-check { flex: 0 0 auto; margin-top: 2px; }
 .map-tools-item-text { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: 2px; }
 .map-tools-item strong { font-size: var(--fs-sm); font-weight: 600; }
 .map-tools-item small { color: var(--ink-faint); font-size: var(--fs-xs); line-height: 1.45; }
+
+/* The ">". Quiet until the row is under the pointer, so a menu of four tools
+   still reads as four labels rather than as a column of chevrons. */
+.map-tools-more {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 0 5px;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 3px);
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+  opacity: 0.55;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+.map-tools-row:hover .map-tools-more, .map-tools-more:focus-visible,
+.map-tools-more[aria-expanded="true"] { opacity: 1; }
+.map-tools-more:hover:not(:disabled), .map-tools-more[aria-expanded="true"] {
+  background: var(--surface-soft);
+  color: var(--ink);
+}
+
+/* Hangs off the row's right edge, one step out from the menu it belongs to.
+   Four swatches to a line, so the whole palette reads as a block of colour
+   rather than as a second list to walk down. */
+.map-tools-submenu {
+  position: absolute;
+  z-index: 61;
+  top: -5px;
+  left: calc(100% + 6px);
+  display: flex;
+  width: max-content;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 10px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  animation: reveal-up 0.14s var(--ease-out) both;
+}
+.map-tools-submenu-title {
+  color: var(--ink-faint);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.map-tools-swatches {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  gap: 8px;
+  margin-top: 4px;
+}
+.map-tools-swatches .swatch:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
 
 .map-drop-hint {
   position: absolute;
@@ -1094,6 +1159,10 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
   pointer-events: none;
 }
 .map-drop-hint > svg { flex: 0 0 auto; color: var(--pine-700); }
+/* An icon that carries its own colour — the path pill's, drawn in the colour the
+   line will be. Wrapped so the rule above, which paints every icon in the pill
+   the same green, does not reach it. */
+.map-drop-hint .hint-swatch { display: flex; flex: 0 0 auto; }
 .map-drop-hint kbd { padding: 2px 7px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-soft); color: var(--ink-soft); font: 600 var(--fs-xs) var(--mono); }
 /* Export names are short by design, but a long filename template could still
    push the pill wide — cap the name rather than the sentence around it. */
@@ -1418,6 +1487,9 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .route-atr {
   display: grid;
   min-width: 0;
+  /* Like a pin card's: the mileage strip below the header runs edge to edge,
+     and without this its square bottom corners would poke out of the row. */
+  overflow: hidden;
   margin-left: var(--route-rail);
   border: 1px solid var(--border);
   border-left: 4px solid #e05555;
@@ -1649,6 +1721,57 @@ html[data-theme="dark"] .route-atr-tag { color: #f08d8d; }
 .pin-card .pin-focus-btn:hover { border-color: var(--pine-100); background: var(--pine-100); }
 .pin-card .icon-btn-danger:hover { border-color: #f2c7c7; background: var(--red-soft); color: var(--red); }
 .pin-card-body { padding: 12px; }
+
+/* ── The pricing-map mileage ─────────────────────────────────────────────────
+   A band under a card's header — a pin card's and a route row's alike, which is
+   why it is styled off its own class rather than off either of them. Neither
+   header has a row to spare (both are tight grids of named rows), and a reading
+   is not part of a pin's identity anyway: it is a note taken about it, so it
+   gets a strip that simply is not there until somebody takes one.
+   Blue, the app's informational accent, because it is the one thing on a card
+   that is neither the pin's own settings (amber) nor a warning. */
+.pin-measure {
+  display: flex;
+  /* Both cards that show this strip lay their innards out with grid, and a grid
+     item's `min-width: auto` will not let it shrink below its own content. So
+     without this the strip stays as wide as the mileage plus the hub's full
+     name — 346px for "35.8 mi by road to 41-Northeast - Hartford, CT" — while
+     the row around it shrinks to the panel's 212px, and everything past the
+     edge is clipped away: the × that clears the reading, and the × that deletes
+     the pin on the header above it. With it the strip shrinks with the row and
+     the hub name ellipsises, which is what the flex sizing below is for. */
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 5px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--blue-soft);
+  color: var(--blue);
+  font: var(--fs-xs) var(--mono);
+}
+.pin-measure > svg { flex: 0 0 auto; }
+/* The number, the point it was taken to, and whether it is still current — one
+   line, in a panel narrow enough that they will not all fit. A flex row rather
+   than one ellipsised run of text so it is the *hub name* that gives way: the
+   name can run long ("41-Northeast - Hartford, CT") and is the one part that
+   can be cut without the line losing its meaning. The number and the "pin
+   moved" marker never shrink, because a mileage clipped to "16…" and a stale
+   reading with nothing left to say it is stale are both worse than a truncated
+   place name. Mirrors what .route-atr-name does with "moved by hand". */
+.pin-measure-text { display: flex; min-width: 0; flex: 1 1 auto; align-items: baseline; gap: 4px; white-space: nowrap; }
+.pin-measure-value { flex: 0 0 auto; font-weight: 700; }
+.pin-measure-ref { overflow: hidden; min-width: 0; flex: 0 1 auto; color: var(--ink-soft); text-overflow: ellipsis; }
+/* Taken before the pin was moved, so the number is a distance from where it
+   used to be. Amber and italic — not an error, but not to be read as current. */
+.pin-measure.is-stale { background: var(--amber-100); color: var(--ink-soft); }
+.pin-measure.is-stale .pin-measure-ref { color: var(--ink-faint); }
+.pin-measure-stale { flex: 0 0 auto; color: var(--amber-500); font-style: normal; font-weight: 700; }
+/* While the drive is being fetched. Quieter than either finished state: there
+   is no number in it yet, and it lasts about a second. */
+.pin-measure.is-measuring { background: var(--surface-soft); color: var(--ink-faint); }
+.pin-measure-clear { width: 20px; height: 20px; min-height: 20px; flex: 0 0 auto; border-color: transparent; background: transparent; color: inherit; opacity: 0.7; }
+.pin-measure-clear:hover { border-color: transparent; background: rgba(0, 0, 0, 0.06); color: inherit; opacity: 1; }
+html[data-theme="dark"] .pin-measure-clear:hover { background: rgba(255, 255, 255, 0.1); }
 .extra-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
 .extra-grid:has(> :only-child) { grid-template-columns: 1fr; }
 .extra-field { min-width: 0; }
@@ -1803,8 +1926,10 @@ select {
   .map-toolbar { align-items: flex-start; padding: 12px 13px; }
   .map-toolbar-actions { align-items: flex-end; flex-direction: column; gap: 6px; }
   /* The actions stack to the right edge here, so the menu hangs off the trigger's
-     right — anchored left it would run past the viewport. */
+     right — anchored left it would run past the viewport. The flyout turns with
+     it: opening rightwards from a right-anchored menu would run off the same edge. */
   .map-tools-menu { right: 0; left: auto; }
+  .map-tools-submenu { right: calc(100% + 6px); left: auto; }
   .legend-chips { gap: 4px; }
   .chip { min-height: 27px; padding: 4px 7px; font-size: 11px; }
   .chip { color: transparent; gap: 4px; font-size: 0; }

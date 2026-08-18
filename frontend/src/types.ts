@@ -3,6 +3,42 @@
  *  analyst picks a study type for it. */
 export type PinType = "TMC" | "ATR" | "OTHER" | "SOURCE";
 
+/**
+ * A mileage taken from a pin to a named point on the national pricing map.
+ *
+ * A reading, not content: pricing a job asks how far the study location is from
+ * the hub that would service it, and the pricing map is where those hubs are
+ * drawn. It hangs off the pin because that is the question — *this* location's
+ * distance — and it goes no further: nothing here is sent to /api/generate in a
+ * way the backend reads, and the KMZ a client gets carries no trace of it.
+ *
+ * Two numbers are possible and the reading says which one it is. `road` is the
+ * drive, which is what the pricing map's own "50/100/200 Mile Driving Points"
+ * folders are counted in; `line` is the great-circle fallback, taken only when
+ * no drive could be got, and always shorter — so it is labelled rather than
+ * quietly substituted.
+ */
+export interface PricingDistance {
+  /** The pricing-map point's name as the KML wrote it ("41-Northeast - Hartford, CT"). */
+  refName: string;
+  /** Where that point is, so the reading can be redrawn or retaken from the pin
+   *  alone — the layer itself may since have been switched off or replaced. */
+  refAt: LatLon;
+  miles: number;
+  by: "road" | "line";
+  /**
+   * Where the pin stood when the reading was taken.
+   *
+   * Kept because a pin moves after it is measured — dragged onto the right
+   * kerb, re-spaced by the route it stands on — and a mileage from somewhere it
+   * no longer is would go on reading as current. Against the pin's live
+   * position this is what says the reading has been left behind, which is both
+   * how the card marks it and how the app knows to take it again. See
+   * isPricingDistanceStale.
+   */
+  from: LatLon;
+}
+
 export interface Pin {
   /** Client-side id for React keys and marker bookkeeping (not sent meaning to backend). */
   id: string;
@@ -11,10 +47,16 @@ export interface Pin {
   origName: string;
   type: PinType;
   label: string;
+  /** The client's own reference for this location, from the "Custom ID" column
+   *  of an uploaded route list. When set it stands in for the "-NNN" counter
+   *  ("ATR-821007"), and the pin holds no place in that counter's run — so the
+   *  next pin the app numbers itself is still -001. Empty for everything else. */
+  customId: string;
   /** The pin's number within its type group (the "-NNN" in the export name).
    *  Owned per pin so a manually-typed number can leave a gap and the list can
    *  auto-sort by it; assigned by the ordering helpers, never by list position.
-   *  Undefined on freshly-built pins — buildNames then falls back to position. */
+   *  Undefined on freshly-built pins — buildNames then falls back to position —
+   *  and on pins numbered by a customId, which are outside the run entirely. */
   seq?: number;
   /** Full export-name override. When non-blank it is used verbatim as the
    *  pin's name, replacing the auto-composed "<label|type>-NNN …". */
@@ -42,6 +84,10 @@ export interface Pin {
   /** The placemark's description from the uploaded file. Carried through the
    *  export verbatim — it is the client's note about the location, not ours. */
   description: string;
+  /** The last mileage taken from this pin to a point on the national pricing
+   *  map, shown on its card. Undefined until somebody takes one, and cleared
+   *  from the card's own control. */
+  pricingDistance?: PricingDistance;
 }
 
 /** Pin as returned by POST /api/parse (no client id yet). */
@@ -64,6 +110,36 @@ export interface MapPolygon {
 export type ServerPolygon = Omit<MapPolygon, "id">;
 
 /**
+ * What colour a path is drawn and exported in, picked before it is traced.
+ *
+ * A key from the same palette an OTHER pin picks from ("ylw", "blue", …), so a
+ * line and the pin it belongs to can be given the same colour and read as one
+ * thing. The palette itself is the backend's: config.otherPinPresets carries
+ * the label and the hex of each key. Mirrors PathColor in backend/app/models.py.
+ */
+export type PathColor = string;
+
+/** What a path is drawn in when nothing has said otherwise — including one
+ *  uploaded from a file, which carries no colour of ours. */
+export const DEFAULT_PATH_COLOR: PathColor = "grn";
+
+/** What a path draws as when its colour key is not in the palette — a file
+ *  from a future palette, or config that arrived without presets. */
+const PATH_FALLBACK_HEX = "#2ecc71";
+
+/**
+ * What a path colour draws as on the map: the palette's own hex, the same one
+ * the OTHER pin of that colour wears on its card.
+ *
+ * Shared rather than kept in the map, because the tool menu offers a swatch of
+ * each colour and a swatch that did not match the line it draws would be worse
+ * than no swatch at all.
+ */
+export function pathLineHex(color: PathColor, presets: OtherPreset[]): string {
+  return presets.find((preset) => preset.key === color)?.hex ?? PATH_FALLBACK_HEX;
+}
+
+/**
  * An open line drawn on the map — Google Earth's "Add Path".
  *
  * A polygon's ring closes and encloses an area; a path does neither. It is a
@@ -75,6 +151,10 @@ export interface MapPath {
   id: string;
   name: string;
   points: LatLon[];
+  /** The palette key picked in the tool menu when the line was traced. Unlike
+   *  `id` this does reach the backend: it is which LineStyle the exported
+   *  placemark points at. */
+  color: PathColor;
   /** Folder path this line sat in in the file it was uploaded from. Carried
    *  into the export so a client gets their own folder tree back. Empty for
    *  paths drawn in the app. */
@@ -216,6 +296,9 @@ export interface CsvRow {
   city: string;
   state: string;
   address: string;
+  /** The row's "Custom ID" cell — the client's own reference for the location.
+   *  Empty for a file with no such column, and for a row that left it blank. */
+  customId: string;
 }
 
 export type RouteLocationRow = CsvRow;
@@ -286,6 +369,7 @@ export function newPin(
     origName,
     type: "TMC",
     label: "",
+    customId: "",
     nameOverride: "",
     persons: 1,
     tmcDuration: "",
@@ -337,6 +421,7 @@ export function withClientId(pin: ServerPin): Pin {
   return {
     ...pin,
     otherSuffix: pin.otherSuffix ?? "",
+    customId: pin.customId ?? "",
     nameOverride: pin.nameOverride ?? "",
     sourceName: pin.sourceName ?? "",
     sourceColorKey: pin.sourceColorKey ?? "",
@@ -365,14 +450,25 @@ export function withPolygonClientId(polygon: ServerPolygon): MapPolygon {
   return { ...polygon, id: newId() };
 }
 
-/** A freshly traced path from its clicked points. */
-export function newPath(points: LatLon[], name: string): MapPath {
-  return { id: newId(), name, points, sourceFolder: [] };
+/** A freshly traced path from its clicked points, in the colour the tool was
+ *  armed with. */
+export function newPath(
+  points: LatLon[],
+  name: string,
+  color: PathColor = DEFAULT_PATH_COLOR,
+): MapPath {
+  return { id: newId(), name, points, color, sourceFolder: [] };
 }
 
 /** Attach a client id to a path parsed from an uploaded KMZ/KML. */
 export function withPathClientId(path: ServerPath): MapPath {
-  return { ...path, sourceFolder: path.sourceFolder ?? [], locked: true, id: newId() };
+  return {
+    ...path,
+    color: path.color ?? DEFAULT_PATH_COLOR,
+    sourceFolder: path.sourceFolder ?? [],
+    locked: true,
+    id: newId(),
+  };
 }
 
 /** A freshly placed camera at a clicked point, under the pin it was placed at
@@ -499,9 +595,11 @@ export const ROUTE_DOT_COLORS: Record<RouteEndRole, string> = {
 export const routeDotId = (routeId: string, role: RouteEndRole): string =>
   `${routeId}:${role}`;
 
-/** A route's own line. Blue where the user's paths are green: a path is drawn
- *  by hand and is exported, a route is scaffolding and is not, and nothing on
- *  the map should leave the two mistakable for each other. */
+/** A route's own line. Blue where a path drawn by hand defaults to green: a
+ *  path is drawn by hand and is exported, a route is scaffolding and is not, and
+ *  nothing on the map should leave the two mistakable for each other. (A user
+ *  who picks blue for a path is welcome to — this is the default that keeps them
+ *  apart, not a claim on the colour.) */
 export const ROUTE_LINE_COLOR = "#3f83e0";
 
 export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {

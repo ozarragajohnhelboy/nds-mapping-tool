@@ -1,5 +1,24 @@
 import { useEffect, useRef, useState, type JSX } from "react";
-import { IconCheck, IconChevronDown, IconTarget } from "./icons";
+import { IconCheck, IconChevronDown, IconChevronRight, IconTarget } from "./icons";
+
+/**
+ * A colour a tool can be armed with — the palette the path tool draws from.
+ *
+ * These are not tools of their own: every one of them arms the same tool, and
+ * picking one is picking what it will draw in. Kept off the top level and shown
+ * as swatches, so a tool with a palette behind it costs one row in the menu
+ * rather than one row per colour.
+ */
+export interface MapToolOption {
+  id: string;
+  /** The colour's name — what a screen reader reads and the tooltip shows. */
+  label: string;
+  /** The hex the swatch is filled with, and what the tool will draw in. */
+  color: string;
+  /** Whether this is the colour the tool would use if armed right now. */
+  selected?: boolean;
+  onSelect: () => void;
+}
 
 /**
  * One entry in the map-tools menu.
@@ -21,6 +40,12 @@ export interface MapTool {
   active?: boolean;
   disabled?: boolean;
   onSelect: () => void;
+  /** Colours this tool can be armed with, behind a ">" at the end of its row.
+   *  The row itself still arms the tool with whichever is selected, so the
+   *  flyout is there to be reached for, never to be gone through. */
+  options?: MapToolOption[];
+  /** What the flyout is called to a screen reader, e.g. "Path color". */
+  optionsLabel?: string;
 }
 
 interface MapToolsMenuProps {
@@ -41,9 +66,16 @@ interface MapToolsMenuProps {
  * The trigger still doubles as the mode indicator: while a tool is armed it
  * wears that tool's icon and running label, so the toolbar says as much at a
  * glance as it did when the buttons were laid out flat.
+ *
+ * A tool that draws in a colour of your choosing (the path tool) hangs its
+ * palette off a ">" at the end of its row rather than taking a row per colour.
+ * The row on its own still arms the tool, so the flyout only has to be opened
+ * to change the colour, not to use the tool.
  */
 export function MapToolsMenu({ tools, label = "Map tools" }: MapToolsMenuProps): JSX.Element {
   const [open, setOpen] = useState(false);
+  // Which tool has its options flyout open, if any — only ever one.
+  const [openOptions, setOpenOptions] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -53,7 +85,17 @@ export function MapToolsMenu({ tools, label = "Map tools" }: MapToolsMenuProps):
 
   const close = (returnFocus = false) => {
     setOpen(false);
+    setOpenOptions(null);
     if (returnFocus) triggerRef.current?.focus();
+  };
+
+  // Put the flyout away without leaving the menu — Esc inside a flyout steps
+  // back to the row it hangs off, it does not walk out of the whole thing.
+  const closeOptions = (toolId: string) => {
+    setOpenOptions(null);
+    menuRef.current
+      ?.querySelector<HTMLButtonElement>(`.map-tools-item[data-tool="${toolId}"]`)
+      ?.focus();
   };
 
   // A pointer anywhere else dismisses the menu — including on the map, where the
@@ -61,7 +103,7 @@ export function MapToolsMenu({ tools, label = "Map tools" }: MapToolsMenuProps):
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
-      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
+      if (!wrapRef.current?.contains(event.target as Node)) close();
     };
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
@@ -76,6 +118,14 @@ export function MapToolsMenu({ tools, label = "Map tools" }: MapToolsMenuProps):
     (armed ?? items[0])?.focus();
   }, [open]);
 
+  // A flyout that has just opened takes focus with it, however it was opened —
+  // the arrow key into it and the click on its ">" both leave the keyboard
+  // inside the choice being made.
+  useEffect(() => {
+    if (!openOptions) return;
+    optionsOf(menuRef.current, openOptions)[0]?.focus();
+  }, [openOptions]);
+
   const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     const items = itemsOf(menuRef.current);
     const index = items.indexOf(document.activeElement as HTMLButtonElement);
@@ -84,6 +134,14 @@ export function MapToolsMenu({ tools, label = "Map tools" }: MapToolsMenuProps):
       // first Esc only puts the menu away and leaves the armed tool alone.
       event.stopPropagation();
       close(true);
+    } else if (event.key === "ArrowRight") {
+      // Into the options of the row focus is on, if it has any — the standard
+      // submenu key, and the keyboard's answer to the ">" the mouse clicks.
+      const tool = tools.find((t) => t.id === items[index]?.dataset.tool);
+      if (tool?.options?.length) {
+        event.preventDefault();
+        setOpenOptions(tool.id);
+      }
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
       items[(index + 1) % items.length]?.focus();
@@ -98,6 +156,26 @@ export function MapToolsMenu({ tools, label = "Map tools" }: MapToolsMenuProps):
       items[items.length - 1]?.focus();
     } else if (event.key === "Tab") {
       close();
+    }
+  };
+
+  // The flyout's own keys. Everything it handles is stopped here rather than
+  // left to bubble: Escape out of a flyout closes the flyout, and the row list
+  // above must not read the same press as "close the menu". The swatches wrap
+  // over more than one line, so all four arrows walk the one order they are in
+  // rather than pretending the grid has columns to move between.
+  const onOptionsKeyDown = (toolId: string) => (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = optionsOf(menuRef.current, toolId);
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[event.key];
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeOptions(toolId);
+    } else if (step) {
+      event.preventDefault();
+      event.stopPropagation();
+      items[(index + step + items.length) % items.length]?.focus();
     }
   };
 
@@ -118,7 +196,7 @@ export function MapToolsMenu({ tools, label = "Map tools" }: MapToolsMenuProps):
             setOpen(true);
           } else if (event.key === "Escape" && open) {
             event.stopPropagation();
-            setOpen(false);
+            close();
           }
         }}
       >
@@ -136,25 +214,76 @@ export function MapToolsMenu({ tools, label = "Map tools" }: MapToolsMenuProps):
           onKeyDown={onMenuKeyDown}
         >
           {tools.map((tool) => (
-            <button
-              key={tool.id}
-              type="button"
-              role={tool.active === undefined ? "menuitem" : "menuitemradio"}
-              aria-checked={tool.active === undefined ? undefined : tool.active}
-              className={`map-tools-item ${tool.active ? "is-active" : ""}`}
-              disabled={tool.disabled}
-              onClick={() => {
-                tool.onSelect();
-                close(true);
-              }}
-            >
-              <span className="map-tools-item-icon">{tool.icon}</span>
-              <span className="map-tools-item-text">
-                <strong>{tool.label}</strong>
-                <small>{tool.description}</small>
-              </span>
-              {tool.active && <IconCheck size={14} className="map-tools-item-check" />}
-            </button>
+            // role="none" because a menu takes menuitems as children, and this
+            // is only the box holding a row beside its ">".
+            <div className="map-tools-row" role="none" key={tool.id}>
+              <button
+                type="button"
+                data-tool={tool.id}
+                role={tool.active === undefined ? "menuitem" : "menuitemradio"}
+                aria-checked={tool.active === undefined ? undefined : tool.active}
+                className={`map-tools-item ${tool.active ? "is-active" : ""}`}
+                disabled={tool.disabled}
+                onClick={() => {
+                  tool.onSelect();
+                  close(true);
+                }}
+              >
+                <span className="map-tools-item-icon">{tool.icon}</span>
+                <span className="map-tools-item-text">
+                  <strong>{tool.label}</strong>
+                  <small>{tool.description}</small>
+                </span>
+                {tool.active && <IconCheck size={14} className="map-tools-item-check" />}
+              </button>
+
+              {tool.options && tool.options.length > 0 && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="map-tools-more"
+                  aria-haspopup="menu"
+                  aria-expanded={openOptions === tool.id}
+                  aria-label={`${tool.label}: ${tool.optionsLabel ?? "options"}`}
+                  disabled={tool.disabled}
+                  onClick={() => setOpenOptions((was) => (was === tool.id ? null : tool.id))}
+                >
+                  <IconChevronRight size={14} />
+                </button>
+              )}
+
+              {tool.options && openOptions === tool.id && (
+                <div
+                  className="map-tools-submenu"
+                  role="menu"
+                  data-options={tool.id}
+                  aria-label={tool.optionsLabel ?? `${tool.label} options`}
+                  onKeyDown={onOptionsKeyDown(tool.id)}
+                >
+                  <span className="map-tools-submenu-title">
+                    {tool.optionsLabel ?? tool.label}
+                  </span>
+                  <div className="map-tools-swatches">
+                    {tool.options.map((option) => (
+                      <button
+                        key={option.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={option.selected === true}
+                        aria-label={option.label}
+                        title={option.label}
+                        className={`swatch ${option.selected ? "selected" : ""}`}
+                        style={{ background: option.color }}
+                        onClick={() => {
+                          option.onSelect();
+                          close(true);
+                        }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -162,7 +291,19 @@ export function MapToolsMenu({ tools, label = "Map tools" }: MapToolsMenuProps):
   );
 }
 
-/** The menu's focusable rows, in view order — disabled tools are skipped. */
+/** The menu's focusable rows, in view order — disabled tools are skipped, and
+ *  so is everything inside a flyout, which walks by its own arrow keys. */
 function itemsOf(menu: HTMLDivElement | null): HTMLButtonElement[] {
-  return Array.from(menu?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
+  return Array.from(
+    menu?.querySelectorAll<HTMLButtonElement>("button.map-tools-item:not(:disabled)") ?? [],
+  );
+}
+
+/** The open flyout's choices, in view order. */
+function optionsOf(menu: HTMLDivElement | null, toolId: string): HTMLButtonElement[] {
+  return Array.from(
+    menu?.querySelectorAll<HTMLButtonElement>(
+      `[data-options="${toolId}"] button:not(:disabled)`,
+    ) ?? [],
+  );
 }
