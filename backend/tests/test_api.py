@@ -130,7 +130,7 @@ def test_parse_csv_endpoint(client):
     assert response.status_code == 200
     assert response.json()["rows"] == [
         {"street": "Main St", "city": "Austin", "state": "TX",
-         "address": "Main St, Austin, TX"}
+         "address": "Main St, Austin, TX", "customId": ""}
     ]
 
 
@@ -154,6 +154,7 @@ def test_parse_route_file_endpoint_accepts_xlsx(client):
             "city": "Hyde Park",
             "state": "NY",
             "address": "Creek Rd & CR 40, Hyde Park, NY",
+            "customId": "",
         }
     ]
 

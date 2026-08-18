@@ -35,6 +35,11 @@ class Pin(CamelModel):
     # Optional free-text label — replaces the TMC/ATR/OTHER prefix in the
     # generated name; the -001, -002… suffix is always appended.
     label: str = ""
+    # The client's own reference for this location, read from the "Custom ID"
+    # column of an uploaded route list. When set it stands in for the app's
+    # "-NNN" counter — "ATR-821007" rather than "ATR-001" — and the pin takes no
+    # place in that counter's run, so the next app-numbered pin is still -001.
+    custom_id: str = ""
     # Full export-name override. When non-blank it is used verbatim as the
     # pin's name, bypassing the auto-composed "<label|type>-NNN …" entirely.
     name_override: str = ""
@@ -137,6 +142,9 @@ class CsvRow(CamelModel):
     city: str
     state: str
     address: str
+    # The row's "Custom ID" cell, when the file has that column. Blank for a
+    # file without one, and for a row that left the cell empty.
+    custom_id: str = ""
 
 
 class ParseCsvResponse(CamelModel):

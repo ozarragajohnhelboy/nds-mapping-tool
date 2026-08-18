@@ -21,7 +21,7 @@ import {
   type MapDoc,
 } from "./history";
 import { loadGoogleMaps } from "./maps";
-import { buildAppNames, buildNames, countByType, pad, seqInName } from "./naming";
+import { buildAppNames, buildNames, countByType, customNumber, pad, seqInName } from "./naming";
 import {
   routeStopPositions,
   SPREAD_METRES,
@@ -258,6 +258,22 @@ function routeEnd(row: RouteLocationRow, at: LatLon): RouteEnd {
 }
 
 /**
+ * The client's own id for a route, when both of their files agree on one.
+ *
+ * A route is one job read out of two files, so its id has to be the same fact
+ * in both of them. A pair carrying 821007 at its beginning and 821014 at its
+ * ending is not one id written twice — it is two rows that do not line up, and
+ * naming the counter from either would publish the mismatch as though it were
+ * the answer. So would taking the one id from a pair where the other file left
+ * the cell empty. Those fall back to the app's own ATR-001, ATR-002 run, as
+ * does every pair out of files with no Custom ID column at all.
+ */
+function pairedCustomId(beginning: RouteLocationRow, ending: RouteLocationRow): string {
+  const id = beginning.customId.trim();
+  return id && id === ending.customId.trim() ? id : "";
+}
+
+/**
  * The ATR pin a route stands at its middle.
  *
  * An ordinary ATR pin in every respect — numbered with the rest of the ATR run,
@@ -266,9 +282,17 @@ function routeEnd(row: RouteLocationRow, at: LatLon): RouteEnd {
  * spot. It is deliberately filed under no source folder: it belongs with the
  * other ATR study points, not in a folder named after the scaffolding that
  * placed it.
+ *
+ * Given the client's id for the location where their two files carry one, which
+ * is what it is named by instead of the run — ATR-821007 rather than ATR-001.
  */
-function routeMidPin(at: LatLon, routeName: string, defaultOtherKey: string): Pin {
-  return { ...newPin(at.lat, at.lon, routeName, defaultOtherKey), type: "ATR" };
+function routeMidPin(
+  at: LatLon,
+  routeName: string,
+  defaultOtherKey: string,
+  customId = "",
+): Pin {
+  return { ...newPin(at.lat, at.lon, routeName, defaultOtherKey), type: "ATR", customId };
 }
 
 async function fetchOsmRoute(start: LatLon, end: LatLon): Promise<LatLon[] | null> {
@@ -1154,7 +1178,15 @@ export default function App() {
     commitPins(`retyping ${pinName(id)} to ${TYPE_LABELS[type]}`, (d) => {
       const seq = nextSeq(d.pins.filter((p) => p.id !== id), type);
       const retyped = d.pins.map((p) =>
-        p.id === id ? { ...retypePin(p, type, config.defaultOtherKey), seq } : p,
+        p.id === id
+          ? {
+              ...retypePin(p, type, config.defaultOtherKey),
+              // A pin numbered by the client's own id joins no run and brings
+              // no number with it: ATR-821007 becomes TMC-821007, and TMC-001
+              // stays free for the next pin the app numbers itself.
+              seq: customNumber(p) ? undefined : seq,
+            }
+          : p,
       );
       const appNames = buildAppNames(retyped);
       const mapped = retyped.map((p, index) =>
@@ -1705,10 +1737,12 @@ export default function App() {
           );
           const retyped = d.pins.map((p) => {
             if (!targetIds.has(p.id)) return p;
-            counter += 1;
+            // As in changePinType: a pin numbered by the client's own id joins
+            // no run, so it neither takes a number nor uses one up.
+            if (!customNumber(p)) counter += 1;
             return {
               ...retypePin(p, type, config.defaultOtherKey),
-              seq: counter,
+              seq: customNumber(p) ? undefined : counter,
               // v3 parity: OTHER applies the same color and label (even blank,
               // which clears existing labels) to every selected pin.
               ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
@@ -2068,7 +2102,12 @@ export default function App() {
         // The pin goes at the middle of the road the route drives, not at the
         // middle of the straight line between its ends — see pointAlongRoute.
         const middle = routeStopPositions(route.points, 1)[0] ?? route.beginning;
-        const pin = routeMidPin(middle, name, config!.defaultOtherKey);
+        const pin = routeMidPin(
+          middle,
+          name,
+          config!.defaultOtherKey,
+          pairedCustomId(route.beginningRow, route.endingRow),
+        );
         addedPins.push(pin);
         addedRoutes.push(
           newRoute(
@@ -2087,11 +2126,15 @@ export default function App() {
           // routes onto a map that already has ATR pins numbers these after
           // those rather than starting over on top of them. Counted from the
           // document the step is applied to, not from the render this import
-          // started on.
+          // started on. A pin named by the client's own id takes no number at
+          // all and so does not advance the run.
           let seq = nextSeq(d.pins, "ATR") - 1;
           return {
             ...d,
-            pins: [...d.pins, ...addedPins.map((pin) => ({ ...pin, seq: ++seq }))],
+            pins: [
+              ...d.pins,
+              ...addedPins.map((pin) => (pin.customId ? pin : { ...pin, seq: ++seq })),
+            ],
             routes: [...d.routes, ...addedRoutes],
           };
         });
@@ -2099,9 +2142,28 @@ export default function App() {
       }
 
       const extraRows = Math.abs(beginning.rows.length - ending.rows.length);
+      const namedByClient = addedPins.filter((pin) => pin.customId).length;
+      // Pairs that brought a Custom ID along but not the same one on both
+      // sides. Worth saying out loud rather than quietly numbering them
+      // ourselves: a mismatch is two rows out of step, which is a thing to go
+      // and fix in the files, not a naming preference.
+      const mismatched = routed.filter(
+        (route) =>
+          !pairedCustomId(route.beginningRow, route.endingRow) &&
+          Boolean(route.beginningRow.customId.trim() || route.endingRow.customId.trim()),
+      ).length;
       let message =
         `${addedRoutes.length} route${addedRoutes.length !== 1 ? "s" : ""} added, ` +
         `each with an ATR pin at its middle.`;
+      if (namedByClient > 0) {
+        message += ` ${namedByClient} named from the Custom ID column.`;
+      }
+      if (mismatched > 0) {
+        message +=
+          ` ${mismatched} pair${mismatched !== 1 ? "s" : ""} had Custom IDs that don't` +
+          ` match across the two files - ${mismatched !== 1 ? "those" : "that one"} fell` +
+          ` back to the app's own numbering.`;
+      }
       if (failed.length > 0) {
         message += ` ${failed.length} failed: ${failed.slice(0, 2).join("; ")}${
           failed.length > 2 ? "..." : ""

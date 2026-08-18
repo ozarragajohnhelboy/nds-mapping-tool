@@ -273,3 +273,73 @@ describe("followPinNumbers — a camera keeps up with its pin", () => {
     expect(followPinNumbers([pin({ type: "ATR", seq: 1 })], cameras)).toBe(cameras);
   });
 });
+
+// ── Pins numbered by the client's own Custom ID ─────────────────────────────
+// A route imported with a Custom ID is named by it — ATR-821007 — and so holds
+// no place in the app's counter run: it is never renumbered, and it never uses
+// up a number the app would otherwise deal out.
+
+describe("a pin numbered by a Custom ID stays out of the run", () => {
+  const routePin = (customId: string) => pin({ type: "ATR", customId });
+
+  it("leaves ATR-001 free on a map imported entirely with Custom IDs", () => {
+    const pins = [routePin("821007"), routePin("821014"), routePin("821017")];
+    expect(nextSeq(pins, "ATR")).toBe(1);
+    expect(namesOf(pins)).toEqual(["ATR-821007", "ATR-821014", "ATR-821017"]);
+  });
+
+  it("gives the next pin dropped on that map 001, and the one after it 002", () => {
+    const imported = [routePin("821007"), routePin("821014")];
+    const first = pin({ type: "ATR", seq: nextSeq(imported, "ATR") });
+    const withFirst = [...imported, first];
+    const second = pin({ type: "ATR", seq: nextSeq(withFirst, "ATR") });
+    expect(namesOf([...withFirst, second])).toEqual([
+      "ATR-821007",
+      "ATR-821014",
+      "ATR-001",
+      "ATR-002",
+    ]);
+  });
+
+  it("is passed over when a drag renumbers the list", () => {
+    const pins = renumberByOrder([
+      routePin("821007"),
+      pin({ type: "ATR" }),
+      routePin("821014"),
+      pin({ type: "ATR" }),
+    ]);
+    expect(pins.map((p) => p.seq)).toEqual([undefined, 1, undefined, 2]);
+    expect(namesOf(pins)).toEqual(["ATR-821007", "ATR-001", "ATR-821014", "ATR-002"]);
+  });
+
+  it("drops a number it was somehow already carrying", () => {
+    expect(renumberByOrder([{ ...pin({ type: "ATR", customId: "821007" }), seq: 5 }])[0].seq)
+      .toBeUndefined();
+  });
+
+  it("is not given one by seedSeqs either", () => {
+    const pins = seedSeqs([routePin("821007"), pin({ type: "ATR" })]);
+    expect(pins.map((p) => p.seq)).toEqual([undefined, 1]);
+  });
+
+  it("is not shifted aside to make room for a pin joining the run", () => {
+    const pins = shiftSeqsFrom([routePin("821007"), pin({ type: "ATR", seq: 1 })], "ATR", 1);
+    expect(pins.map((p) => p.seq)).toEqual([undefined, 2]);
+  });
+
+  it("does not move when the analyst edits its name", () => {
+    // The id is in the name, so committing an edited name must not read as a
+    // demand to be pin 821007 and renumber every ATR behind it.
+    const target = routePin("821007");
+    const pins = [target, pin({ type: "ATR", seq: 1 }), pin({ type: "ATR", seq: 2 })];
+    const edited = pins.map((p) =>
+      p.id === target.id ? { ...p, nameOverride: "ATR-821007 48-HR VOLUME" } : p,
+    );
+    expect(applyTypedNumber(edited, target.id)).toBe(edited);
+  });
+
+  it("keeps its id, and its name, through a study type change", () => {
+    const retyped = { ...routePin("821007"), type: "TMC" as PinType };
+    expect(namesOf([retyped])).toEqual(["TMC-821007"]);
+  });
+});

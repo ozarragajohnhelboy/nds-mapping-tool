@@ -57,6 +57,7 @@ const serverPin = (origName: string): ServerPin => ({
   origName,
   type: "TMC",
   label: "",
+  customId: "",
   nameOverride: "",
   persons: 1,
   tmcDuration: "",

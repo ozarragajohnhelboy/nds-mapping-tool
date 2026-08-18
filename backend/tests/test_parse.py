@@ -303,3 +303,113 @@ def test_xlsx_basic_rows_and_header_skip():
     assert len(rows) == 1
     assert rows[0].street == "Creek Rd & CR 40"
     assert rows[0].address == "Creek Rd & CR 40, Hyde Park, NY"
+
+
+# ── The client's own Custom ID ──────────────────────────────────────────────
+# A route list can carry the client's reference for each location alongside the
+# address. The route import numbers its ATR pins by it — see test_naming.py.
+
+
+def test_csv_reads_a_custom_id_column():
+    data = b"Street,City,State,Custom ID\nCreek Rd & NY 9G,Hyde Park,NY,821007\n"
+    rows = parse_csv_bytes(data)
+    assert [r.custom_id for r in rows] == ["821007"]
+    # The id is not part of the address the row geocodes from.
+    assert rows[0].address == "Creek Rd & NY 9G, Hyde Park, NY"
+
+
+@pytest.mark.parametrize("heading", ["Custom ID", "CustomID", "custom_id", "CUSTOM-ID"])
+def test_custom_id_heading_is_read_however_it_is_spelled(heading):
+    data = f"Street,City,State,{heading}\nMain St,Austin,TX,42\n".encode()
+    assert parse_csv_bytes(data)[0].custom_id == "42"
+
+
+def test_custom_id_column_can_sit_anywhere():
+    data = b"Custom ID,State,Street,City\n821014,NY,CR 27,East Fishkill\n"
+    row = parse_csv_bytes(data)[0]
+    assert (row.custom_id, row.street, row.city) == ("821014", "CR 27", "East Fishkill")
+
+
+def test_rows_without_a_custom_id_column_carry_none():
+    rows = parse_csv_bytes(b"Street,City,State\nMain St,Austin,TX\n")
+    assert rows[0].custom_id == ""
+
+
+def test_a_fourth_column_is_not_read_as_an_id_without_the_heading():
+    """No heading means no ids — the column is whatever the client keeps there."""
+    rows = parse_csv_bytes(b"1st Ave,Queens,NY,notes about the site\n")
+    assert rows[0].custom_id == ""
+
+
+def test_blank_custom_id_cells_stay_blank():
+    data = b"Street,City,State,Custom ID\nMain St,Austin,TX,\nOak St,Austin,TX,821017\n"
+    assert [r.custom_id for r in parse_csv_bytes(data)] == ["", "821017"]
+
+
+def test_a_custom_id_keeps_its_leading_zeros():
+    data = b"Street,City,State,Custom ID\nMain St,Austin,TX,000042\n"
+    assert parse_csv_bytes(data)[0].custom_id == "000042"
+
+
+def make_custom_id_xlsx() -> bytes:
+    """The sample workbook's shape: a Custom ID column holding numeric cells."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>""",
+        )
+        archive.writestr(
+            "xl/workbook.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>""",
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>""",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Street</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>City</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>State</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>Custom ID</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>Creek Rd &amp; CR 40</t></is></c>
+      <c r="B2" t="inlineStr"><is><t>Hyde Park</t></is></c>
+      <c r="C2" t="inlineStr"><is><t>NY</t></is></c>
+      <c r="D2" s="2"><v>821007</v></c>
+    </row>
+    <row r="3">
+      <c r="A3" t="inlineStr"><is><t>CR 27 &amp; I 84</t></is></c>
+      <c r="B3" t="inlineStr"><is><t>East Fishkill</t></is></c>
+      <c r="C3" t="inlineStr"><is><t>NY</t></is></c>
+      <c r="D3"><v>821014.0</v></c>
+    </row>
+  </sheetData>
+</worksheet>""",
+        )
+    return out.getvalue()
+
+
+def test_xlsx_reads_a_custom_id_column():
+    rows = parse_xlsx_bytes(make_custom_id_xlsx())
+    # The second id is what a spreadsheet can hand over for a cell reading
+    # 821014; an id is a reference, not a quantity, so the ".0" is dropped.
+    assert [r.custom_id for r in rows] == ["821007", "821014"]
+    assert rows[0].address == "Creek Rd & CR 40, Hyde Park, NY"

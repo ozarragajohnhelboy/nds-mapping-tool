@@ -17,7 +17,9 @@
   placemark keeps its name, its pushpin color, its <description> and the folder
   it sat in, so an untouched import exports as the document it arrived as. An
   analyst assigns the study type (and with it the app's naming) per pin.
-- CSV rows are (Street, City, State); a header row is skipped when detected.
+- CSV rows are (Street, City, State), plus the client's own "Custom ID" for the
+  location where their file names that column; a header row is skipped when
+  detected.
 """
 from __future__ import annotations
 
@@ -36,6 +38,9 @@ from .constants import CAMERA_MARKER, DEFAULT_PATH_COLOR, KML_PATH_COLORS
 from .models import CsvRow, LatLon, MapCamera, MapPath, MapPolygon, PathColor, Pin
 
 _CSV_HEADER_RE = re.compile(r"street|city|state", re.IGNORECASE)
+# A whole number a spreadsheet stored as a float — "821007.0" out of a cell that
+# reads 821007. See _custom_id.
+_WHOLE_FLOAT_RE = re.compile(r"(\d+)\.0+")
 _XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _XLSX_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _APP_PIN_ID_RE = re.compile(r"^(tmc|atr|other)-pin-\d+$", re.IGNORECASE)
@@ -521,13 +526,47 @@ def _cell(raw: list[str], index: int | None) -> str:
     return raw[index].strip() if index is not None and index < len(raw) else ""
 
 
+def _custom_id_index(header: list[str]) -> int | None:
+    """Which column holds the client's own id, however they spelled the heading.
+
+    Matched with the punctuation and spacing squashed out, so "Custom ID",
+    "CustomID" and "custom_id" are all the one column. Unlike Street/City/State
+    it has no positional fallback: a file with no such heading has no ids in it,
+    and reading the fourth column of one that hasn't got them would invent an id
+    out of whatever the client happened to keep there.
+    """
+    for index, value in enumerate(header):
+        if "".join(ch for ch in value.lower() if ch.isalnum()) == "customid":
+            return index
+    return None
+
+
+def _custom_id(raw: list[str], index: int | None) -> str:
+    """The row's id as the text it was typed as, never as the number it looks like.
+
+    An id is a label the client files a location under, so it is carried through
+    verbatim — leading zeros and all. The one thing that is corrected is a whole
+    number a spreadsheet handed over as a float: "821007.0" is Excel's storage,
+    not anybody's reference for a junction.
+    """
+    value = _cell(raw, index)
+    match = _WHOLE_FLOAT_RE.fullmatch(value)
+    return match.group(1) if match else value
+
+
 def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
-    """(Street, City, State) rows; skips blank lines and a detected header row."""
+    """(Street, City, State) rows; skips blank lines and a detected header row.
+
+    A "Custom ID" column comes along when the file names one — the client's own
+    reference for the location, which the route import numbers its ATR pins by.
+    """
+    custom_id_index: int | None = None
     if raw_rows and _CSV_HEADER_RE.search(" ".join(raw_rows[0])):
         header = [cell.strip().lower() for cell in raw_rows[0]]
         street_index = _header_index(header, "street")
         city_index = _header_index(header, "city")
         state_index = _header_index(header, "state")
+        custom_id_index = _custom_id_index(header)
         street_index = 0 if street_index is None else street_index
         city_index = 1 if city_index is None else city_index
         state_index = 2 if state_index is None else state_index
@@ -543,7 +582,15 @@ def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
         if not (street or city or state):
             continue
         address = ", ".join(part for part in (street, city, state) if part)
-        rows.append(CsvRow(street=street, city=city, state=state, address=address))
+        rows.append(
+            CsvRow(
+                street=street,
+                city=city,
+                state=state,
+                address=address,
+                custom_id=_custom_id(raw, custom_id_index),
+            )
+        )
     return rows
 
 

@@ -132,3 +132,54 @@ def test_name_override_does_not_disturb_numbering():
 )
 def test_normalize_atr_duration(raw, expected):
     assert normalize_atr_duration(raw) == expected
+
+
+# ── The client's own Custom ID ──────────────────────────────────────────────
+# A route list can carry the client's reference for each location. When it does,
+# that id is the pin's number: "ATR-821007", not "ATR-001". Mirrored by the
+# custom-id tests in frontend/src/naming.test.ts.
+
+
+def test_custom_id_stands_in_for_the_counter():
+    assert build_name([make("ATR", custom_id="821007")], 0) == "ATR-821007"
+
+
+def test_custom_id_is_kept_verbatim():
+    """An id is a label, not a number — leading zeros and letters both survive."""
+    assert build_name([make("ATR", custom_id="0042-B")], 0) == "ATR-0042-B"
+
+
+def test_custom_id_takes_no_place_in_the_run():
+    pins = [make("ATR", custom_id="821007"), make("ATR"), make("ATR", custom_id="821014"),
+            make("ATR")]
+    assert build_names(pins) == ["ATR-821007", "ATR-001", "ATR-821014", "ATR-002"]
+
+
+def test_custom_id_still_carries_the_study_settings():
+    pin = make("ATR", custom_id="821007", atr_duration_custom="48",
+               atr_subtype_select="24-HR VOLUME CLASS")
+    assert build_name([pin], 0) == "ATR-821007 48-HR VOLUME CLASS"
+
+
+def test_custom_id_follows_a_label():
+    assert build_name([make("ATR", label="ASBW", custom_id="821007")], 0) == "ASBW-821007"
+
+
+def test_blank_custom_id_falls_back_to_the_counter():
+    assert build_name([make("ATR", custom_id="   ")], 0) == "ATR-001"
+
+
+def test_name_override_still_wins_over_a_custom_id():
+    assert build_name([make("ATR", custom_id="821007", name_override="Count 7")], 0) == "Count 7"
+
+
+def test_a_client_name_still_stands_in_for_the_whole_stem():
+    """source_name replaces "<prefix>-<number>" outright, id or no id."""
+    pin = make("ATR", custom_id="821007", source_name="Bon Air St")
+    assert build_name([pin], 0) == "Bon Air St"
+
+
+def test_a_typed_other_suffix_outranks_the_custom_id():
+    pins = [make("OTHER", custom_id="821007", other_suffix="ABC"),
+            make("OTHER", custom_id="821014")]
+    assert build_names(pins) == ["OTHER-ABC", "OTHER-821014"]

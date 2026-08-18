@@ -11,10 +11,16 @@ export interface Pin {
   origName: string;
   type: PinType;
   label: string;
+  /** The client's own reference for this location, from the "Custom ID" column
+   *  of an uploaded route list. When set it stands in for the "-NNN" counter
+   *  ("ATR-821007"), and the pin holds no place in that counter's run — so the
+   *  next pin the app numbers itself is still -001. Empty for everything else. */
+  customId: string;
   /** The pin's number within its type group (the "-NNN" in the export name).
    *  Owned per pin so a manually-typed number can leave a gap and the list can
    *  auto-sort by it; assigned by the ordering helpers, never by list position.
-   *  Undefined on freshly-built pins — buildNames then falls back to position. */
+   *  Undefined on freshly-built pins — buildNames then falls back to position —
+   *  and on pins numbered by a customId, which are outside the run entirely. */
   seq?: number;
   /** Full export-name override. When non-blank it is used verbatim as the
    *  pin's name, replacing the auto-composed "<label|type>-NNN …". */
@@ -250,6 +256,9 @@ export interface CsvRow {
   city: string;
   state: string;
   address: string;
+  /** The row's "Custom ID" cell — the client's own reference for the location.
+   *  Empty for a file with no such column, and for a row that left it blank. */
+  customId: string;
 }
 
 export type RouteLocationRow = CsvRow;
@@ -320,6 +329,7 @@ export function newPin(
     origName,
     type: "TMC",
     label: "",
+    customId: "",
     nameOverride: "",
     persons: 1,
     tmcDuration: "",
@@ -371,6 +381,7 @@ export function withClientId(pin: ServerPin): Pin {
   return {
     ...pin,
     otherSuffix: pin.otherSuffix ?? "",
+    customId: pin.customId ?? "",
     nameOverride: pin.nameOverride ?? "",
     sourceName: pin.sourceName ?? "",
     sourceColorKey: pin.sourceColorKey ?? "",

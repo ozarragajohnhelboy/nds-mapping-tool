@@ -69,6 +69,7 @@ describe("withClientId", () => {
     origName: "n",
     type: "ATR",
     label: "L",
+    customId: "",
     nameOverride: "",
     persons: 1,
     tmcDuration: "",

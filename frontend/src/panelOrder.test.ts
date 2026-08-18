@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildNames } from "./naming";
-import { renumberByOrder } from "./pinOrder";
+import { nextSeq, renumberByOrder } from "./pinOrder";
 import {
   moveEntry,
   moveWithinRoute,
@@ -246,6 +246,24 @@ describe("a route's next counter", () => {
 
   it("has no number to offer for a route holding no pins", () => {
     expect(nextRouteSeq([], route("Route 001", []))).toBeNull();
+  });
+
+  /* A route imported with the client's Custom ID stands at ATR-821007, which is
+   * their number and not a place in our run. So the route has no run to
+   * continue, and "Add ATR Pin" falls through to the map's next free number —
+   * which on a map imported that way is still 001, then 002. */
+  it("has none to offer either for a route counted by a Custom ID", () => {
+    const counted = pin({ customId: "821007" });
+    const other = pin({ customId: "821014" });
+    const routes = [route("Route 001", [counted]), route("Route 002", [other])];
+    const pins = renumberByOrder([counted, other]);
+    expect(nextRouteSeq(pins, routes[0])).toBeNull();
+    expect(nextSeq(pins, "ATR")).toBe(1);
+
+    // The pin that adds takes 001 — and the next one, on either route, 002.
+    const added = { ...pin(), seq: nextSeq(pins, "ATR") };
+    expect(nextRouteSeq([...pins, added], routes[1])).toBeNull();
+    expect(nextSeq([...pins, added], "ATR")).toBe(2);
   });
 
   it("puts the new pin directly after the ones the route already holds", () => {
