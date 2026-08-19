@@ -9,7 +9,7 @@ import App, {
   markRoutePinMoved,
 } from "./App";
 import { EMPTY_DOC, type MapDoc } from "./history";
-import type { AppConfig, MapCamera, MapRoute, Pin, ServerPin } from "./types";
+import type { AppConfig, CsvRow, MapCamera, MapRoute, Pin, ServerPin } from "./types";
 
 vi.mock("./api", () => ({
   fetchConfig: vi.fn(),
@@ -30,7 +30,7 @@ vi.mock("./maps", () => ({
   }),
 }));
 
-import { fetchConfig, fetchReferenceLayer, parseFile } from "./api";
+import { fetchConfig, fetchReferenceLayer, parseCsvFile, parseFile } from "./api";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -276,6 +276,141 @@ describe("importing a file's shapes", () => {
     upload("empty.kmz");
 
     await screen.findByText(/Nothing we can map found in empty.kmz/);
+  });
+});
+
+/**
+ * A prepped location list — Location, Coordinates, and the client's own id —
+ * has already been through the geocoding on somebody's desk. Every row says
+ * where it is, so the import places them at their word.
+ *
+ * Which is why these tests are worth having with no Google Maps at all (the
+ * ./maps mock above refuses to load one): an import that needs no geocoder must
+ * not be turned away for want of one.
+ */
+describe("importing a prepped location list", () => {
+  beforeEach(renderApp);
+
+  const prepped = (street: string, lat: number, lon: number, customId = ""): CsvRow => ({
+    street,
+    city: "",
+    state: "",
+    address: street,
+    customId,
+    lat,
+    lon,
+  });
+
+  const uploadCsv = (name = "prepped.csv") => {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: { files: [new File(["Location,Coordinates"], name, { type: "text/csv" })] },
+    });
+  };
+
+  it("places every row and tags it with the Custom ID the file gave", async () => {
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [
+        prepped("W. Belleview Ave and S. Hawthorn", 39.624046, -105.027586, "ABC-12345"),
+        prepped("3600 W Berry Ave", 39.61685, -105.036116, "ABC-12346"),
+        // No id of the client's: the run carries straight on through it.
+        prepped("5300 S Irving St", 39.618748, -105.030289),
+      ],
+    });
+    uploadCsv();
+
+    await screen.findAllByText(/3 locations added/);
+    expect(pinNames()).toEqual([
+      "TMC-001 (ABC-12345)",
+      "TMC-002 (ABC-12346)",
+      "TMC-003",
+    ]);
+  });
+
+  // What the numbering is for: the card that moves takes the number of the slot
+  // it lands in, and the client's id goes with the card rather than the slot.
+  it("renumbers a moved card and leaves its Custom ID on it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [
+        prepped("W. Belleview Ave and S. Hawthorn", 39.624046, -105.027586, "ABC-12345"),
+        prepped("3600 W Berry Ave", 39.61685, -105.036116, "ABC-12346"),
+      ],
+    });
+    uploadCsv();
+    await screen.findAllByText(/2 locations added/);
+    expect(pinNames()).toEqual(["TMC-001 (ABC-12345)", "TMC-002 (ABC-12346)"]);
+
+    // Typing a number into the export name is the same gesture as dragging the
+    // card there, and is the one a test can drive.
+    await user.click(
+      within(pinDrawer()).getByRole("button", {
+        name: "Show details for TMC-001 (ABC-12345)",
+      }),
+    );
+    const nameBox = within(pinDrawer()).getByLabelText(
+      "Export name for W. Belleview Ave and S. Hawthorn",
+    );
+    fireEvent.change(nameBox, { target: { value: "TMC-002 (ABC-12345)" } });
+    fireEvent.blur(nameBox);
+
+    await waitFor(() =>
+      expect(pinNames()).toEqual(["TMC-001 (ABC-12346)", "TMC-002 (ABC-12345)"]),
+    );
+  });
+
+  it("keeps the Location cell as what the pin came in as", async () => {
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [prepped("E. Mineral Ave / E. Kettle", 39.576794, -104.980516, "ABC-12352")],
+    });
+    uploadCsv();
+
+    await screen.findAllByText(/1 location added/);
+    expect(pinDrawer().querySelector(".pin-origin")?.textContent).toBe(
+      "Source: E. Mineral Ave / E. Kettle",
+    );
+  });
+
+  it("puts each pin exactly where the file said, to the digit", async () => {
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [prepped("7900 S Broadway", 39.572946, -105.988335, "ABC-12351")],
+    });
+    uploadCsv();
+
+    await screen.findAllByText(/1 location added/);
+    expect(pinDrawer().querySelector(".coord-text")?.textContent).toBe(
+      "39.572946, -105.988335",
+    );
+  });
+
+  it("says how many the Coordinates and Custom ID columns accounted for", async () => {
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [prepped("2200 W Ridge Road", 39.599578, -105.014023, "ABC-12348")],
+    });
+    uploadCsv();
+
+    await screen.findAllByText(
+      /1 location added\. 1 placed from the Coordinates column\. 1 tagged with their Custom ID\./,
+    );
+  });
+
+  it("still needs a map for a list of addresses", async () => {
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [
+        {
+          street: "Main St",
+          city: "Austin",
+          state: "TX",
+          address: "Main St, Austin, TX",
+          customId: "",
+          lat: null,
+          lon: null,
+        },
+      ],
+    });
+    uploadCsv("addresses.csv");
+
+    await screen.findByText(/Google Maps isn't available yet/);
   });
 });
 

@@ -20,7 +20,7 @@ from .constants import (
     REGIONS,
 )
 from .database import record_file_activity
-from .kml_io import ParseError, parse_csv_bytes, parse_location_file, parse_upload
+from .kml_io import ParseError, parse_location_file, parse_upload
 from .kmz_builder import build_kmz
 from .models import GenerateRequest, ParseCsvResponse, ParseResponse, UsageEvent
 from .reference_layer import ReferenceLayerError, get_layer
@@ -192,14 +192,19 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
 
 @router.post("/parse-csv", response_model=ParseCsvResponse)
 async def parse_csv(request: Request, file: UploadFile = File(...)) -> ParseCsvResponse:
-    """Parse a (Street, City, State) CSV into address rows for geocoding.
+    """Parse a CSV/XLSX location list into rows to drop pins on.
 
-    Geocoding itself happens in the browser with the Maps JS SDK — same API
-    key and quota behavior as the original macro.
+    A (Street, City, State) row is geocoded in the browser with the Maps JS SDK
+    — same API key and quota behavior as the original macro. A prepped
+    (Location, Coordinates) row arrives with its lat/lon already on it and skips
+    that entirely.
     """
     data = await _read_limited(file)
-    response = ParseCsvResponse(rows=parse_csv_bytes(data))
     filename = _plain_filename(file.filename, "unnamed.csv")
+    try:
+        response = ParseCsvResponse(rows=parse_location_file(filename, data))
+    except ParseError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     _record_file_activity(
         request,
         filename=filename,

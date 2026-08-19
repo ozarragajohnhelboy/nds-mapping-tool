@@ -21,7 +21,7 @@ import {
   type MapDoc,
 } from "./history";
 import { loadGoogleMaps } from "./maps";
-import { buildAppNames, buildNames, countByType, customNumber, pad, seqInName } from "./naming";
+import { buildAppNames, buildNames, countByType, pad, seqInName } from "./naming";
 import { isPricingDistanceStale, measurePricingDistance } from "./pricingDistance";
 import {
   routeStopPositions,
@@ -40,6 +40,7 @@ import {
 import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./panelOrder";
 import type {
   AppConfig,
+  CsvRow,
   CurrentUser,
   LatLon,
   MapCamera,
@@ -249,8 +250,52 @@ function reverseGeocode(
   });
 }
 
+/**
+ * Where an uploaded row says it is, when its file gave coordinates for it.
+ *
+ * Null is the ordinary (Street, City, State) row, which knows an address and
+ * not a place — that one is looked up. A prepped row has already been through
+ * this on somebody's desk and is taken at its word.
+ */
+function rowCoordinates(row: CsvRow): LatLon | null {
+  return row.lat != null && row.lon != null ? { lat: row.lat, lon: row.lon } : null;
+}
+
+/**
+ * What a row calls its location: the cell it was written in — Street in an
+ * address list, Location in a prepped one, which is the same column to every
+ * reader here — then the whole address, then whatever the caller can offer.
+ */
+function locationRowName(row: CsvRow, fallback: string): string {
+  return row.street.trim() || row.address.trim() || fallback;
+}
+
+/** A place with nothing to call it but where it is. */
+function coordinateName(at: LatLon): string {
+  return `${at.lat.toFixed(5)}, ${at.lon.toFixed(5)}`;
+}
+
+/**
+ * A pin for one row of an uploaded location list.
+ *
+ * TMC, like every location dropped from a list, and carrying the client's own
+ * id when their file gave one — which tags it "TMC-001 (ABC-12345)" without
+ * taking it out of the app's numbering. `name` is what the row turned out to be
+ * called: the Location cell of a prepped row, or the address the geocoder
+ * resolved an address row to.
+ */
+function csvPin(
+  lat: number,
+  lon: number,
+  name: string,
+  row: CsvRow,
+  defaultOtherKey: string,
+): Pin {
+  return { ...newPin(lat, lon, name, defaultOtherKey), customId: row.customId.trim() };
+}
+
 function routeLocationName(row: RouteLocationRow): string {
-  return row.street.trim() || row.address.trim() || "Route point";
+  return locationRowName(row, "Route point");
 }
 
 /** One end of a route, from the row it was read out of. */
@@ -264,10 +309,10 @@ function routeEnd(row: RouteLocationRow, at: LatLon): RouteEnd {
  * A route is one job read out of two files, so its id has to be the same fact
  * in both of them. A pair carrying 821007 at its beginning and 821014 at its
  * ending is not one id written twice — it is two rows that do not line up, and
- * naming the counter from either would publish the mismatch as though it were
- * the answer. So would taking the one id from a pair where the other file left
- * the cell empty. Those fall back to the app's own ATR-001, ATR-002 run, as
- * does every pair out of files with no Custom ID column at all.
+ * tagging the pin with either would publish the mismatch as though it were the
+ * answer. So would taking the one id from a pair where the other file left the
+ * cell empty. Those pins carry no id at all, as does every pair out of files
+ * with no Custom ID column.
  */
 function pairedCustomId(beginning: RouteLocationRow, ending: RouteLocationRow): string {
   const id = beginning.customId.trim();
@@ -285,7 +330,7 @@ function pairedCustomId(beginning: RouteLocationRow, ending: RouteLocationRow): 
  * placed it.
  *
  * Given the client's id for the location where their two files carry one, which
- * is what it is named by instead of the run — ATR-821007 rather than ATR-001.
+ * tags it alongside its number — ATR-001 (821007) rather than ATR-001.
  */
 function routeMidPin(
   at: LatLon,
@@ -294,6 +339,28 @@ function routeMidPin(
   customId = "",
 ): Pin {
   return { ...newPin(at.lat, at.lon, routeName, defaultOtherKey), type: "ATR", customId };
+}
+
+/**
+ * Where a row is: what its file said, or what the geocoder makes of its address.
+ *
+ * A prepped row arrives with coordinates and is taken at its word — no request,
+ * no quota, and none of the pacing that goes with one, which is why `pauseMs` is
+ * waited only when a lookup actually happened. Null is a row we could not place.
+ */
+async function locateRow(
+  geocoder: google.maps.Geocoder | null,
+  row: CsvRow,
+  pauseMs = 0,
+): Promise<LatLon | null> {
+  const at = rowCoordinates(row);
+  if (at) return at;
+  // No geocoder is only ever an import that was judged not to need one; an
+  // address reaching here without one is a row that cannot be placed.
+  if (!geocoder) return null;
+  const result = await geocodeAddress(geocoder, row.address);
+  if (pauseMs > 0) await sleep(pauseMs);
+  return result.ok ? { lat: result.lat, lon: result.lon } : null;
 }
 
 async function fetchOsmRoute(start: LatLon, end: LatLon): Promise<LatLon[] | null> {
@@ -1347,13 +1414,7 @@ export default function App() {
       const seq = nextSeq(d.pins.filter((p) => p.id !== id), type);
       const retyped = d.pins.map((p) =>
         p.id === id
-          ? {
-              ...retypePin(p, type, config.defaultOtherKey),
-              // A pin numbered by the client's own id joins no run and brings
-              // no number with it: ATR-821007 becomes TMC-821007, and TMC-001
-              // stays free for the next pin the app numbers itself.
-              seq: customNumber(p) ? undefined : seq,
-            }
+          ? { ...retypePin(p, type, config.defaultOtherKey), seq }
           : p,
       );
       const appNames = buildAppNames(retyped);
@@ -1905,12 +1966,10 @@ export default function App() {
           );
           const retyped = d.pins.map((p) => {
             if (!targetIds.has(p.id)) return p;
-            // As in changePinType: a pin numbered by the client's own id joins
-            // no run, so it neither takes a number nor uses one up.
-            if (!customNumber(p)) counter += 1;
+            counter += 1;
             return {
               ...retypePin(p, type, config.defaultOtherKey),
-              seq: customNumber(p) ? undefined : counter,
+              seq: counter,
               // v3 parity: OTHER applies the same color and label (even blank,
               // which clears existing labels) to every selected pin.
               ...(type === "OTHER" ? { otherColorKey, label: otherLabel } : {}),
@@ -2003,14 +2062,14 @@ export default function App() {
       } else {
         void importKmzKml(file);
       }
-    } else if (lower.endsWith(".csv")) {
+    } else if (lower.endsWith(".csv") || lower.endsWith(".xlsx")) {
       void importCsv(file);
     } else {
       setUploadState({
         loaded: false,
         busy: false,
         error: true,
-        message: "⚠ Unsupported file type — please use .kmz, .kml, or .csv",
+        message: "⚠ Unsupported file type — please use .kmz, .kml, .csv, or .xlsx",
       });
     }
   };
@@ -2078,49 +2137,81 @@ export default function App() {
   }
 
   async function importCsv(file: File) {
-    if (mapsStatus !== "ready") {
-      setUploadState({
-        loaded: false,
-        busy: false,
-        error: true,
-        message: "⚠ Google Maps isn't available yet — CSV geocoding needs it. Try again shortly.",
-      });
-      return;
-    }
     setUploadState({ loaded: true, busy: true, error: false, message: `Reading ${file.name}…` });
     try {
       const { rows } = await parseCsvFile(file);
       if (rows.length === 0) {
-        setUploadState({ loaded: false, busy: false, error: true, message: "⚠ That CSV looks empty." });
+        setUploadState({
+          loaded: false,
+          busy: false,
+          error: true,
+          message: `⚠ No locations found in ${file.name}.`,
+        });
         return;
       }
-      const geocoder = new google.maps.Geocoder();
+      // A prepped list already says where every location is, so it never
+      // reaches the geocoder — and must not be turned away over a map that
+      // hasn't finished loading. The check is made on what the file actually
+      // needs, which is only knowable once it has been read.
+      const addresses = rows.filter((row) => !rowCoordinates(row)).length;
+      if (addresses > 0 && mapsStatus !== "ready") {
+        setUploadState({
+          loaded: false,
+          busy: false,
+          error: true,
+          message: "⚠ Google Maps isn't available yet — geocoding addresses needs it. Try again shortly.",
+        });
+        return;
+      }
+      // Built on the first row that actually needs one, so a prepped list never
+      // asks the Maps SDK for anything at all.
+      let geocoder: google.maps.Geocoder | null = null;
+      const otherKey = config!.defaultOtherKey;
       const added: Pin[] = [];
       const failed: string[] = [];
       for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const at = rowCoordinates(row);
+        if (at) {
+          // Straight onto the map where the file put it: no lookup, no quota,
+          // and nothing to fail. The Location cell is what the pin is called.
+          const name = locationRowName(row, coordinateName(at));
+          added.push(csvPin(at.lat, at.lon, name, row, otherKey));
+          continue;
+        }
         setUploadState({
           loaded: true,
           busy: true,
           error: false,
-          message: `Geocoding ${i + 1}/${rows.length}: ${rows[i].address}`,
+          message: `Geocoding ${i + 1}/${rows.length}: ${row.address}`,
         });
-        const result = await geocodeAddress(geocoder, rows[i].address);
+        geocoder ??= new google.maps.Geocoder();
+        const result = await geocodeAddress(geocoder, row.address);
         if (result.ok) {
-          added.push(newPin(result.lat, result.lon, result.formatted, config!.defaultOtherKey));
+          // An address pin comes in under the address Google resolved it to,
+          // which is the closest thing the row has to a name of its own.
+          added.push(csvPin(result.lat, result.lon, result.formatted, row, otherKey));
         } else {
-          failed.push(rows[i].address);
+          failed.push(row.address);
         }
         // Brief pacing between requests to stay well under quota limits.
         await sleep(200);
       }
       if (added.length > 0) {
         commit(`adding ${added.length} location${added.length !== 1 ? "s" : ""}`, (d) => {
-          let seq = nextSeq(d.pins, "TMC") - 1; // geocoded pins default to TMC
+          let seq = nextSeq(d.pins, "TMC") - 1; // imported locations default to TMC
           return { ...d, pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))] };
         });
         setPanelOpen(true);
       }
+      const taggedByClient = added.filter((pin) => pin.customId).length;
       let message = `✓ ${added.length} location${added.length !== 1 ? "s" : ""} added.`;
+      if (addresses < rows.length) {
+        message += ` ${rows.length - addresses} placed from the Coordinates column.`;
+      }
+      if (taggedByClient > 0) {
+        message += ` ${taggedByClient} tagged with their Custom ID.`;
+      }
       if (failed.length > 0) {
         message += ` ${failed.length} failed: ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? "…" : ""}`;
       }
@@ -2164,16 +2255,6 @@ export default function App() {
   };
 
   async function importRoutePair(beginningFile: File, endingFile: File) {
-    if (mapsStatus !== "ready") {
-      setRouteUploadState((prev) => ({
-        ...prev,
-        busy: false,
-        error: true,
-        message: "Google Maps isn't available yet - route geocoding needs it. Try again shortly.",
-      }));
-      return;
-    }
-
     setRouteUploadState((prev) => ({
       ...prev,
       busy: true,
@@ -2192,19 +2273,40 @@ export default function App() {
           ...prev,
           busy: false,
           error: true,
-          message: "No paired route rows found. Both files need Street, City, State rows.",
+          message:
+            "No paired route rows found. Both files need Street, City, State rows," +
+            " or a Location and Coordinates pair.",
         }));
         return;
       }
 
-      const geocoder = new google.maps.Geocoder();
+      // Prepped files say where every endpoint is, so a pair of them never
+      // reaches the geocoder — and must not be turned away over a map that
+      // hasn't finished loading. Only a file that still holds addresses does.
+      const pairs = Array.from({ length: pairCount }, (_, i) => ({
+        beginningRow: beginning.rows[i],
+        endingRow: ending.rows[i],
+      }));
+      const needsGeocoding = pairs.some(
+        (pair) => !rowCoordinates(pair.beginningRow) || !rowCoordinates(pair.endingRow),
+      );
+      if (needsGeocoding && mapsStatus !== "ready") {
+        setRouteUploadState((prev) => ({
+          ...prev,
+          busy: false,
+          error: true,
+          message: "Google Maps isn't available yet - route geocoding needs it. Try again shortly.",
+        }));
+        return;
+      }
+
+      const geocoder = needsGeocoding ? new google.maps.Geocoder() : null;
       const routed: RoutedPair[] = [];
       const failed: string[] = [];
       let routeFallbacks = 0;
 
       for (let i = 0; i < pairCount; i++) {
-        const beginningRow = beginning.rows[i];
-        const endingRow = ending.rows[i];
+        const { beginningRow, endingRow } = pairs[i];
         const routeLabel = `${routeLocationName(beginningRow)} to ${routeLocationName(endingRow)}`;
         setRouteUploadState((prev) => ({
           ...prev,
@@ -2213,10 +2315,9 @@ export default function App() {
           message: `Routing ${i + 1}/${pairCount}: ${routeLabel}`,
         }));
 
-        const start = await geocodeAddress(geocoder, beginningRow.address);
-        await sleep(120);
-        const end = await geocodeAddress(geocoder, endingRow.address);
-        if (!start.ok || !end.ok) {
+        const start = await locateRow(geocoder, beginningRow, 120);
+        const end = await locateRow(geocoder, endingRow);
+        if (!start || !end) {
           failed.push(routeLabel);
           await sleep(200);
           continue;
@@ -2224,19 +2325,13 @@ export default function App() {
 
         let routePoints: LatLon[] | null = null;
         try {
-          routePoints = await fetchOsmRoute(
-            { lat: start.lat, lon: start.lon },
-            { lat: end.lat, lon: end.lon },
-          );
+          routePoints = await fetchOsmRoute(start, end);
         } catch {
           routePoints = null;
         }
         if (!routePoints) {
           routeFallbacks += 1;
-          routePoints = [
-            { lat: start.lat, lon: start.lon },
-            { lat: end.lat, lon: end.lon },
-          ];
+          routePoints = [start, end];
         } else {
           routePoints = capRoutePoints(simplifyRoutePoints(routePoints));
         }
@@ -2244,12 +2339,14 @@ export default function App() {
         routed.push({
           beginningRow,
           endingRow,
-          beginning: { lat: start.lat, lon: start.lon },
-          ending: { lat: end.lat, lon: end.lon },
+          beginning: start,
+          ending: end,
           points: routePoints,
           label: routeLabel,
           number: i + 1,
         });
+        // Paces the road-routing service between pairs, whether or not this one
+        // needed a geocode to get here.
         await sleep(200);
       }
 
@@ -2294,15 +2391,11 @@ export default function App() {
           // routes onto a map that already has ATR pins numbers these after
           // those rather than starting over on top of them. Counted from the
           // document the step is applied to, not from the render this import
-          // started on. A pin named by the client's own id takes no number at
-          // all and so does not advance the run.
+          // started on.
           let seq = nextSeq(d.pins, "ATR") - 1;
           return {
             ...d,
-            pins: [
-              ...d.pins,
-              ...addedPins.map((pin) => (pin.customId ? pin : { ...pin, seq: ++seq })),
-            ],
+            pins: [...d.pins, ...addedPins.map((pin) => ({ ...pin, seq: ++seq }))],
             routes: [...d.routes, ...addedRoutes],
           };
         });
@@ -2310,11 +2403,11 @@ export default function App() {
       }
 
       const extraRows = Math.abs(beginning.rows.length - ending.rows.length);
-      const namedByClient = addedPins.filter((pin) => pin.customId).length;
+      const taggedByClient = addedPins.filter((pin) => pin.customId).length;
       // Pairs that brought a Custom ID along but not the same one on both
-      // sides. Worth saying out loud rather than quietly numbering them
-      // ourselves: a mismatch is two rows out of step, which is a thing to go
-      // and fix in the files, not a naming preference.
+      // sides. Worth saying out loud rather than quietly picking one: a
+      // mismatch is two rows out of step, which is a thing to go and fix in the
+      // files, not a naming preference.
       const mismatched = routed.filter(
         (route) =>
           !pairedCustomId(route.beginningRow, route.endingRow) &&
@@ -2323,14 +2416,14 @@ export default function App() {
       let message =
         `${addedRoutes.length} route${addedRoutes.length !== 1 ? "s" : ""} added, ` +
         `each with an ATR pin at its middle.`;
-      if (namedByClient > 0) {
-        message += ` ${namedByClient} named from the Custom ID column.`;
+      if (taggedByClient > 0) {
+        message += ` ${taggedByClient} tagged with their Custom ID.`;
       }
       if (mismatched > 0) {
         message +=
           ` ${mismatched} pair${mismatched !== 1 ? "s" : ""} had Custom IDs that don't` +
-          ` match across the two files - ${mismatched !== 1 ? "those" : "that one"} fell` +
-          ` back to the app's own numbering.`;
+          ` match across the two files - ${mismatched !== 1 ? "those pins" : "that pin"}` +
+          ` carr${mismatched !== 1 ? "y" : "ies"} no id.`;
       }
       if (failed.length > 0) {
         message += ` ${failed.length} failed: ${failed.slice(0, 2).join("; ")}${

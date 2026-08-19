@@ -31,7 +31,7 @@ export function UploadPanel({ loaded, busy, statusMessage, statusIsError, onFile
         className={`upload-zone ${dragging ? "dragover" : ""} ${loaded ? "loaded" : ""} ${busy ? "busy" : ""}`}
         role="button"
         tabIndex={0}
-        aria-label="Upload a KMZ, KML or CSV file"
+        aria-label="Upload a KMZ, KML, CSV or XLSX file"
         onClick={() => !busy && inputRef.current?.click()}
         onKeyDown={(event) => {
           if ((event.key === "Enter" || event.key === " ") && !busy) {
@@ -54,12 +54,12 @@ export function UploadPanel({ loaded, busy, statusMessage, statusIsError, onFile
         <div className="upload-icon">
           <IconUpload size={26} />
         </div>
-        <h4>Drop KMZ / KML / CSV here</h4>
+        <h4>Drop KMZ / KML / CSV / XLSX here</h4>
         <p>or click to browse</p>
         <input
           ref={inputRef}
           type="file"
-          accept=".kmz,.kml,.csv"
+          accept=".kmz,.kml,.csv,.xlsx"
           style={{ display: "none" }}
           onChange={(event) => {
             const file = event.target.files?.[0];

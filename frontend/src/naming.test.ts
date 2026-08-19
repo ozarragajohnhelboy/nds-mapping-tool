@@ -5,6 +5,7 @@ import {
   countByType,
   normalizeAtrDuration,
   visibleSeq,
+  withSeqInName,
 } from "./naming";
 import { newPin } from "./types";
 import type { Pin, PinType } from "./types";
@@ -300,46 +301,83 @@ describe("countByType", () => {
 });
 
 // ── The client's own Custom ID ──────────────────────────────────────────────
-// A route list can carry the client's reference for each location. When it does,
-// that id is the pin's number: "ATR-821007", not "ATR-001". Mirrors the
+// A location list can carry the client's reference for each location. When it
+// does, that id is bracketed onto the name the app already built for the pin:
+// "TMC-001 (ABC-12345)". It tags the pin, it does not number it — the "-001" is
+// still the app's, and still moves when the list is reordered. Mirrors the
 // custom-id tests in backend/tests/test_naming.py.
 
 describe("buildNames — a client's Custom ID", () => {
-  it("stands in for the counter", () => {
-    expect(nameOf(pin({ type: "ATR", customId: "821007" }))).toBe("ATR-821007");
+  it("follows the number in brackets", () => {
+    expect(nameOf(pin({ type: "TMC", customId: "ABC-12345" }))).toBe("TMC-001 (ABC-12345)");
   });
 
   it("is kept verbatim — an id is a label, not a number", () => {
-    expect(nameOf(pin({ type: "ATR", customId: "0042-B" }))).toBe("ATR-0042-B");
+    expect(nameOf(pin({ type: "ATR", customId: "0042-B" }))).toBe("ATR-001 (0042-B)");
   });
 
-  it("takes no place in the run, so the app's own numbering still starts at 001", () => {
+  it("takes its place in the run, so the numbering has no holes in it", () => {
     const pins = [
       pin({ type: "ATR", customId: "821007" }),
       pin({ type: "ATR" }),
       pin({ type: "ATR", customId: "821014" }),
       pin({ type: "ATR" }),
     ];
-    expect(buildNames(pins)).toEqual(["ATR-821007", "ATR-001", "ATR-821014", "ATR-002"]);
+    expect(buildNames(pins)).toEqual([
+      "ATR-001 (821007)",
+      "ATR-002",
+      "ATR-003 (821014)",
+      "ATR-004",
+    ]);
   });
 
-  it("still carries the study settings", () => {
+  it("comes before the study settings — it names the place, not the study", () => {
     const p = pin({
       type: "ATR",
       customId: "821007",
       atrDurationCustom: "48",
       atrSubtypeSelect: "24-HR VOLUME CLASS",
     });
-    expect(nameOf(p)).toBe("ATR-821007 48-HR VOLUME CLASS");
+    expect(nameOf(p)).toBe("ATR-001 (821007) 48-HR VOLUME CLASS");
+  });
+
+  it("comes before a TMC's duration and person count", () => {
+    const p = pin({ type: "TMC", customId: "ABC-12345", tmcDuration: "6HR", persons: 2 });
+    expect(nameOf(p)).toBe("TMC-001 (ABC-12345) 6HR (2 PERSON)");
   });
 
   it("follows a label", () => {
     expect(nameOf(pin({ type: "ATR", label: "ASBW", customId: "821007" }))).toBe(
-      "ASBW-821007",
+      "ASBW-001 (821007)",
     );
   });
 
-  it("falls back to the counter when blank", () => {
+  it("numbers a prepped list straight through", () => {
+    const pins = [
+      pin({ type: "TMC", customId: "ABC-12345" }),
+      pin({ type: "TMC" }),
+      pin({ type: "TMC", customId: "ABC-12347" }),
+    ];
+    expect(buildNames(pins)).toEqual([
+      "TMC-001 (ABC-12345)",
+      "TMC-002",
+      "TMC-003 (ABC-12347)",
+    ]);
+  });
+
+  it("moves its number, not its id, when the list is reordered", () => {
+    const pins = [
+      pin({ type: "TMC", customId: "ABC-12345" }),
+      pin({ type: "TMC", customId: "ABC-12346" }),
+    ];
+    expect(buildNames(pins)).toEqual(["TMC-001 (ABC-12345)", "TMC-002 (ABC-12346)"]);
+    expect(buildNames([...pins].reverse())).toEqual([
+      "TMC-001 (ABC-12346)",
+      "TMC-002 (ABC-12345)",
+    ]);
+  });
+
+  it("leaves no brackets behind when blank", () => {
     expect(nameOf(pin({ type: "ATR", customId: "   " }))).toBe("ATR-001");
   });
 
@@ -348,33 +386,48 @@ describe("buildNames — a client's Custom ID", () => {
     expect(nameOf(p)).toBe("Count 7");
   });
 
-  it("is outranked by a client's own name for the placemark", () => {
+  it("still tags a client's own name for the placemark", () => {
     const p = pin({ type: "ATR", customId: "821007", sourceName: "Bon Air St" });
-    expect(nameOf(p)).toBe("Bon Air St");
+    expect(nameOf(p)).toBe("Bon Air St (821007)");
   });
 
-  it("is outranked by a suffix typed onto an OTHER pin", () => {
+  it("sits alongside a suffix typed onto an OTHER pin", () => {
     const pins = [
       pin({ type: "OTHER", customId: "821007", otherSuffix: "ABC" }),
       pin({ type: "OTHER", customId: "821014" }),
     ];
-    expect(buildNames(pins)).toEqual(["OTHER-ABC", "OTHER-821014"]);
+    expect(buildNames(pins)).toEqual(["OTHER-ABC (821007)", "OTHER-002 (821014)"]);
   });
 });
 
-describe("visibleSeq — a pin numbered by a Custom ID offers none", () => {
-  it("does not read the id as a position", () => {
-    const p = pin({ type: "ATR", customId: "821007" });
+describe("visibleSeq — a bracketed id is never the pin's position", () => {
+  it("reads the app's number past the id", () => {
+    const p = pin({ type: "TMC", customId: "ABC-12345" });
+    expect(visibleSeq(p, nameOf(p))).toBe(1);
+  });
+
+  it("reads nothing out of a client-named pin wearing an id", () => {
+    // "Bon Air St (ABC-12345)" is not asking to be pin 12345.
+    const p = pin({ type: "ATR", customId: "ABC-12345", sourceName: "Bon Air St" });
     expect(visibleSeq(p, nameOf(p))).toBeNull();
   });
 
-  it("still offers none once a name has been typed over it", () => {
-    // Adding a duration in the name box must not read as "move me to 821007".
+  it("reads the typed number, not the id, out of an override", () => {
     const p = pin({
       type: "ATR",
-      customId: "821007",
-      nameOverride: "ATR-821007 48-HR VOLUME",
+      customId: "ABC-12345",
+      nameOverride: "ATR-003 (ABC-12345) 48-HR VOLUME",
     });
-    expect(visibleSeq(p, nameOf(p))).toBeNull();
+    expect(visibleSeq(p, nameOf(p))).toBe(3);
+  });
+});
+
+describe("withSeqInName — renumbering past a bracketed id", () => {
+  it("rewrites the app's number and leaves the id alone", () => {
+    expect(withSeqInName("TMC-001 (ABC-12345)", 2)).toBe("TMC-002 (ABC-12345)");
+  });
+
+  it("leaves a name with no number of its own untouched", () => {
+    expect(withSeqInName("Bon Air St (ABC-12345)", 2)).toBe("Bon Air St (ABC-12345)");
   });
 });

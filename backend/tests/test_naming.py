@@ -135,37 +135,63 @@ def test_normalize_atr_duration(raw, expected):
 
 
 # ── The client's own Custom ID ──────────────────────────────────────────────
-# A route list can carry the client's reference for each location. When it does,
-# that id is the pin's number: "ATR-821007", not "ATR-001". Mirrored by the
+# A location list can carry the client's reference for each location. When it
+# does, that id is bracketed onto the name the app already built for the pin:
+# "TMC-001 (ABC-12345)". It tags the pin, it does not number it — the "-001" is
+# still the app's, and still moves when the list is reordered. Mirrored by the
 # custom-id tests in frontend/src/naming.test.ts.
 
 
-def test_custom_id_stands_in_for_the_counter():
-    assert build_name([make("ATR", custom_id="821007")], 0) == "ATR-821007"
+def test_custom_id_follows_the_number_in_brackets():
+    assert build_name([make("TMC", custom_id="ABC-12345")], 0) == "TMC-001 (ABC-12345)"
 
 
 def test_custom_id_is_kept_verbatim():
     """An id is a label, not a number — leading zeros and letters both survive."""
-    assert build_name([make("ATR", custom_id="0042-B")], 0) == "ATR-0042-B"
+    assert build_name([make("ATR", custom_id="0042-B")], 0) == "ATR-001 (0042-B)"
 
 
-def test_custom_id_takes_no_place_in_the_run():
+def test_custom_id_takes_its_place_in_the_run():
+    """Every pin is numbered, tagged or not, so the run has no holes in it."""
     pins = [make("ATR", custom_id="821007"), make("ATR"), make("ATR", custom_id="821014"),
             make("ATR")]
-    assert build_names(pins) == ["ATR-821007", "ATR-001", "ATR-821014", "ATR-002"]
+    assert build_names(pins) == [
+        "ATR-001 (821007)", "ATR-002", "ATR-003 (821014)", "ATR-004",
+    ]
 
 
-def test_custom_id_still_carries_the_study_settings():
+def test_the_study_settings_follow_the_id():
+    """The id belongs to the location; the settings describe the study of it."""
     pin = make("ATR", custom_id="821007", atr_duration_custom="48",
                atr_subtype_select="24-HR VOLUME CLASS")
-    assert build_name([pin], 0) == "ATR-821007 48-HR VOLUME CLASS"
+    assert build_name([pin], 0) == "ATR-001 (821007) 48-HR VOLUME CLASS"
+
+
+def test_a_tmc_wears_its_id_ahead_of_its_duration_and_persons():
+    pin = make("TMC", custom_id="ABC-12345", tmc_duration="6HR", persons=2)
+    assert build_name([pin], 0) == "TMC-001 (ABC-12345) 6HR (2 PERSON)"
 
 
 def test_custom_id_follows_a_label():
-    assert build_name([make("ATR", label="ASBW", custom_id="821007")], 0) == "ASBW-821007"
+    assert build_name([make("ATR", label="ASBW", custom_id="821007")], 0) == (
+        "ASBW-001 (821007)"
+    )
 
 
-def test_blank_custom_id_falls_back_to_the_counter():
+def test_a_prepped_list_numbers_straight_through():
+    """The whole point of the change: id or no id, the run reads 001, 002, 003."""
+    pins = [make("TMC", custom_id="ABC-12345"), make("TMC"), make("TMC", custom_id="ABC-12347")]
+    assert build_names(pins) == ["TMC-001 (ABC-12345)", "TMC-002", "TMC-003 (ABC-12347)"]
+
+
+def test_reordering_moves_the_number_and_leaves_the_id_alone():
+    """Dragging a card up renumbers it; the id it carries is not the app's to move."""
+    pins = [make("TMC", custom_id="ABC-12345"), make("TMC", custom_id="ABC-12346")]
+    assert build_names(pins) == ["TMC-001 (ABC-12345)", "TMC-002 (ABC-12346)"]
+    assert build_names(pins[::-1]) == ["TMC-001 (ABC-12346)", "TMC-002 (ABC-12345)"]
+
+
+def test_blank_custom_id_leaves_no_brackets_behind():
     assert build_name([make("ATR", custom_id="   ")], 0) == "ATR-001"
 
 
@@ -174,12 +200,23 @@ def test_name_override_still_wins_over_a_custom_id():
 
 
 def test_a_client_name_still_stands_in_for_the_whole_stem():
-    """source_name replaces "<prefix>-<number>" outright, id or no id."""
+    """source_name replaces "<prefix>-<number>" outright; the id still tags it."""
     pin = make("ATR", custom_id="821007", source_name="Bon Air St")
-    assert build_name([pin], 0) == "Bon Air St"
+    assert build_name([pin], 0) == "Bon Air St (821007)"
 
 
-def test_a_typed_other_suffix_outranks_the_custom_id():
+def test_a_typed_other_suffix_keeps_the_custom_id():
+    """The suffix is the analyst's numbering; the id is the client's reference.
+
+    They no longer compete for one slot, so a pin can wear both.
+    """
     pins = [make("OTHER", custom_id="821007", other_suffix="ABC"),
             make("OTHER", custom_id="821014")]
-    assert build_names(pins) == ["OTHER-ABC", "OTHER-821014"]
+    assert build_names(pins) == ["OTHER-ABC (821007)", "OTHER-002 (821014)"]
+
+
+def test_a_bracketed_id_is_never_read_as_the_pin_number():
+    """seq_in_name pairs a camera to a pin; "(ABC-12345)" must not sway that."""
+    assert seq_in_name("TMC-001 (ABC-12345)") == 1
+    assert seq_in_name("Bon Air St (ABC-12345)") is None
+    assert seq_in_name("TMC-007 (ABC-12345) 6HR (2 PERSON)") == 7

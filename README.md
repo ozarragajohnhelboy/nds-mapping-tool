@@ -5,7 +5,7 @@ a **React + TypeScript** frontend and a **Python FastAPI** backend, run with
 **Docker Compose**, configured through a single **`.env`** file with a local
 PostgreSQL activity database.
 
-Upload a KMZ/KML/CSV or search intersections, tag every pin as **TMC / ATR /
+Upload a KMZ/KML/CSV/XLSX or search intersections, tag every pin as **TMC / ATR /
 OTHER** with region-aware naming, then export a Google Earth KMZ — TMC pins are
 yellow, ATR pins are red/green, OTHER pins use stock pushpin colors, all grouped
 into folders like the old macro. Every pin exports as a point only; polygons are
@@ -25,7 +25,7 @@ own `TMC-001`, and typing in **Export name** overrides both.
 Browser ──► nginx (frontend container, :8080)
               ├── serves the built React app
               └── proxies /api/* ──► FastAPI (backend container, :8000)
-                                        ├── parses KMZ/KML/CSV
+                                        ├── parses KMZ/KML/CSV/XLSX
                                         ├── builds names + KMZ export
                                         ├── serves config (incl. Maps key from .env)
                                         └── records upload/download activity in PostgreSQL
@@ -280,7 +280,7 @@ supplied `X-Remote-User` header.
 | `GET /api/health` | Liveness + version. |
 | `GET /api/config` | Maps key **and all domain constants** (regions, ATR subtypes, pin colors, filename templates). The frontend renders from this, so those lists live in exactly one place: `backend/app/constants.py`. |
 | `POST /api/parse` | KMZ/KML upload → pins and an `upload` activity row. |
-| `POST /api/parse-csv` | CSV upload → address rows and an `upload` activity row. |
+| `POST /api/parse-csv` | CSV/XLSX location list → rows to drop pins on, and an `upload` activity row. |
 | `POST /api/generate` | Pins + region + filename → KMZ download and a `download` activity row. |
 | `POST /api/usage` | Anonymous usage ping (replaces the macro's never-configured Firebase logging). Stamped with the detected user when known. |
 | `GET /api/me` | Current Windows/AD profile. In `ntlm` mode this drives the quiet-first browser handshake; in `proxy` mode it reads the Kerberos-authenticated identity supplied by Apache. Returns account, display name, email, DN, groups and identity source. |
@@ -304,6 +304,16 @@ Everything the macro did, same rules, same output:
 - **ATR duration normalization (bug fix):** v3 built `"48-HR-HR …"` if you typed
   `48-HR` (its own placeholder!) with a subtype selected, but `"48 VOLUME"` if you
   typed `48` without one. Now `48`, `48-`, `48HR` and `48-HR` all yield `48-HR`.
+- **Prepped location lists (Location, Coordinates, Custom\_ID):** a CSV or XLSX
+  somebody has already put coordinates against is placed at its word — no
+  geocoding, no quota, and no Google Maps needed to import it at all. The
+  `Location` cell is what the pin came in as, and `Custom_ID` is bracketed onto
+  the name the app builds: **`TMC-001 (ABC-12345)`**. The id tags the pin, it
+  does not number it — the pin takes its place in the run like every other, so
+  dragging its card up the list rewrites the `-001` and carries the id along
+  untouched. The column is optional; rows without one are plain `TMC-002`. Both
+  pin uploads and the beginning/ending route lists take the layout, alongside
+  (Street, City, State).
 - **Per-pin delete** (v3 could only clear everything).
 - **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
 - Styled confirm dialogs and toasts instead of `window.confirm`; step-guided
@@ -328,7 +338,7 @@ Everything the macro did, same rules, same output:
 │   │   ├── models.py       # Pydantic models (camelCase JSON)
 │   │   ├── naming.py       # pin-name builder (port of v3 buildName)
 │   │   ├── geometry.py     # 50 m square ring, JS-identical float formatting
-│   │   ├── kml_io.py       # KMZ/KML/CSV parsing
+│   │   ├── kml_io.py       # KMZ/KML parsing + CSV/XLSX location lists
 │   │   └── kmz_builder.py  # KML/KMZ generation (byte-compatible with v3)
 │   └── tests/              # 87 tests incl. database and golden round-trip coverage
 └── frontend/

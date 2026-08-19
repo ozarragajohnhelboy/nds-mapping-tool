@@ -1,4 +1,4 @@
-"""File parsing: KMZ / KML uploads and CSV bulk-import rows.
+"""File parsing: KMZ / KML uploads and CSV/XLSX bulk-import rows.
 
 - Every <Placemark> containing a <Point> becomes a pin; document order is
   preserved.
@@ -17,9 +17,13 @@
   placemark keeps its name, its pushpin color, its <description> and the folder
   it sat in, so an untouched import exports as the document it arrived as. An
   analyst assigns the study type (and with it the app's naming) per pin.
-- CSV rows are (Street, City, State), plus the client's own "Custom ID" for the
-  location where their file names that column; a header row is skipped when
-  detected.
+- A location list arrives in one of two layouts, and both come out of here as
+  the same rows. (Street, City, State) is an address to geocode. The prepped
+  (Location, Coordinates) layout already says where each place is, so its rows
+  carry a lat/lon and need no geocoding at all, and its Location cell is the
+  label of the place rather than an address. Either layout may name a "Custom
+  ID" column — the client's own reference for the location. A header row is
+  skipped when detected.
 """
 from __future__ import annotations
 
@@ -37,10 +41,20 @@ from pydantic import ValidationError
 from .constants import CAMERA_MARKER, DEFAULT_PATH_COLOR, KML_PATH_COLORS
 from .models import CsvRow, LatLon, MapCamera, MapPath, MapPolygon, PathColor, Pin
 
-_CSV_HEADER_RE = re.compile(r"street|city|state", re.IGNORECASE)
+# What makes the first row of a location list a header rather than a location.
+# The prepped layout's own headings are matched whole, so a "Real Estate Row"
+# in an unheaded file is no more likely to be mistaken for one than it already
+# was.
+_CSV_HEADER_RE = re.compile(
+    r"street|city|state|\blocations?\b|\bcoordinates?\b|\bcustom[ _-]?id\b",
+    re.IGNORECASE,
+)
 # A whole number a spreadsheet stored as a float — "821007.0" out of a cell that
 # reads 821007. See _custom_id.
 _WHOLE_FLOAT_RE = re.compile(r"(\d+)\.0+")
+# A "39.624046, -105.027586" cell: latitude first, then a comma, a space, or
+# both, which covers however the pair was pasted into the spreadsheet.
+_COORD_PAIR_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)")
 _XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _XLSX_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _APP_PIN_ID_RE = re.compile(r"^(tmc|atr|other)-pin-\d+$", re.IGNORECASE)
@@ -526,18 +540,39 @@ def _cell(raw: list[str], index: int | None) -> str:
     return raw[index].strip() if index is not None and index < len(raw) else ""
 
 
-def _custom_id_index(header: list[str]) -> int | None:
-    """Which column holds the client's own id, however they spelled the heading.
+def _named_index(header: list[str], *names: str) -> int | None:
+    """Which column carries one of these headings, however it was spelled.
 
     Matched with the punctuation and spacing squashed out, so "Custom ID",
     "CustomID" and "custom_id" are all the one column. Unlike Street/City/State
-    it has no positional fallback: a file with no such heading has no ids in it,
-    and reading the fourth column of one that hasn't got them would invent an id
-    out of whatever the client happened to keep there.
+    none of these headings has a positional fallback: a file that doesn't name
+    the column hasn't got it, and reading the fourth column of one that hasn't
+    would invent an id — or a coordinate — out of whatever the client happened
+    to keep there.
     """
+    wanted = set(names)
     for index, value in enumerate(header):
-        if "".join(ch for ch in value.lower() if ch.isalnum()) == "customid":
+        if "".join(ch for ch in value.lower() if ch.isalnum()) in wanted:
             return index
+    return None
+
+
+def _coordinate_pair(value: str) -> tuple[float, float] | None:
+    """The (lat, lon) a "39.624046, -105.027586" cell holds, or None.
+
+    Latitude first — the order a prepped file is written in and the order Google
+    Maps shows a place in, which is the reverse of KML's own lon,lat. That is
+    why this exists alongside _coordinates() rather than calling it.
+
+    Anything that isn't a readable pair of degrees comes back None, and the row
+    falls through to being geocoded from its address like any other.
+    """
+    match = _COORD_PAIR_RE.fullmatch(value.strip())
+    if not match:
+        return None
+    lat, lon = float(match.group(1)), float(match.group(2))
+    if -90 <= lat <= 90 and -180 <= lon <= 180:
+        return lat, lon
     return None
 
 
@@ -555,31 +590,53 @@ def _custom_id(raw: list[str], index: int | None) -> str:
 
 
 def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
-    """(Street, City, State) rows; skips blank lines and a detected header row.
+    """Location rows out of either layout; skips blank lines and a header row.
 
-    A "Custom ID" column comes along when the file names one — the client's own
-    reference for the location, which the route import numbers its ATR pins by.
+    (Street, City, State) is the long-standing one, and its three columns are
+    read positionally when the file names none of them — which is every file
+    written before the headings mattered, and "Address,City,State" today.
+
+    Naming a Location or a Coordinates column says the file is the prepped
+    layout instead, and nothing in that one is positional: its second column is
+    a coordinate pair, not a city, so guessing at it is worse than leaving it
+    blank. Location stands where the street address stands in the other layout —
+    it is what the row is called, and what it would be geocoded from if its
+    coordinates turned out to be unreadable.
+
+    A "Custom ID" column comes along in either — the client's own reference for
+    the location, which the import names its pins by.
     """
+    street_index: int | None = 0
+    city_index: int | None = 1
+    state_index: int | None = 2
     custom_id_index: int | None = None
+    coordinates_index: int | None = None
+
     if raw_rows and _CSV_HEADER_RE.search(" ".join(raw_rows[0])):
         header = [cell.strip().lower() for cell in raw_rows[0]]
         street_index = _header_index(header, "street")
         city_index = _header_index(header, "city")
         state_index = _header_index(header, "state")
-        custom_id_index = _custom_id_index(header)
-        street_index = 0 if street_index is None else street_index
-        city_index = 1 if city_index is None else city_index
-        state_index = 2 if state_index is None else state_index
+        custom_id_index = _named_index(header, "customid")
+        coordinates_index = _named_index(header, "coordinates", "coordinate")
+        location_index = _named_index(header, "location", "locations")
+        if coordinates_index is None and location_index is None:
+            street_index = 0 if street_index is None else street_index
+            city_index = 1 if city_index is None else city_index
+            state_index = 2 if state_index is None else state_index
+        elif street_index is None:
+            street_index = location_index
         raw_rows = raw_rows[1:]
-    else:
-        street_index, city_index, state_index = 0, 1, 2
 
     rows: list[CsvRow] = []
     for raw in raw_rows:
         street = _cell(raw, street_index)
         city = _cell(raw, city_index)
         state = _cell(raw, state_index)
-        if not (street or city or state):
+        at = _coordinate_pair(_cell(raw, coordinates_index))
+        # A row that says where it is is a row, even with every other cell
+        # empty: the coordinate is the location, and the label is the trimming.
+        if not (street or city or state or at):
             continue
         address = ", ".join(part for part in (street, city, state) if part)
         rows.append(
@@ -589,6 +646,8 @@ def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
                 state=state,
                 address=address,
                 custom_id=_custom_id(raw, custom_id_index),
+                lat=at[0] if at else None,
+                lon=at[1] if at else None,
             )
         )
     return rows
@@ -703,10 +762,10 @@ def parse_xlsx_bytes(data: bytes) -> list[CsvRow]:
 
 
 def parse_location_file(filename: str, data: bytes) -> list[CsvRow]:
-    """Parse a CSV or XLSX location list into geocodable rows."""
+    """Parse a CSV or XLSX location list into rows, in either layout."""
     lower = filename.lower()
     if lower.endswith(".csv"):
         return parse_csv_bytes(data)
     if lower.endswith(".xlsx"):
         return parse_xlsx_bytes(data)
-    raise ParseError("Unsupported route file type - please use .csv or .xlsx")
+    raise ParseError("Unsupported location file type - please use .csv or .xlsx")

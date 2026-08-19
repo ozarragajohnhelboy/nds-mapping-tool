@@ -48,15 +48,14 @@ export interface Pin {
   type: PinType;
   label: string;
   /** The client's own reference for this location, from the "Custom ID" column
-   *  of an uploaded route list. When set it stands in for the "-NNN" counter
-   *  ("ATR-821007"), and the pin holds no place in that counter's run — so the
-   *  next pin the app numbers itself is still -001. Empty for everything else. */
+   *  of an uploaded location list. When set it follows the app's own number in
+   *  brackets — "TMC-001 (ABC-12345)" — tagging the pin without numbering it,
+   *  so reordering the list still renumbers it. Empty for everything else. */
   customId: string;
   /** The pin's number within its type group (the "-NNN" in the export name).
    *  Owned per pin so a manually-typed number can leave a gap and the list can
    *  auto-sort by it; assigned by the ordering helpers, never by list position.
-   *  Undefined on freshly-built pins — buildNames then falls back to position —
-   *  and on pins numbered by a customId, which are outside the run entirely. */
+   *  Undefined on freshly-built pins — buildNames then falls back to position. */
   seq?: number;
   /** Full export-name override. When non-blank it is used verbatim as the
    *  pin's name, replacing the auto-composed "<label|type>-NNN …". */
@@ -291,6 +290,14 @@ export interface AppConfig {
   regions: RegionInfo[];
 }
 
+/**
+ * One location out of an uploaded list, in whichever layout it arrived in.
+ *
+ * A (Street, City, State) row fills the three address fields. A prepped
+ * (Location, Coordinates) row puts its Location in `street` — the same field
+ * either way: what the row is called, and what it geocodes from if it has to —
+ * and carries its coordinates in lat/lon, which is what spares it the geocoder.
+ */
 export interface CsvRow {
   street: string;
   city: string;
@@ -299,6 +306,10 @@ export interface CsvRow {
   /** The row's "Custom ID" cell — the client's own reference for the location.
    *  Empty for a file with no such column, and for a row that left it blank. */
   customId: string;
+  /** Where the row already says it is, from a "Coordinates" column. Null for a
+   *  list without one, which is what sends the row to the geocoder instead. */
+  lat: number | null;
+  lon: number | null;
 }
 
 export type RouteLocationRow = CsvRow;
