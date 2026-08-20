@@ -3,7 +3,14 @@ import zipfile
 
 import pytest
 
-from app.kml_io import ParseError, parse_csv_bytes, parse_kml_text, parse_upload, parse_xlsx_bytes
+from app.kml_io import (
+    ParseError,
+    parse_csv_bytes,
+    parse_kml_text,
+    parse_location_file,
+    parse_upload,
+    parse_xlsx_bytes,
+)
 
 KML_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>"""
@@ -413,3 +420,175 @@ def test_xlsx_reads_a_custom_id_column():
     # 821014; an id is a reference, not a quantity, so the ".0" is dropped.
     assert [r.custom_id for r in rows] == ["821007", "821014"]
     assert rows[0].address == "Creek Rd & CR 40, Hyde Park, NY"
+
+
+# ── The prepped (Location, Coordinates) layout ──────────────────────────────
+# A list somebody has already put coordinates against. Nothing in one needs
+# geocoding: the row says where it is, and the Location cell is what it is
+# called rather than an address to look up.
+
+
+COORDINATES_CSV = (
+    b"Location,Coordinates,Custom_ID\n"
+    b'W. Belleview Ave and S. Hawthorn,"39.624046, -105.027586",ABC-12345\n'
+    b'3600 W Berry Ave,"39.616850, -105.036116",ABC-12346\n'
+)
+
+
+def test_coordinates_layout_reads_location_coordinates_and_id():
+    rows = parse_csv_bytes(COORDINATES_CSV)
+    assert [(r.lat, r.lon) for r in rows] == [
+        (39.624046, -105.027586),
+        (39.616850, -105.036116),
+    ]
+    assert [r.custom_id for r in rows] == ["ABC-12345", "ABC-12346"]
+    # Location is what the place is called, in the field every reader
+    # downstream takes a row's name from.
+    assert [r.street for r in rows] == ["W. Belleview Ave and S. Hawthorn", "3600 W Berry Ave"]
+    assert rows[0].address == "W. Belleview Ave and S. Hawthorn"
+
+
+def test_the_coordinate_pair_is_latitude_first():
+    """The order a prepped file is written in — the reverse of KML's own."""
+    row = parse_csv_bytes(b'Location,Coordinates\nMineral Ave,"39.573490, -105.003673"\n')[0]
+    assert (row.lat, row.lon) == (39.573490, -105.003673)
+
+
+@pytest.mark.parametrize(
+    "cell",
+    ["39.624046, -105.027586", "39.624046,-105.027586", "39.624046 -105.027586", "  39.624046 , -105.027586  "],
+)
+def test_a_coordinate_pair_is_read_however_it_was_spaced(cell):
+    row = parse_csv_bytes(f'Location,Coordinates\nA corner,"{cell}"\n'.encode())[0]
+    assert (row.lat, row.lon) == (39.624046, -105.027586)
+
+
+def test_the_custom_id_column_is_optional_in_a_prepped_file():
+    """No Custom_ID heading is not an error — the rows simply carry no ids."""
+    rows = parse_csv_bytes(b'Location,Coordinates\nMain St,"39.62, -105.02"\n')
+    assert [(r.custom_id, r.lat) for r in rows] == [("", 39.62)]
+
+
+def test_a_blank_custom_id_cell_in_a_prepped_file_stays_blank():
+    data = (
+        b"Location,Coordinates,Custom_ID\n"
+        b'Main St,"39.62, -105.02",\n'
+        b'Oak St,"39.63, -105.03",ABC-12351\n'
+    )
+    assert [r.custom_id for r in parse_csv_bytes(data)] == ["", "ABC-12351"]
+
+
+def test_a_prepped_row_reads_no_city_or_state_positionally():
+    """Column 2 of such a file is the coordinate pair, not a city.
+
+    The address layout's positional fallback would otherwise read the pair as a
+    city and the id as a state, and geocode the row from the three joined up.
+    """
+    row = parse_csv_bytes(COORDINATES_CSV)[0]
+    assert (row.city, row.state) == ("", "")
+    assert row.address == "W. Belleview Ave and S. Hawthorn"
+
+
+def test_an_unreadable_coordinate_cell_leaves_the_row_to_be_geocoded():
+    data = b'Location,Coordinates\n"1200 W. Mineral Ave, Littleton CO",TBC\n'
+    row = parse_csv_bytes(data)[0]
+    assert (row.lat, row.lon) == (None, None)
+    assert row.address == "1200 W. Mineral Ave, Littleton CO"
+
+
+def test_coordinates_outside_the_globe_are_not_a_location():
+    data = b'Location,Coordinates\nSomewhere,"391.62, -105.02"\n'
+    assert (parse_csv_bytes(data)[0].lat, parse_csv_bytes(data)[0].lon) == (None, None)
+
+
+def test_a_row_that_only_says_where_it_is_is_still_a_row():
+    """The coordinate is the location; the label is the trimming."""
+    rows = parse_csv_bytes(b'Location,Coordinates\n,"39.62, -105.02"\n')
+    assert [(r.street, r.lat, r.lon) for r in rows] == [("", 39.62, -105.02)]
+
+
+def test_a_coordinates_column_is_read_alongside_an_address():
+    """A file naming both is a file that has already placed its addresses."""
+    data = b'Street,City,State,Coordinates\nMain St,Austin,TX,"30.26, -97.74"\n'
+    row = parse_csv_bytes(data)[0]
+    assert (row.lat, row.lon) == (30.26, -97.74)
+    assert row.address == "Main St, Austin, TX"
+
+
+def test_an_address_list_still_carries_no_coordinates():
+    rows = parse_csv_bytes(b"Street,City,State\nMain St,Austin,TX\n")
+    assert (rows[0].lat, rows[0].lon) == (None, None)
+
+
+def test_a_headerless_address_list_is_unaffected():
+    """Three columns and no header is the layout it always was."""
+    rows = parse_csv_bytes(b"1st Ave,Queens,NY\n")
+    assert (rows[0].street, rows[0].city, rows[0].state) == ("1st Ave", "Queens", "NY")
+    assert (rows[0].lat, rows[0].lon) == (None, None)
+
+
+def make_coordinates_xlsx() -> bytes:
+    """A prepped workbook: Location, Coordinates and an alphanumeric id."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>""",
+        )
+        archive.writestr(
+            "xl/workbook.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>""",
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>""",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Location</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Coordinates</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>Custom_ID</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>5300 S Irving St</t></is></c>
+      <c r="B2" t="inlineStr"><is><t>39.618748, -105.030289</t></is></c>
+      <c r="C2" t="inlineStr"><is><t>ABC-12347</t></is></c>
+    </row>
+    <row r="3">
+      <c r="A3" t="inlineStr"><is><t>2200 W Ridge Road</t></is></c>
+      <c r="B3" t="inlineStr"><is><t>39.599578, -105.014023</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>""",
+        )
+    return out.getvalue()
+
+
+def test_xlsx_reads_the_prepped_layout():
+    rows = parse_xlsx_bytes(make_coordinates_xlsx())
+    assert [(r.street, r.lat, r.lon, r.custom_id) for r in rows] == [
+        ("5300 S Irving St", 39.618748, -105.030289, "ABC-12347"),
+        ("2200 W Ridge Road", 39.599578, -105.014023, ""),
+    ]
+
+
+def test_parse_location_file_routes_both_layouts_by_extension():
+    assert parse_location_file("prepped.csv", COORDINATES_CSV)[0].lat == 39.624046
+    assert parse_location_file("prepped.xlsx", make_coordinates_xlsx())[0].lat == 39.618748
+    with pytest.raises(ParseError):
+        parse_location_file("prepped.txt", COORDINATES_CSV)

@@ -8,27 +8,46 @@ import type { Pin } from "./types";
 export const pad = (n: number): string => String(n).padStart(3, "0");
 
 /**
- * The client's own id for this pin's location, when their file gave one.
+ * A name with the client's own reference for the location after it.
  *
- * It stands in for the app's "-NNN" counter, which is also to say the pin holds
- * no place in that counter's run: it is not numbered by us, so it is not
- * renumbered by us, and the numbers around it are dealt out as though it were
- * not there. Blank — the ordinary case — leaves everything to the counter.
+ * "TMC-001 (ABC-12345)" — our number for the location and theirs, side by side.
+ * The id is a tag, not the number: the pin is numbered by the app like every
+ * other, so dragging it up the list rewrites the "-001" and leaves the id on the
+ * pin it belongs to. It goes on the stem rather than the end of the whole name
+ * because it identifies the place, not the study.
  */
-export const customNumber = (pin: Pin): string => pin.customId.trim();
+const tagged = (name: string, pin: Pin): string => {
+  const customId = pin.customId.trim();
+  return customId ? `${name} (${customId})` : name;
+};
 
 /** The "-NNN" sequence group in a name (the number after the first hyphen). */
 const SEQ_RE = /-(\d+)/;
+/**
+ * Anything in brackets — "(ABC-12345)", "(2 PERSON)" — which tags a name rather
+ * than numbering it. A client's own id routinely carries a hyphen and digits,
+ * so "Bon Air St (ABC-12345)" must not read as pin 12345, and renumbering
+ * "TMC-001 (ABC-12345)" must rewrite the 001 and leave the id alone.
+ */
+const TAG_RE = /\([^)]*\)/g;
+/** Bracketed tags and sequence groups together, so one pass can step over the
+ *  first and rewrite the second. The capture group marks which matched. */
+const TAG_OR_SEQ_RE = /\([^)]*\)|-(\d+)/g;
 
 /** Parse the sequence number embedded in a name, or null when it has none. */
 export function seqInName(name: string): number | null {
-  const m = name.match(SEQ_RE);
+  const m = name.replace(TAG_RE, "").match(SEQ_RE);
   return m ? parseInt(m[1], 10) : null;
 }
 
 /** Rewrite the "-NNN" group in a name to a new number. No-op when absent. */
 export function withSeqInName(name: string, n: number): string {
-  return SEQ_RE.test(name) ? name.replace(SEQ_RE, `-${pad(n)}`) : name;
+  let done = false;
+  return name.replace(TAG_OR_SEQ_RE, (match, digits?: string) => {
+    if (done || digits === undefined) return match;
+    done = true;
+    return `-${pad(n)}`;
+  });
 }
 
 /** "48" | "48-" | "48HR" | "48 HR" | "48-HR"  ->  "48-HR". Empty stays empty. */
@@ -52,28 +71,25 @@ function nameFor(p: Pin, n: number): string {
   if (p.type === "SOURCE") return stem || p.origName;
 
   const prefix = p.label.trim() || p.type;
-  // The client's own id for the location stands in for our counter, so a route
-  // row that arrived carrying 821007 exports as ATR-821007.
-  const automaticSuffix = customNumber(p) || pad(n);
   // A client's name stands in for the whole "<prefix>-NNN" stem, so a pin they
   // named keeps that name once it is classified.
-  let name = stem || `${prefix}-${automaticSuffix}`;
+  let name = stem || `${prefix}-${pad(n)}`;
+
+  if (p.type === "OTHER") {
+    const suffix = p.otherSuffix.trim().replace(/^-+/, "");
+    // A client's name takes a suffix only when one was actually typed —
+    // "Bon Air St-001" would be the app numbering it never asked for.
+    if (suffix) name = stem ? `${stem}-${suffix}` : `${prefix}-${suffix}`;
+    return tagged(name, p);
+  }
+
+  name = tagged(name, p);
 
   if (p.type === "TMC") {
     const duration = p.tmcDuration.trim();
     if (duration) name += ` ${duration}`;
     if (p.persons > 1) name += ` (${p.persons} PERSON)`;
     return name;
-  }
-
-  if (p.type === "OTHER") {
-    const suffix = p.otherSuffix.trim().replace(/^-+/, "");
-    // A client's name takes a suffix only when one was actually typed —
-    // "Bon Air St-001" would be the app numbering it never asked for.
-    if (stem) return suffix ? `${stem}-${suffix}` : stem;
-    // A suffix typed here is the analyst's decision about this pin and outranks
-    // the id the file arrived with.
-    return `${prefix}-${suffix || automaticSuffix}`;
   }
 
   const duration = normalizeAtrDuration(p.atrDurationCustom);
@@ -104,10 +120,11 @@ const emptyCounts = (): Record<Pin["type"], number> => ({
 export function buildNames(pins: Pin[]): string[] {
   const counters = emptyCounts();
   return pins.map((p) => {
-    // A pin wearing the client's own id is numbered by them, not by us, so it
-    // takes no place in the counter's run: three routes imported as
-    // ATR-821007/14/17 leave ATR-001 free for the next pin dropped on them.
-    if (!customNumber(p)) counters[p.type] += 1;
+    // Every pin takes its place in the run, the ones carrying a client's own id
+    // included: that id rides along in the name, it does not stand in for the
+    // number, so three imported as (821007), (821014), (821017) are still
+    // ATR-001, ATR-002, ATR-003.
+    counters[p.type] += 1;
     return nameFor(p, p.seq && p.seq > 0 ? p.seq : counters[p.type]);
   });
 }
@@ -128,13 +145,12 @@ export function buildAppNames(pins: Pin[]): string[] {
  * "Route-66" is not asking to be pin 66. Typing a name over it does offer one,
  * because that is a name somebody chose, like any other override.
  *
- * Nor does a pin numbered by the client's own id — ATR-821007 is not asking to
- * be pin 821007, and here that holds through an override too: the id is in the
- * name, so adding a duration to it in the name box would otherwise read as a
- * demand to be moved to position 821007 and renumber every ATR pin behind it.
+ * A pin carrying the client's own id offers its number like any other pin —
+ * "TMC-001 (ABC-12345)" is pin 1, tagged ABC-12345. The id is bracketed off,
+ * and seqInName does not read inside brackets, so the 12345 is never mistaken
+ * for a position to move the pin to.
  */
 export function visibleSeq(pin: Pin, name: string): number | null {
-  if (customNumber(pin)) return null;
   if (pin.nameOverride.trim()) return seqInName(name);
   if (pin.type === "SOURCE" || pin.sourceName.trim()) return null;
   return seqInName(name);

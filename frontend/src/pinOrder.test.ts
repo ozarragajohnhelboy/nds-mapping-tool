@@ -274,72 +274,88 @@ describe("followPinNumbers — a camera keeps up with its pin", () => {
   });
 });
 
-// ── Pins numbered by the client's own Custom ID ─────────────────────────────
-// A route imported with a Custom ID is named by it — ATR-821007 — and so holds
-// no place in the app's counter run: it is never renumbered, and it never uses
-// up a number the app would otherwise deal out.
+// ── Pins tagged with the client's own Custom ID ─────────────────────────────
+// A location imported with a Custom ID wears it in brackets after the number
+// the app gave it — "ATR-001 (821007)" — and takes part in the ordering exactly
+// like any other pin. Dragging it renumbers it; the id rides along untouched.
 
-describe("a pin numbered by a Custom ID stays out of the run", () => {
-  const routePin = (customId: string) => pin({ type: "ATR", customId });
+describe("a pin tagged with a Custom ID is numbered like any other", () => {
+  const taggedPin = (customId: string) => pin({ type: "ATR", customId });
 
-  it("leaves ATR-001 free on a map imported entirely with Custom IDs", () => {
-    const pins = [routePin("821007"), routePin("821014"), routePin("821017")];
-    expect(nextSeq(pins, "ATR")).toBe(1);
-    expect(namesOf(pins)).toEqual(["ATR-821007", "ATR-821014", "ATR-821017"]);
-  });
-
-  it("gives the next pin dropped on that map 001, and the one after it 002", () => {
-    const imported = [routePin("821007"), routePin("821014")];
-    const first = pin({ type: "ATR", seq: nextSeq(imported, "ATR") });
-    const withFirst = [...imported, first];
-    const second = pin({ type: "ATR", seq: nextSeq(withFirst, "ATR") });
-    expect(namesOf([...withFirst, second])).toEqual([
-      "ATR-821007",
-      "ATR-821014",
-      "ATR-001",
-      "ATR-002",
+  it("numbers a map imported entirely with Custom IDs from 001", () => {
+    const pins = [taggedPin("821007"), taggedPin("821014"), taggedPin("821017")];
+    expect(namesOf(pins)).toEqual([
+      "ATR-001 (821007)",
+      "ATR-002 (821014)",
+      "ATR-003 (821017)",
     ]);
   });
 
-  it("is passed over when a drag renumbers the list", () => {
+  it("carries on the run for the next pin dropped on that map", () => {
+    const imported = seedSeqs([taggedPin("821007"), taggedPin("821014")]);
+    const next = pin({ type: "ATR", seq: nextSeq(imported, "ATR") });
+    expect(namesOf([...imported, next])).toEqual([
+      "ATR-001 (821007)",
+      "ATR-002 (821014)",
+      "ATR-003",
+    ]);
+  });
+
+  it("is renumbered along with the rest when a drag reorders the list", () => {
     const pins = renumberByOrder([
-      routePin("821007"),
+      taggedPin("821007"),
       pin({ type: "ATR" }),
-      routePin("821014"),
+      taggedPin("821014"),
       pin({ type: "ATR" }),
     ]);
-    expect(pins.map((p) => p.seq)).toEqual([undefined, 1, undefined, 2]);
-    expect(namesOf(pins)).toEqual(["ATR-821007", "ATR-001", "ATR-821014", "ATR-002"]);
+    expect(pins.map((p) => p.seq)).toEqual([1, 2, 3, 4]);
+    expect(namesOf(pins)).toEqual([
+      "ATR-001 (821007)",
+      "ATR-002",
+      "ATR-003 (821014)",
+      "ATR-004",
+    ]);
   });
 
-  it("drops a number it was somehow already carrying", () => {
-    expect(renumberByOrder([{ ...pin({ type: "ATR", customId: "821007" }), seq: 5 }])[0].seq)
-      .toBeUndefined();
+  // The heart of what the change is for: the card moves, the number follows the
+  // card, and the id stays with the location it identifies.
+  it("takes its number from its new slot and its id from itself after a drag", () => {
+    const first = taggedPin("821007");
+    const second = taggedPin("821014");
+    expect(namesOf(renumberByOrder([second, first]))).toEqual([
+      "ATR-001 (821014)",
+      "ATR-002 (821007)",
+    ]);
   });
 
-  it("is not given one by seedSeqs either", () => {
-    const pins = seedSeqs([routePin("821007"), pin({ type: "ATR" })]);
-    expect(pins.map((p) => p.seq)).toEqual([undefined, 1]);
+  it("is seeded a number by seedSeqs like any other pin", () => {
+    const pins = seedSeqs([taggedPin("821007"), pin({ type: "ATR" })]);
+    expect(pins.map((p) => p.seq)).toEqual([1, 2]);
   });
 
-  it("is not shifted aside to make room for a pin joining the run", () => {
-    const pins = shiftSeqsFrom([routePin("821007"), pin({ type: "ATR", seq: 1 })], "ATR", 1);
-    expect(pins.map((p) => p.seq)).toEqual([undefined, 2]);
-  });
-
-  it("does not move when the analyst edits its name", () => {
-    // The id is in the name, so committing an edited name must not read as a
-    // demand to be pin 821007 and renumber every ATR behind it.
-    const target = routePin("821007");
-    const pins = [target, pin({ type: "ATR", seq: 1 }), pin({ type: "ATR", seq: 2 })];
-    const edited = pins.map((p) =>
-      p.id === target.id ? { ...p, nameOverride: "ATR-821007 48-HR VOLUME" } : p,
+  it("is shifted aside to make room for a pin joining the run", () => {
+    const pins = shiftSeqsFrom(
+      [{ ...taggedPin("821007"), seq: 1 }, pin({ type: "ATR", seq: 2 })],
+      "ATR",
+      1,
     );
-    expect(applyTypedNumber(edited, target.id)).toBe(edited);
+    expect(pins.map((p) => p.seq)).toEqual([2, 3]);
   });
 
-  it("keeps its id, and its name, through a study type change", () => {
-    const retyped = { ...routePin("821007"), type: "TMC" as PinType };
-    expect(namesOf([retyped])).toEqual(["TMC-821007"]);
+  it("moves when the analyst types a new number into its name", () => {
+    const target = { ...taggedPin("821007"), seq: 1 };
+    const pins = [target, pin({ type: "ATR", seq: 2 }), pin({ type: "ATR", seq: 3 })];
+    const edited = pins.map((p) =>
+      p.id === target.id ? { ...p, nameOverride: "ATR-003 (821007) 48-HR VOLUME" } : p,
+    );
+    const moved = applyTypedNumber(edited, target.id);
+    expect(moved.map((p) => p.id)).toEqual([pins[1].id, pins[2].id, target.id]);
+    // The id followed the pin to its new slot rather than being renumbered.
+    expect(moved[2].nameOverride).toBe("ATR-003 (821007) 48-HR VOLUME");
+  });
+
+  it("keeps its id, and takes the new run's number, through a study type change", () => {
+    const retyped = { ...taggedPin("821007"), type: "TMC" as PinType, seq: undefined };
+    expect(namesOf([retyped])).toEqual(["TMC-001 (821007)"]);
   });
 });

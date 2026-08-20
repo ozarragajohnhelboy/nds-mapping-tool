@@ -36,9 +36,10 @@ class Pin(CamelModel):
     # generated name; the -001, -002… suffix is always appended.
     label: str = ""
     # The client's own reference for this location, read from the "Custom ID"
-    # column of an uploaded route list. When set it stands in for the app's
-    # "-NNN" counter — "ATR-821007" rather than "ATR-001" — and the pin takes no
-    # place in that counter's run, so the next app-numbered pin is still -001.
+    # column of an uploaded location list. When set it follows the app's own
+    # number in brackets — "TMC-001 (ABC-12345)" — tagging the pin rather than
+    # numbering it, so the pin still takes its place in the counter's run and
+    # reordering the list still renumbers it.
     custom_id: str = ""
     # Full export-name override. When non-blank it is used verbatim as the
     # pin's name, bypassing the auto-composed "<label|type>-NNN …" entirely.
@@ -137,6 +138,14 @@ class ParseResponse(CamelModel):
 
 
 class CsvRow(CamelModel):
+    """One location out of an uploaded list, in whichever layout it arrived in.
+
+    A (Street, City, State) row fills the three address fields. A prepped
+    (Location, Coordinates) row puts its Location in `street` — the same field
+    for every reader downstream: what the row is called, and what it geocodes
+    from if it has to — and carries its coordinates in lat/lon, which is what
+    spares it the geocoder entirely.
+    """
     street: str
     city: str
     state: str
@@ -144,6 +153,11 @@ class CsvRow(CamelModel):
     # The row's "Custom ID" cell, when the file has that column. Blank for a
     # file without one, and for a row that left the cell empty.
     custom_id: str = ""
+    # Where the row already says it is, read from a "Coordinates" column. None
+    # for a list that hasn't got one — and for a cell that isn't a readable
+    # lat/lon pair — which is what sends the row to the geocoder instead.
+    lat: float | None = None
+    lon: float | None = None
 
 
 class ParseCsvResponse(CamelModel):

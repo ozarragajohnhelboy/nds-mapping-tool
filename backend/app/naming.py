@@ -8,9 +8,11 @@ Rules (unchanged from v3, plus the v4 name override):
   settings below still append to it, and typing a name replaces it outright.
 - Prefix is the pin's custom label if set, otherwise its type (TMC/ATR/OTHER).
 - A zero-padded counter (-001, -002, …) is always appended, numbered within
-  the pin's type group in list order — unless the pin carries the client's own
-  Custom ID, which is used in its place ("ATR-821007") and leaves the counter's
-  run untouched.
+  the pin's type group in list order.
+- The client's own Custom ID, when their file gave one, follows in parentheses:
+  "TMC-001 (ABC-12345)". It is a tag on the location, not the location's
+  number — the pin is numbered by the app like every other, so reordering the
+  list rewrites the "-001" and leaves the id where it is.
 - TMC: optional free-text duration, then "(N PERSON)" when persons > 1.
 - ATR: a custom duration replaces the leading "24-HR" of the chosen subtype,
   or forms "<duration> VOLUME" when no subtype is chosen.
@@ -32,6 +34,10 @@ _HR_SUFFIX = re.compile(r"[\s-]*HRS?$", re.IGNORECASE)
 _LEADING_HR = re.compile(r"^\d+-HR")
 # The "-NNN" sequence group in a name (the number after the first hyphen).
 _SEQ = re.compile(r"-(\d+)")
+# Anything in brackets — "(ABC-12345)", "(2 PERSON)" — which tags a name rather
+# than numbering it. A client's own id routinely carries a hyphen and digits, so
+# "Bon Air St (ABC-12345)" must not read as pin 12345.
+_TAG = re.compile(r"\([^)]*\)")
 
 
 def pad(n: int) -> str:
@@ -44,7 +50,7 @@ def seq_in_name(name: str) -> int | None:
     "ATR-001 48-HR VOLUME" -> 1, and "CAM-001" -> 1, which is what pairs the two
     up on export. Mirrors seqInName() in frontend/src/naming.ts.
     """
-    match = _SEQ.search(name)
+    match = _SEQ.search(_TAG.sub("", name))
     return int(match.group(1)) if match else None
 
 
@@ -59,11 +65,11 @@ def build_names(pins: list[Pin]) -> list[str]:
     counters = {"TMC": 0, "ATR": 0, "OTHER": 0, "SOURCE": 0}
     names: list[str] = []
     for pin in pins:
-        # A pin wearing the client's own id is numbered by them, not by us, so
-        # it takes no place in the counter's run: three routes imported as
-        # ATR-821007/14/17 leave ATR-001 free for the next pin dropped on them.
-        if not pin.custom_id.strip():
-            counters[pin.type] += 1
+        # Every pin takes its place in the run, the ones carrying a client's own
+        # id included: that id rides along in the name, it does not stand in for
+        # the number, so three imported as (821007), (821014), (821017) are
+        # still ATR-001, ATR-002, ATR-003.
+        counters[pin.type] += 1
         names.append(_name_for(pin, counters[pin.type]))
     return names
 
@@ -71,6 +77,18 @@ def build_names(pins: list[Pin]) -> list[str]:
 def build_name(pins: list[Pin], index: int) -> str:
     """Name of a single pin, given the whole list (used by tests/preview parity)."""
     return build_names(pins)[index]
+
+
+def _tagged(name: str, p: Pin) -> str:
+    """`name` with the client's own reference for the location after it.
+
+    "TMC-001 (ABC-12345)" — our number for the location and theirs, side by
+    side. It goes on the stem rather than the end of the whole name because it
+    identifies the place, not the study: "TMC-001 (ABC-12345) 6HR (2 PERSON)"
+    reads as that location, counted that way.
+    """
+    custom_id = p.custom_id.strip()
+    return f"{name} ({custom_id})" if custom_id else name
 
 
 def _name_for(p: Pin, n: int) -> str:
@@ -86,12 +104,19 @@ def _name_for(p: Pin, n: int) -> str:
         return stem or p.orig_name
 
     prefix = p.label.strip() or p.type
-    # The client's own id for the location stands in for our counter, so a route
-    # row that arrived carrying 821007 exports as ATR-821007.
-    automatic = p.custom_id.strip() or pad(n)
     # A client's name stands in for the whole "<prefix>-NNN" stem, so a pin they
     # named keeps that name once it is classified.
-    name = stem or f"{prefix}-{automatic}"
+    name = stem or f"{prefix}-{pad(n)}"
+
+    if p.type == "OTHER":
+        suffix = p.other_suffix.strip().lstrip("-")
+        # A client's name takes a suffix only when one was actually typed —
+        # "Bon Air St-001" would be the app numbering it never asked for.
+        if suffix:
+            name = f"{stem}-{suffix}" if stem else f"{prefix}-{suffix}"
+        return _tagged(name, p)
+
+    name = _tagged(name, p)
 
     if p.type == "TMC":
         duration = p.tmc_duration.strip()
@@ -100,16 +125,6 @@ def _name_for(p: Pin, n: int) -> str:
         if p.persons > 1:
             name += f" ({p.persons} PERSON)"
         return name
-
-    if p.type == "OTHER":
-        suffix = p.other_suffix.strip().lstrip("-")
-        # A client's name takes a suffix only when one was actually typed —
-        # "Bon Air St-001" would be the app numbering it never asked for.
-        if stem:
-            return f"{stem}-{suffix}" if suffix else stem
-        # A suffix typed here is the analyst's decision about this pin and
-        # outranks the id the file arrived with.
-        return f"{prefix}-{suffix or automatic}"
 
     # ATR
     duration = normalize_atr_duration(p.atr_duration_custom)

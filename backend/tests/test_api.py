@@ -130,8 +130,53 @@ def test_parse_csv_endpoint(client):
     assert response.status_code == 200
     assert response.json()["rows"] == [
         {"street": "Main St", "city": "Austin", "state": "TX",
-         "address": "Main St, Austin, TX", "customId": ""}
+         "address": "Main St, Austin, TX", "customId": "", "lat": None, "lon": None}
     ]
+
+
+def test_parse_csv_endpoint_reads_the_prepped_layout(client):
+    """A list somebody has already put coordinates against needs no geocoding."""
+    response = client.post(
+        "/api/parse-csv",
+        files={
+            "file": (
+                "locs.csv",
+                b'Location,Coordinates,Custom_ID\n'
+                b'W. Belleview Ave and S. Hawthorn,"39.624046, -105.027586",ABC-12345\n',
+                "text/csv",
+            )
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["rows"] == [
+        {"street": "W. Belleview Ave and S. Hawthorn", "city": "", "state": "",
+         "address": "W. Belleview Ave and S. Hawthorn", "customId": "ABC-12345",
+         "lat": 39.624046, "lon": -105.027586}
+    ]
+
+
+def test_parse_csv_endpoint_accepts_xlsx(client):
+    """Pin uploads take the same workbooks the route lists do."""
+    response = client.post(
+        "/api/parse-csv",
+        files={
+            "file": (
+                "locs.xlsx",
+                _simple_route_xlsx(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["rows"][0]["street"] == "Creek Rd & CR 40"
+
+
+def test_parse_csv_endpoint_rejects_an_unreadable_extension(client):
+    response = client.post(
+        "/api/parse-csv", files={"file": ("notes.txt", b"Main St,Austin,TX\n", "text/plain")}
+    )
+    assert response.status_code == 422
+    assert ".csv" in response.json()["detail"]
 
 
 def test_parse_route_file_endpoint_accepts_xlsx(client):
@@ -155,6 +200,8 @@ def test_parse_route_file_endpoint_accepts_xlsx(client):
             "state": "NY",
             "address": "Creek Rd & CR 40, Hyde Park, NY",
             "customId": "",
+            "lat": None,
+            "lon": None,
         }
     ]
 

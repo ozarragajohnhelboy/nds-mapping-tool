@@ -14,7 +14,8 @@ const defaults = {
 const renderPanel = (overrides: Partial<typeof defaults> = {}) =>
   render(<UploadPanel {...defaults} {...overrides} onFile={overrides.onFile ?? vi.fn()} />);
 
-const dropZone = () => screen.getByRole("button", { name: /Upload a KMZ, KML or CSV file/i });
+const dropZone = () =>
+  screen.getByRole("button", { name: /Upload a KMZ, KML, CSV or XLSX file/i });
 const fileInput = () => document.querySelector<HTMLInputElement>('input[type="file"]')!;
 
 const kmlFile = () => new File(["<kml/>"], "study.kml", { type: "application/xml" });
@@ -30,9 +31,9 @@ describe("UploadPanel", () => {
     expect(container.querySelector(".hint-warn")).toHaveTextContent("Unsupported file.");
   });
 
-  it("accepts only the three supported extensions", () => {
+  it("accepts only the supported extensions", () => {
     renderPanel();
-    expect(fileInput()).toHaveAttribute("accept", ".kmz,.kml,.csv");
+    expect(fileInput()).toHaveAttribute("accept", ".kmz,.kml,.csv,.xlsx");
   });
 
   it("shows a LOADED badge once a file is in", () => {
