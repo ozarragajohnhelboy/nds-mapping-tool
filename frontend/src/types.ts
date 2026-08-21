@@ -314,6 +314,23 @@ export interface CsvRow {
 
 export type RouteLocationRow = CsvRow;
 
+/**
+ * The two ends of one route, as a route list gives them.
+ *
+ * A route list is a row per job, not a row per point: one Main Road, the cross
+ * street the count begins at, the cross street it ends at, and the Custom ID,
+ * City and State both ends share. The backend splits each row into these two
+ * location rows — "Creek Rd & East Dorsey Ln" and "Creek Rd & NY 9G" — so an
+ * end reads exactly like any other uploaded location from here on.
+ *
+ * Both ends carry the row's own id, so unlike the two-file layout this replaced
+ * a pair cannot disagree with itself about which job it is.
+ */
+export interface RoutePair {
+  beginning: RouteLocationRow;
+  ending: RouteLocationRow;
+}
+
 export interface PendingPlace {
   lat: number;
   lon: number;

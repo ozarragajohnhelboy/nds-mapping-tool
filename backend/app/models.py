@@ -164,6 +164,23 @@ class ParseCsvResponse(CamelModel):
     rows: list[CsvRow]
 
 
+class RoutePair(CamelModel):
+    """The two ends of one route, read off a single line of a route list.
+
+    A route list gives a row per job rather than a row per point: one Main Road,
+    the cross street the run begins at, the cross street it ends at, and the
+    City, State and Custom ID that both of those ends plainly share. So the pair
+    is what the file actually says, and splitting it into two CsvRows here is
+    just putting each end into the shape the geocoder and the map already speak.
+    """
+    beginning: CsvRow
+    ending: CsvRow
+
+
+class ParseRouteResponse(CamelModel):
+    pairs: list[RoutePair]
+
+
 class GenerateRequest(CamelModel):
     pins: list[Pin]
     # Study-area polygons to preserve verbatim in the export — whether drawn by

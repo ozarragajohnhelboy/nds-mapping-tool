@@ -53,6 +53,7 @@ import type {
   RouteEnd,
   RouteEndRole,
   RouteLocationRow,
+  RoutePair,
 } from "./types";
 import {
   DEFAULT_PATH_COLOR,
@@ -147,10 +148,7 @@ interface UploadState {
 }
 
 interface RouteUploadState {
-  beginningFile: File | null;
-  endingFile: File | null;
-  beginningName: string;
-  endingName: string;
+  fileName: string;
   busy: boolean;
   error: boolean;
   message: string;
@@ -164,8 +162,8 @@ interface RouteUploadState {
  * a coordinate. See spreadCoincidentEndpoints.
  */
 interface RoutedPair {
-  beginningRow: RouteLocationRow;
-  endingRow: RouteLocationRow;
+  /** The row this route was read out of, still in two halves. */
+  rows: RoutePair;
   beginning: LatLon;
   ending: LatLon;
   /** The drawn line, on the road and never nudged with the dots. */
@@ -184,14 +182,12 @@ const IDLE_UPLOAD: UploadState = {
 };
 
 const IDLE_ROUTE_UPLOAD: RouteUploadState = {
-  beginningFile: null,
-  endingFile: null,
-  beginningName: "",
-  endingName: "",
+  fileName: "",
   busy: false,
   error: false,
   message:
-    "Choose beginning and ending files. Rows are paired by row number, and each pair exports as one ATR pin.",
+    "Upload one route list: Main Road, Beginning, Ending, Custom ID, City, State." +
+    " Each row is driven as a route and exports as one ATR pin.",
 };
 
 const errText = (err: unknown): string =>
@@ -304,19 +300,17 @@ function routeEnd(row: RouteLocationRow, at: LatLon): RouteEnd {
 }
 
 /**
- * The client's own id for a route, when both of their files agree on one.
+ * The client's own id for a route — the Custom ID cell of the row it came from.
  *
- * A route is one job read out of two files, so its id has to be the same fact
- * in both of them. A pair carrying 821007 at its beginning and 821014 at its
- * ending is not one id written twice — it is two rows that do not line up, and
- * tagging the pin with either would publish the mismatch as though it were the
- * answer. So would taking the one id from a pair where the other file left the
- * cell empty. Those pins carry no id at all, as does every pair out of files
- * with no Custom ID column.
+ * One row is one job, so the id is one cell, and both ends of the pair were
+ * built carrying it. Read from the beginning for the sake of reading it
+ * somewhere; the ending says the same thing. (The two-file layout this replaced
+ * could hold two different ids for one route, and had to refuse to pick between
+ * them — a single list cannot disagree with itself.) Blank for a row that left
+ * the cell empty, and for a list with no such column.
  */
-function pairedCustomId(beginning: RouteLocationRow, ending: RouteLocationRow): string {
-  const id = beginning.customId.trim();
-  return id && id === ending.customId.trim() ? id : "";
+function pairCustomId(pair: RoutePair): string {
+  return pair.beginning.customId.trim();
 }
 
 /**
@@ -329,8 +323,8 @@ function pairedCustomId(beginning: RouteLocationRow, ending: RouteLocationRow): 
  * other ATR study points, not in a folder named after the scaffolding that
  * placed it.
  *
- * Given the client's id for the location where their two files carry one, which
- * tags it alongside its number — ATR-001 (821007) rather than ATR-001.
+ * Given the client's id for the route where their list carries one, which tags
+ * it alongside its number — ATR-001 (821007) rather than ATR-001.
  */
 function routeMidPin(
   at: LatLon,
@@ -2223,8 +2217,8 @@ export default function App() {
     }
   }
 
-  // Route upload handling: paired beginning/ending rows become named pins and paths.
-  const handleRouteFile = (kind: "beginning" | "ending", file: File) => {
+  // Route upload handling: each row of the list becomes a named pin and path.
+  const handleRouteFile = (file: File) => {
     if (routeUploadState.busy) return;
     const lower = file.name.toLowerCase();
     if (!lower.endsWith(".csv") && !lower.endsWith(".xlsx")) {
@@ -2235,62 +2229,36 @@ export default function App() {
       }));
       return;
     }
-
-    const beginningFile = kind === "beginning" ? file : routeUploadState.beginningFile;
-    const endingFile = kind === "ending" ? file : routeUploadState.endingFile;
-    setRouteUploadState((prev) => ({
-      ...prev,
-      beginningFile,
-      endingFile,
-      beginningName: kind === "beginning" ? file.name : prev.beginningName,
-      endingName: kind === "ending" ? file.name : prev.endingName,
-      error: false,
-      message:
-        beginningFile && endingFile
-          ? "Reading route files..."
-          : "Choose the other file to build routes.",
-    }));
-
-    if (beginningFile && endingFile) void importRoutePair(beginningFile, endingFile);
+    void importRouteList(file);
   };
 
-  async function importRoutePair(beginningFile: File, endingFile: File) {
-    setRouteUploadState((prev) => ({
-      ...prev,
+  async function importRouteList(file: File) {
+    setRouteUploadState({
+      fileName: file.name,
       busy: true,
       error: false,
-      message: `Reading ${beginningFile.name} and ${endingFile.name}...`,
-    }));
+      message: `Reading ${file.name}...`,
+    });
 
     try {
-      const [beginning, ending] = await Promise.all([
-        parseRouteFile(beginningFile),
-        parseRouteFile(endingFile),
-      ]);
-      const pairCount = Math.min(beginning.rows.length, ending.rows.length);
+      const { pairs } = await parseRouteFile(file);
+      const pairCount = pairs.length;
       if (pairCount === 0) {
         setRouteUploadState((prev) => ({
           ...prev,
           busy: false,
           error: true,
           message:
-            "No paired route rows found. Both files need Street, City, State rows," +
-            " or a Location and Coordinates pair.",
+            "No routes found. The list needs a Main Road, Beginning and Ending" +
+            " column, and a row needs both of its cross streets to make a route.",
         }));
         return;
       }
 
-      // Prepped files say where every endpoint is, so a pair of them never
-      // reaches the geocoder — and must not be turned away over a map that
-      // hasn't finished loading. Only a file that still holds addresses does.
-      const pairs = Array.from({ length: pairCount }, (_, i) => ({
-        beginningRow: beginning.rows[i],
-        endingRow: ending.rows[i],
-      }));
-      const needsGeocoding = pairs.some(
-        (pair) => !rowCoordinates(pair.beginningRow) || !rowCoordinates(pair.endingRow),
-      );
-      if (needsGeocoding && mapsStatus !== "ready") {
+      // A route list names its junctions and never says where they are, so
+      // every end of every row has to be looked up. Said once, up front, rather
+      // than left to fail row by row on a map that hasn't finished loading.
+      if (mapsStatus !== "ready") {
         setRouteUploadState((prev) => ({
           ...prev,
           busy: false,
@@ -2300,14 +2268,15 @@ export default function App() {
         return;
       }
 
-      const geocoder = needsGeocoding ? new google.maps.Geocoder() : null;
+      const geocoder = new google.maps.Geocoder();
       const routed: RoutedPair[] = [];
       const failed: string[] = [];
       let routeFallbacks = 0;
 
       for (let i = 0; i < pairCount; i++) {
-        const { beginningRow, endingRow } = pairs[i];
-        const routeLabel = `${routeLocationName(beginningRow)} to ${routeLocationName(endingRow)}`;
+        const pair = pairs[i];
+        const routeLabel =
+          `${routeLocationName(pair.beginning)} to ${routeLocationName(pair.ending)}`;
         setRouteUploadState((prev) => ({
           ...prev,
           busy: true,
@@ -2315,8 +2284,8 @@ export default function App() {
           message: `Routing ${i + 1}/${pairCount}: ${routeLabel}`,
         }));
 
-        const start = await locateRow(geocoder, beginningRow, 120);
-        const end = await locateRow(geocoder, endingRow);
+        const start = await locateRow(geocoder, pair.beginning, 120);
+        const end = await locateRow(geocoder, pair.ending);
         if (!start || !end) {
           failed.push(routeLabel);
           await sleep(200);
@@ -2337,8 +2306,7 @@ export default function App() {
         }
 
         routed.push({
-          beginningRow,
-          endingRow,
+          rows: pair,
           beginning: start,
           ending: end,
           points: routePoints,
@@ -2367,18 +2335,13 @@ export default function App() {
         // The pin goes at the middle of the road the route drives, not at the
         // middle of the straight line between its ends — see pointAlongRoute.
         const middle = routeStopPositions(route.points, 1)[0] ?? route.beginning;
-        const pin = routeMidPin(
-          middle,
-          name,
-          config!.defaultOtherKey,
-          pairedCustomId(route.beginningRow, route.endingRow),
-        );
+        const pin = routeMidPin(middle, name, config!.defaultOtherKey, pairCustomId(route.rows));
         addedPins.push(pin);
         addedRoutes.push(
           newRoute(
             name,
-            routeEnd(route.beginningRow, placed[index * 2]),
-            routeEnd(route.endingRow, placed[index * 2 + 1]),
+            routeEnd(route.rows.beginning, placed[index * 2]),
+            routeEnd(route.rows.ending, placed[index * 2 + 1]),
             route.points,
             pin.id,
           ),
@@ -2402,28 +2365,12 @@ export default function App() {
         setPanelOpen(true);
       }
 
-      const extraRows = Math.abs(beginning.rows.length - ending.rows.length);
       const taggedByClient = addedPins.filter((pin) => pin.customId).length;
-      // Pairs that brought a Custom ID along but not the same one on both
-      // sides. Worth saying out loud rather than quietly picking one: a
-      // mismatch is two rows out of step, which is a thing to go and fix in the
-      // files, not a naming preference.
-      const mismatched = routed.filter(
-        (route) =>
-          !pairedCustomId(route.beginningRow, route.endingRow) &&
-          Boolean(route.beginningRow.customId.trim() || route.endingRow.customId.trim()),
-      ).length;
       let message =
         `${addedRoutes.length} route${addedRoutes.length !== 1 ? "s" : ""} added, ` +
         `each with an ATR pin at its middle.`;
       if (taggedByClient > 0) {
         message += ` ${taggedByClient} tagged with their Custom ID.`;
-      }
-      if (mismatched > 0) {
-        message +=
-          ` ${mismatched} pair${mismatched !== 1 ? "s" : ""} had Custom IDs that don't` +
-          ` match across the two files - ${mismatched !== 1 ? "those pins" : "that pin"}` +
-          ` carr${mismatched !== 1 ? "y" : "ies"} no id.`;
       }
       if (failed.length > 0) {
         message += ` ${failed.length} failed: ${failed.slice(0, 2).join("; ")}${
@@ -2437,9 +2384,6 @@ export default function App() {
         message += ` ${sharedLocations} junction${
           sharedLocations !== 1 ? "s are" : " is"
         } shared between routes - their dots were moved ${SPREAD_METRES}m apart so each stays visible.`;
-      }
-      if (extraRows > 0) {
-        message += ` ${extraRows} unpaired row${extraRows !== 1 ? "s were" : " was"} ignored.`;
       }
       setRouteUploadState((prev) => ({
         ...prev,
@@ -2664,7 +2608,7 @@ export default function App() {
               <p>
                 {workflowMode === "pins"
                   ? "Add locations, choose their study types, then export a file ready for Google Earth."
-                  : "Upload beginning and ending lists. Each paired row is driven along the streets and gets an ATR pin at the middle — drag it anywhere it belongs better."}
+                  : "Upload one route list. Each row is driven along the streets between its two cross streets and gets an ATR pin at the middle — drag it anywhere it belongs better."}
               </p>
             </div>
             <div className="workflow-mode-toggle" role="tablist" aria-label="Import mode">
@@ -2711,7 +2655,7 @@ export default function App() {
                   <small>
                     {workflowMode === "pins"
                       ? "Search on the map, or import a file"
-                      : "Upload beginning and ending files"}
+                      : "Upload a route list"}
                   </small>
                 </div>
               </div>
@@ -2725,13 +2669,11 @@ export default function App() {
                 />
               ) : (
                 <RouteUploadPanel
-                  beginningName={routeUploadState.beginningName}
-                  endingName={routeUploadState.endingName}
+                  fileName={routeUploadState.fileName}
                   busy={routeUploadState.busy}
                   statusMessage={routeUploadState.message}
                   statusIsError={routeUploadState.error}
-                  onBeginningFile={(file) => handleRouteFile("beginning", file)}
-                  onEndingFile={(file) => handleRouteFile("ending", file)}
+                  onFile={handleRouteFile}
                 />
               )}
             </div>

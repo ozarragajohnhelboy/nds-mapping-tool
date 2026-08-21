@@ -2,6 +2,7 @@
 import io
 import json
 import zipfile
+from xml.sax.saxutils import escape
 
 import pytest
 from fastapi.testclient import TestClient
@@ -37,7 +38,20 @@ def client(tmp_path, monkeypatch, request):
     get_settings.cache_clear()
 
 
-def _simple_route_xlsx() -> bytes:
+def _xlsx_of(rows: list[list[str]]) -> bytes:
+    """The smallest workbook that holds these cells, as inline strings."""
+    columns = "ABCDEFGH"
+    sheet_rows = "".join(
+        "<row r=\"{}\">{}</row>".format(
+            index,
+            "".join(
+                f'<c r="{columns[column]}{index}" t="inlineStr"><is><t>'
+                f"{escape(value)}</t></is></c>"
+                for column, value in enumerate(row)
+            ),
+        )
+        for index, row in enumerate(rows, start=1)
+    )
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
         archive.writestr(
@@ -57,23 +71,29 @@ def _simple_route_xlsx() -> bytes:
         )
         archive.writestr(
             "xl/worksheets/sheet1.xml",
-            """<?xml version="1.0" encoding="UTF-8"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <sheetData>
-    <row r="1">
-      <c r="A1" t="inlineStr"><is><t>Street</t></is></c>
-      <c r="B1" t="inlineStr"><is><t>City</t></is></c>
-      <c r="C1" t="inlineStr"><is><t>State</t></is></c>
-    </row>
-    <row r="2">
-      <c r="A2" t="inlineStr"><is><t>Creek Rd &amp; CR 40</t></is></c>
-      <c r="B2" t="inlineStr"><is><t>Hyde Park</t></is></c>
-      <c r="C2" t="inlineStr"><is><t>NY</t></is></c>
-    </row>
-  </sheetData>
-</worksheet>""",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f"<sheetData>{sheet_rows}</sheetData></worksheet>",
         )
     return out.getvalue()
+
+
+def _simple_location_xlsx() -> bytes:
+    return _xlsx_of(
+        [
+            ["Street", "City", "State"],
+            ["Creek Rd & CR 40", "Hyde Park", "NY"],
+        ]
+    )
+
+
+def _route_list_xlsx() -> bytes:
+    return _xlsx_of(
+        [
+            ["Main Road", "Beginning", "Ending", "Custom_ID", "City", "State"],
+            ["Creek Rd", "East Dorsey Ln", "NY 9G", "821007", "Hyde Park", "NY"],
+        ]
+    )
 
 
 def test_health(client):
@@ -162,7 +182,7 @@ def test_parse_csv_endpoint_accepts_xlsx(client):
         files={
             "file": (
                 "locs.xlsx",
-                _simple_route_xlsx(),
+                _simple_location_xlsx(),
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
         },
@@ -179,31 +199,51 @@ def test_parse_csv_endpoint_rejects_an_unreadable_extension(client):
     assert ".csv" in response.json()["detail"]
 
 
-def test_parse_route_file_endpoint_accepts_xlsx(client):
-    xlsx_bytes = _simple_route_xlsx()
+def test_parse_route_file_endpoint_splits_a_row_into_its_two_ends(client):
     response = client.post(
         "/api/parse-route-file",
         files={
             "file": (
-                "beginning.xlsx",
-                xlsx_bytes,
+                "routes.xlsx",
+                _route_list_xlsx(),
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
         },
     )
 
     assert response.status_code == 200
-    assert response.json()["rows"] == [
+    assert response.json()["pairs"] == [
         {
-            "street": "Creek Rd & CR 40",
-            "city": "Hyde Park",
-            "state": "NY",
-            "address": "Creek Rd & CR 40, Hyde Park, NY",
-            "customId": "",
-            "lat": None,
-            "lon": None,
+            "beginning": {
+                "street": "Creek Rd & East Dorsey Ln",
+                "city": "Hyde Park",
+                "state": "NY",
+                "address": "Creek Rd & East Dorsey Ln, Hyde Park, NY",
+                "customId": "821007",
+                "lat": None,
+                "lon": None,
+            },
+            "ending": {
+                "street": "Creek Rd & NY 9G",
+                "city": "Hyde Park",
+                "state": "NY",
+                "address": "Creek Rd & NY 9G, Hyde Park, NY",
+                "customId": "821007",
+                "lat": None,
+                "lon": None,
+            },
         }
     ]
+
+
+def test_parse_route_file_endpoint_rejects_a_list_without_the_two_ends(client):
+    """A location list is not a route list, and is turned away as one."""
+    response = client.post(
+        "/api/parse-route-file",
+        files={"file": ("locs.csv", b"Street,City,State\nCreek Rd,Hyde Park,NY\n", "text/csv")},
+    )
+    assert response.status_code == 422
+    assert "Beginning and Ending" in response.json()["detail"]
 
 
 def test_generate_endpoint_returns_kmz(client):

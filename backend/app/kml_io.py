@@ -24,6 +24,10 @@
   label of the place rather than an address. Either layout may name a "Custom
   ID" column — the client's own reference for the location. A header row is
   skipped when detected.
+- A route list is the other kind of spreadsheet: (Main Road, Beginning, Ending,
+  Custom ID, City, State), one route per row rather than one point per row. It
+  comes out as beginning/ending pairs, each end named for the junction it is —
+  "Creek Rd & NY 9G" — and both carrying the row's city, state and client id.
 """
 from __future__ import annotations
 
@@ -32,14 +36,23 @@ import io
 import json
 import re
 import zipfile
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 from defusedxml.ElementTree import ParseError as XmlParseError
 from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
 from .constants import CAMERA_MARKER, DEFAULT_PATH_COLOR, KML_PATH_COLORS
-from .models import CsvRow, LatLon, MapCamera, MapPath, MapPolygon, PathColor, Pin
+from .models import (
+    CsvRow,
+    LatLon,
+    MapCamera,
+    MapPath,
+    MapPolygon,
+    PathColor,
+    Pin,
+    RoutePair,
+)
 
 # What makes the first row of a location list a header rather than a location.
 # The prepped layout's own headings are matched whole, so a "Real Estate Row"
@@ -85,6 +98,10 @@ _PATH_COLOR_BY_BGR = {value[2:8].lower(): key for key, value in KML_PATH_COLORS.
 
 class ParseError(ValueError):
     """Raised when an uploaded file cannot be parsed; message is user-facing."""
+
+
+# What one line of a spreadsheet turns into: a location, or a route's two ends.
+_Parsed = TypeVar("_Parsed", CsvRow, RoutePair)
 
 
 def _local(tag: str) -> str:
@@ -653,18 +670,104 @@ def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
     return rows
 
 
-def parse_csv_bytes(data: bytes) -> list[CsvRow]:
-    """Parse a CSV location list into geocodable rows."""
+def _junction(main_road: str, cross_street: str) -> str:
+    """What to call the point where a run's main road meets a cross street.
+
+    "Creek Rd & East Dorsey Ln" — the same "A & B" an analyst has always typed
+    into the Street column by hand, and what the geocoder wants for a junction.
+    A row that names only one of the two is left saying only that: half a
+    junction is still a place, and inventing the other half is not this
+    function's business.
+    """
+    if main_road and cross_street:
+        return f"{main_road} & {cross_street}"
+    return main_road or cross_street
+
+
+def _route_end(main_road: str, cross_street: str, city: str, state: str, custom_id: str) -> CsvRow:
+    """One end of a route, in the shape every location downstream is read in."""
+    street = _junction(main_road, cross_street)
+    return CsvRow(
+        street=street,
+        city=city,
+        state=state,
+        address=", ".join(part for part in (street, city, state) if part),
+        custom_id=custom_id,
+    )
+
+
+def _route_pairs(raw_rows: list[list[str]]) -> list[RoutePair]:
+    """Beginning/ending pairs out of a route list — one route per row.
+
+    The layout is (Main Road, Beginning, Ending, Custom ID, City, State): a row
+    per job, naming the road the count runs along and the two cross streets it
+    runs between. Both ends are therefore junctions *on the same road*, in the
+    same city, filed under the same client id — which is the whole reason the
+    two lists became one file. An id read here is the row's own, so it cannot
+    disagree with itself the way two separate files could.
+
+    Unlike a location list this one is headed or it is nothing: the columns are
+    six, none of them is where a location list would put it, and reading them
+    positionally out of an unheaded file would quietly build routes between
+    places nobody named. A file that doesn't say which column is which is
+    turned away instead.
+
+    Rows missing either end are skipped — a route needs two of them — as are
+    blank lines, which is what the trailing empty rows of an exported sheet are.
+    """
+    header = [cell.strip().lower() for cell in raw_rows[0]] if raw_rows else []
+    beginning_index = _named_index(header, "beginning", "begin", "start")
+    ending_index = _named_index(header, "ending", "end", "finish")
+    if beginning_index is None or ending_index is None:
+        raise ParseError(
+            "A route list needs Beginning and Ending columns. Expected headings: "
+            "Main Road, Beginning, Ending, Custom ID, City, State."
+        )
+    main_road_index = _named_index(header, "mainroad", "road", "street")
+    city_index = _named_index(header, "city")
+    state_index = _named_index(header, "state")
+    custom_id_index = _named_index(header, "customid")
+
+    pairs: list[RoutePair] = []
+    for raw in raw_rows[1:]:
+        beginning = _cell(raw, beginning_index)
+        ending = _cell(raw, ending_index)
+        if not (beginning and ending):
+            continue
+        main_road = _cell(raw, main_road_index)
+        city = _cell(raw, city_index)
+        state = _cell(raw, state_index)
+        custom_id = _custom_id(raw, custom_id_index)
+        pairs.append(
+            RoutePair(
+                beginning=_route_end(main_road, beginning, city, state, custom_id),
+                ending=_route_end(main_road, ending, city, state, custom_id),
+            )
+        )
+    return pairs
+
+
+def _csv_raw_rows(data: bytes) -> list[list[str]]:
+    """A CSV's cells, blank lines dropped, before any layout is read into them.
+
+    Shared by the two things a spreadsheet can be here — a list of locations and
+    a list of routes — because which one it is, is a question about the headings
+    on row 1, not about how the file is spelled on disk.
+    """
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError:
         text = data.decode("latin-1")
 
-    raw_rows = [
+    return [
         row for row in csv.reader(io.StringIO(text))
         if any(cell.strip() for cell in row)
     ]
-    return _location_rows(raw_rows)
+
+
+def parse_csv_bytes(data: bytes) -> list[CsvRow]:
+    """Parse a CSV location list into geocodable rows."""
+    return _location_rows(_csv_raw_rows(data))
 
 
 def _xlsx_text(elem: Any) -> str:
@@ -733,8 +836,8 @@ def _xlsx_cell_value(cell: Any, shared: list[str]) -> str:
     return raw.strip()
 
 
-def parse_xlsx_bytes(data: bytes) -> list[CsvRow]:
-    """Parse the first sheet of an XLSX location list into geocodable rows."""
+def _xlsx_raw_rows(data: bytes) -> list[list[str]]:
+    """The first sheet's cells, blank rows dropped. See _csv_raw_rows."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -758,14 +861,34 @@ def parse_xlsx_bytes(data: bytes) -> list[CsvRow]:
             values[index] = _xlsx_cell_value(cell, shared)
         if any(value.strip() for value in values):
             raw_rows.append(values)
-    return _location_rows(raw_rows)
+    return raw_rows
+
+
+def parse_xlsx_bytes(data: bytes) -> list[CsvRow]:
+    """Parse the first sheet of an XLSX location list into geocodable rows."""
+    return _location_rows(_xlsx_raw_rows(data))
 
 
 def parse_location_file(filename: str, data: bytes) -> list[CsvRow]:
     """Parse a CSV or XLSX location list into rows, in either layout."""
+    return _by_extension(filename, data, _location_rows, "location")
+
+
+def parse_route_file(filename: str, data: bytes) -> list[RoutePair]:
+    """Parse a CSV or XLSX route list into beginning/ending row pairs."""
+    return _by_extension(filename, data, _route_pairs, "route")
+
+
+def _by_extension(
+    filename: str,
+    data: bytes,
+    read: Callable[[list[list[str]]], list[_Parsed]],
+    kind: str,
+) -> list[_Parsed]:
+    """Read a spreadsheet with `read`, picking the reader off the extension."""
     lower = filename.lower()
     if lower.endswith(".csv"):
-        return parse_csv_bytes(data)
+        return read(_csv_raw_rows(data))
     if lower.endswith(".xlsx"):
-        return parse_xlsx_bytes(data)
-    raise ParseError("Unsupported location file type - please use .csv or .xlsx")
+        return read(_xlsx_raw_rows(data))
+    raise ParseError(f"Unsupported {kind} file type - please use .csv or .xlsx")
