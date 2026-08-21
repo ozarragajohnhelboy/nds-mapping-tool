@@ -20,9 +20,15 @@ from .constants import (
     REGIONS,
 )
 from .database import record_file_activity
-from .kml_io import ParseError, parse_location_file, parse_upload
+from .kml_io import ParseError, parse_location_file, parse_route_file, parse_upload
 from .kmz_builder import build_kmz
-from .models import GenerateRequest, ParseCsvResponse, ParseResponse, UsageEvent
+from .models import (
+    GenerateRequest,
+    ParseCsvResponse,
+    ParseResponse,
+    ParseRouteResponse,
+    UsageEvent,
+)
 from .reference_layer import ReferenceLayerError, get_layer
 
 router = APIRouter(prefix="/api")
@@ -215,13 +221,20 @@ async def parse_csv(request: Request, file: UploadFile = File(...)) -> ParseCsvR
     return response
 
 
-@router.post("/parse-route-file", response_model=ParseCsvResponse)
-async def parse_route_file(request: Request, file: UploadFile = File(...)) -> ParseCsvResponse:
-    """Parse a CSV/XLSX beginning or ending list into address rows for routing."""
+@router.post("/parse-route-file", response_model=ParseRouteResponse)
+async def parse_route_list(request: Request, file: UploadFile = File(...)) -> ParseRouteResponse:
+    """Parse a CSV/XLSX route list into the beginning/ending pairs to drive.
+
+    One row is one route: the road the count runs along, the cross street it
+    begins at, the cross street it ends at, and the Custom ID, City and State
+    both of those ends share. Each end comes back as an ordinary location row,
+    which is what the browser geocodes with the Maps JS SDK before asking the
+    routing service to drive between the two.
+    """
     data = await _read_limited(file)
     filename = _plain_filename(file.filename, "unnamed-route-file")
     try:
-        response = ParseCsvResponse(rows=parse_location_file(filename, data))
+        response = ParseRouteResponse(pairs=parse_route_file(filename, data))
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _record_file_activity(

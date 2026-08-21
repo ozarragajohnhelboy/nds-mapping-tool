@@ -281,6 +281,7 @@ supplied `X-Remote-User` header.
 | `GET /api/config` | Maps key **and all domain constants** (regions, ATR subtypes, pin colors, filename templates). The frontend renders from this, so those lists live in exactly one place: `backend/app/constants.py`. |
 | `POST /api/parse` | KMZ/KML upload → pins and an `upload` activity row. |
 | `POST /api/parse-csv` | CSV/XLSX location list → rows to drop pins on, and an `upload` activity row. |
+| `POST /api/parse-route-file` | CSV/XLSX route list (Main Road, Beginning, Ending, Custom\_ID, City, State) → one beginning/ending pair per row, and an `upload` activity row. |
 | `POST /api/generate` | Pins + region + filename → KMZ download and a `download` activity row. |
 | `POST /api/usage` | Anonymous usage ping (replaces the macro's never-configured Firebase logging). Stamped with the detected user when known. |
 | `GET /api/me` | Current Windows/AD profile. In `ntlm` mode this drives the quiet-first browser handshake; in `proxy` mode it reads the Kerberos-authenticated identity supplied by Apache. Returns account, display name, email, DN, groups and identity source. |
@@ -311,9 +312,20 @@ Everything the macro did, same rules, same output:
   the name the app builds: **`TMC-001 (ABC-12345)`**. The id tags the pin, it
   does not number it — the pin takes its place in the run like every other, so
   dragging its card up the list rewrites the `-001` and carries the id along
-  untouched. The column is optional; rows without one are plain `TMC-002`. Both
-  pin uploads and the beginning/ending route lists take the layout, alongside
-  (Street, City, State).
+  untouched. The column is optional; rows without one are plain `TMC-002`. Pin
+  uploads take this layout alongside (Street, City, State).
+- **Route lists are one file (Main Road, Beginning, Ending, Custom\_ID, City,
+  State):** a row is a whole route — the road the count runs along, the two
+  cross streets it runs between, and the client id, city and state both of
+  those ends share. Each end is built as the junction it is (`Creek Rd & NY
+  9G`) and geocoded like any other address, then the two are driven along the
+  streets and get an ATR pin at the middle of the drive. This replaced two
+  uploads — a beginning list and an ending list, paired by row number — which
+  left it to whoever built them to keep the two in step, and could hand one
+  route two different Custom IDs. A single row cannot disagree with itself.
+  Rows missing either cross street are skipped, as are the trailing blank rows
+  a spreadsheet export leaves behind. The columns may sit in any order, but the
+  file must name them: nothing here is read positionally.
 - **Per-pin delete** (v3 could only clear everything).
 - **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
 - Styled confirm dialogs and toasts instead of `window.confirm`; step-guided

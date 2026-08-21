@@ -104,12 +104,21 @@ describe("parseCsvFile", () => {
 });
 
 describe("parseRouteFile", () => {
-  it("posts to the route file endpoint and returns the rows", async () => {
-    const rows = [{ street: "A", city: "Hyde Park", state: "NY", address: "A, Hyde Park, NY" }];
-    authFetchMock.mockResolvedValue(jsonResponse({ rows }));
-    const file = new File(["street,city,state"], "beginning.csv", { type: "text/csv" });
+  it("posts to the route file endpoint and returns the pairs", async () => {
+    const end = (street: string) => ({
+      street,
+      city: "Hyde Park",
+      state: "NY",
+      address: `${street}, Hyde Park, NY`,
+      customId: "821007",
+      lat: null,
+      lon: null,
+    });
+    const pairs = [{ beginning: end("Creek Rd & East Dorsey Ln"), ending: end("Creek Rd & NY 9G") }];
+    authFetchMock.mockResolvedValue(jsonResponse({ pairs }));
+    const file = new File(["Main Road,Beginning,Ending"], "routes.csv", { type: "text/csv" });
 
-    await expect(parseRouteFile(file)).resolves.toEqual({ rows });
+    await expect(parseRouteFile(file)).resolves.toEqual({ pairs });
     expect(authFetchMock.mock.calls[0][0]).toBe("/api/parse-route-file");
   });
 });

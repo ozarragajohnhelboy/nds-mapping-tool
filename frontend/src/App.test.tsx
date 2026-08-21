@@ -17,6 +17,7 @@ vi.mock("./api", () => ({
   fetchReferenceLayer: vi.fn(async () => null),
   parseFile: vi.fn(),
   parseCsvFile: vi.fn(),
+  parseRouteFile: vi.fn(),
   generateKmz: vi.fn(),
   postUsage: vi.fn(),
 }));
@@ -30,7 +31,13 @@ vi.mock("./maps", () => ({
   }),
 }));
 
-import { fetchConfig, fetchReferenceLayer, parseCsvFile, parseFile } from "./api";
+import {
+  fetchConfig,
+  fetchReferenceLayer,
+  parseCsvFile,
+  parseFile,
+  parseRouteFile,
+} from "./api";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -950,5 +957,96 @@ describe("camera labels", () => {
     // it are still the only way to edit what those cameras are called.
     await importFile(2, 0);
     expect(screen.getByRole("button", { name: /Show cameras \(2\)/ })).toBeInTheDocument();
+  });
+});
+
+/**
+ * The routes workflow takes one file now, not two.
+ *
+ * A route list holds both ends of every route on one line — the road, both
+ * cross streets, and the id, city and state they share — so there is nothing
+ * left to pair a second upload against. These drive the real sidebar: the
+ * button that is there, and what the app says when the list it is handed is not
+ * one it can drive.
+ */
+describe("route list upload", () => {
+  beforeEach(renderApp);
+
+  const end = (street: string): CsvRow => ({
+    street,
+    city: "Hyde Park",
+    state: "NY",
+    address: `${street}, Hyde Park, NY`,
+    customId: "821007",
+    lat: null,
+    lon: null,
+  });
+  const onePair = {
+    beginning: end("Creek Rd & East Dorsey Ln"),
+    ending: end("Creek Rd & NY 9G"),
+  };
+
+  /** The route panel is behind the Routes tab; the pins upload owns the sidebar
+   *  until somebody switches. */
+  async function openRoutes(): Promise<void> {
+    await userEvent.setup().click(screen.getByRole("tab", { name: "Routes" }));
+    await screen.findByText("Route list");
+  }
+
+  const routeInput = () => document.querySelector<HTMLInputElement>('input[accept=".csv,.xlsx"]')!;
+
+  it("offers a single upload, not a beginning and an ending", async () => {
+    await openRoutes();
+    expect(screen.getByText("Upload route list")).toBeInTheDocument();
+    expect(screen.queryByText("Beginning")).not.toBeInTheDocument();
+    expect(screen.queryByText("Ending")).not.toBeInTheDocument();
+    expect(document.querySelectorAll('input[accept=".csv,.xlsx"]')).toHaveLength(1);
+  });
+
+  it("says which columns it wants before anything is uploaded", async () => {
+    await openRoutes();
+    expect(
+      screen.getByText(/Main Road, Beginning, Ending, Custom ID, City, State/),
+    ).toBeInTheDocument();
+  });
+
+  /** The input's `accept` keeps most of these out of the dialog in the first
+   *  place. Set on the input directly — as a drop, or a browser that does not
+   *  enforce accept, would — to reach the guard that is actually load-bearing. */
+  it("turns away a file that is not a spreadsheet without asking the server", async () => {
+    await openRoutes();
+    fireEvent.change(routeInput(), { target: { files: [new File(["<kml/>"], "study.kml")] } });
+
+    expect(await screen.findByText(/please use .csv or .xlsx/)).toBeInTheDocument();
+    expect(parseRouteFile).not.toHaveBeenCalled();
+  });
+
+  /** A list whose rows never carry both cross streets parses to no routes at
+   *  all — which is a thing to go and fix in the file, so it is said plainly. */
+  it("reports a list that holds no drivable rows", async () => {
+    vi.mocked(parseRouteFile).mockResolvedValue({ pairs: [] });
+    await openRoutes();
+    await userEvent.setup().upload(routeInput(), new File(["Main Road"], "routes.csv"));
+
+    expect(await screen.findByText(/No routes found/)).toBeInTheDocument();
+  });
+
+  /** Every end of a route list is an address, so the import cannot start
+   *  without the geocoder — and says so rather than failing row by row. */
+  it("holds off when Google Maps has not loaded", async () => {
+    vi.mocked(parseRouteFile).mockResolvedValue({ pairs: [onePair] });
+    await openRoutes();
+    await userEvent.setup().upload(routeInput(), new File(["Main Road"], "routes.csv"));
+
+    expect(await screen.findByText(/Google Maps isn't available yet/)).toBeInTheDocument();
+    expect(vi.mocked(parseRouteFile).mock.calls[0][0].name).toBe("routes.csv");
+  });
+
+  it("names the file it is working from", async () => {
+    vi.mocked(parseRouteFile).mockResolvedValue({ pairs: [onePair] });
+    await openRoutes();
+    await userEvent.setup().upload(routeInput(), new File(["Main Road"], "routes.csv"));
+
+    expect(await screen.findByText("routes.csv")).toBeInTheDocument();
   });
 });

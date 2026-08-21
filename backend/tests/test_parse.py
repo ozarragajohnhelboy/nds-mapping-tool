@@ -1,5 +1,6 @@
 import io
 import zipfile
+from xml.sax.saxutils import escape
 
 import pytest
 
@@ -8,6 +9,7 @@ from app.kml_io import (
     parse_csv_bytes,
     parse_kml_text,
     parse_location_file,
+    parse_route_file,
     parse_upload,
     parse_xlsx_bytes,
 )
@@ -592,3 +594,165 @@ def test_parse_location_file_routes_both_layouts_by_extension():
     assert parse_location_file("prepped.xlsx", make_coordinates_xlsx())[0].lat == 39.618748
     with pytest.raises(ParseError):
         parse_location_file("prepped.txt", COORDINATES_CSV)
+
+
+# ── Route lists ─────────────────────────────────────────────────────────────
+# One row per route rather than one per point: the road the count runs along,
+# the two cross streets it runs between, and the id, city and state both of
+# those ends share. Splitting a row into its two ends is all this layout asks
+# for — from there an end is an ordinary location like any other.
+
+ROUTE_CSV = (
+    b"Main Road,Beginning,Ending ,Custom_ID,City,State\n"
+    b"Creek Rd,East Dorsey Ln,NY 9G,821007,Hyde Park,NY\n"
+    b"Lime Kiln Rd,I 84 Overpass,NY 52,821014,East Fishkill,NY\n"
+)
+
+
+def make_xlsx_of(rows: list[list[str]]) -> bytes:
+    """The smallest workbook holding these cells, written as inline strings."""
+    columns = "ABCDEFGH"
+    sheet_rows = "".join(
+        '<row r="{}">{}</row>'.format(
+            index,
+            "".join(
+                f'<c r="{columns[column]}{index}" t="inlineStr"><is><t>'
+                f"{escape(value)}</t></is></c>"
+                for column, value in enumerate(row)
+            ),
+        )
+        for index, row in enumerate(rows, start=1)
+    )
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(
+            "[Content_Types].xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>""",
+        )
+        archive.writestr(
+            "xl/workbook.xml",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>""",
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>""",
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f"<sheetData>{sheet_rows}</sheetData></worksheet>",
+        )
+    return out.getvalue()
+
+
+def make_route_xlsx() -> bytes:
+    """The same two routes as ROUTE_CSV, as a workbook."""
+    return make_xlsx_of(
+        [
+            ["Main Road", "Beginning", "Ending", "Custom_ID", "City", "State"],
+            ["Creek Rd", "East Dorsey Ln", "NY 9G", "821007", "Hyde Park", "NY"],
+            ["Lime Kiln Rd", "I 84 Overpass", "NY 52", "821014", "East Fishkill", "NY"],
+        ]
+    )
+
+
+def test_route_row_becomes_two_junctions_on_the_same_road():
+    pairs = parse_route_file("routes.csv", ROUTE_CSV)
+    assert len(pairs) == 2
+    pair = pairs[0]
+    beginning, ending = pair.beginning, pair.ending
+    assert beginning.street == "Creek Rd & East Dorsey Ln"
+    assert ending.street == "Creek Rd & NY 9G"
+    assert beginning.address == "Creek Rd & East Dorsey Ln, Hyde Park, NY"
+    assert ending.address == "Creek Rd & NY 9G, Hyde Park, NY"
+
+
+def test_both_ends_of_a_route_share_the_rows_city_state_and_id():
+    """The one fact two separate files could contradict each other about."""
+    pair = parse_route_file("routes.csv", ROUTE_CSV)[1]
+    beginning, ending = pair.beginning, pair.ending
+    assert (beginning.city, beginning.state) == ("East Fishkill", "NY")
+    assert (ending.city, ending.state) == ("East Fishkill", "NY")
+    assert beginning.custom_id == ending.custom_id == "821014"
+
+
+def test_route_ends_are_geocoded_rather_than_taken_at_their_word():
+    """Nothing in this layout says where a junction is, so both ends go looking."""
+    pair = parse_route_file("routes.csv", ROUTE_CSV)[0]
+    beginning, ending = pair.beginning, pair.ending
+    assert (beginning.lat, beginning.lon) == (None, None)
+    assert (ending.lat, ending.lon) == (None, None)
+
+
+@pytest.mark.parametrize("heading", ["Main Road", "MAIN ROAD", "main_road", "Road", "Street"])
+def test_the_main_road_column_is_read_however_it_is_spelled(heading):
+    data = f"{heading},Beginning,Ending,City,State\nCreek Rd,Cream St,Cottage Rd,Poughkeepsie,NY\n"
+    pairs = parse_route_file("routes.csv", data.encode())
+    assert pairs[0].beginning.street == "Creek Rd & Cream St"
+
+
+def test_route_columns_can_sit_in_any_order():
+    data = (
+        b"State,Ending,Custom ID,City,Beginning,Main Road\n"
+        b"NY,Old Hopewell Rd,821024,Wappinger,NY 82,All Angels Hill Rd\n"
+    )
+    pair = parse_route_file("routes.csv", data)[0]
+    beginning, ending = pair.beginning, pair.ending
+    assert beginning.street == "All Angels Hill Rd & NY 82"
+    assert ending.street == "All Angels Hill Rd & Old Hopewell Rd"
+    assert beginning.custom_id == "821024"
+
+
+def test_a_route_without_a_main_road_is_named_by_its_cross_streets_alone():
+    """Half a junction is still a place; the row is not thrown away over it."""
+    data = b"Main Road,Beginning,Ending,City,State\n,Cream St,Cottage Rd,Poughkeepsie,NY\n"
+    pair = parse_route_file("routes.csv", data)[0]
+    beginning, ending = pair.beginning, pair.ending
+    assert (beginning.street, ending.street) == ("Cream St", "Cottage Rd")
+
+
+def test_rows_missing_an_end_are_skipped():
+    """A route needs two ends. One end is a location, and belongs in that upload."""
+    data = (
+        b"Main Road,Beginning,Ending,City,State\n"
+        b"Creek Rd,Cream St,,Poughkeepsie,NY\n"
+        b"Creek Rd,,Cottage Rd,Poughkeepsie,NY\n"
+        b"Creek Rd,Pendell Rd,Cottage Rd,Poughkeepsie,NY\n"
+    )
+    pairs = parse_route_file("routes.csv", data)
+    assert [pair.beginning.street for pair in pairs] == ["Creek Rd & Pendell Rd"]
+
+
+def test_the_trailing_blank_rows_of_an_exported_sheet_are_ignored():
+    assert len(parse_route_file("routes.csv", ROUTE_CSV + b",,,,,\n" * 40)) == 2
+
+
+def test_a_list_that_names_no_ends_is_not_a_route_list():
+    """Reading an unheaded file positionally would build routes between places
+    nobody named, so a file that doesn't say which column is which is refused."""
+    with pytest.raises(ParseError, match="Beginning and Ending"):
+        parse_route_file("routes.csv", b"Street,City,State\nCreek Rd,Hyde Park,NY\n")
+
+
+def test_an_empty_route_file_is_not_a_route_list_either():
+    with pytest.raises(ParseError, match="Beginning and Ending"):
+        parse_route_file("routes.csv", b"")
+
+
+def test_parse_route_file_routes_both_spreadsheet_kinds_by_extension():
+    assert parse_route_file("routes.csv", ROUTE_CSV)[0].beginning.city == "Hyde Park"
+    assert parse_route_file("routes.xlsx", make_route_xlsx())[0].beginning.city == "Hyde Park"
+    with pytest.raises(ParseError, match="route file type"):
+        parse_route_file("routes.txt", ROUTE_CSV)

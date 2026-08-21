@@ -8,6 +8,7 @@ import type {
   MapPolygon,
   Pin,
   ReferenceLayer,
+  RoutePair,
   ServerCamera,
   ServerPath,
   ServerPin,
@@ -71,7 +72,8 @@ export async function parseCsvFile(file: File): Promise<{ rows: CsvRow[] }> {
   return response.json();
 }
 
-export async function parseRouteFile(file: File): Promise<{ rows: CsvRow[] }> {
+/** A route list — one row per route — as the beginning/ending pairs to drive. */
+export async function parseRouteFile(file: File): Promise<{ pairs: RoutePair[] }> {
   const form = new FormData();
   form.append("file", file);
   const response = await authFetch("/api/parse-route-file", { method: "POST", body: form });

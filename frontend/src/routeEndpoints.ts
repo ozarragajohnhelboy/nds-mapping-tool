@@ -3,12 +3,12 @@
  *
  * ── Pulling shared endpoints apart ────────────────────────────────────────
  *
- * A route list pairs a beginning row with an ending row by row number, and the
- * same junction turns up in both columns all the time — pair 8 begins where
- * pair 9 ends. Both rows geocode from the same "street, city, state" string, so
- * Google hands back the same coordinate twice and the two pins land on the very
- * same spot: one icon, one label, one clickable marker, and nothing on the map
- * to say that two routes meet there.
+ * A route list gives every row a beginning and an ending, and the same junction
+ * turns up as both all the time — row 8 begins where row 9 ends. Both ends
+ * geocode from the same "street, city, state" string, so Google hands back the
+ * same coordinate twice and the two pins land on the very same spot: one icon,
+ * one label, one clickable marker, and nothing on the map to say that two
+ * routes meet there.
  *
  * So endpoints that share a location are fanned onto a small circle around it.
  * Each keeps its own pin, its own name and its own click — here *and* in the
@@ -34,8 +34,8 @@ const METRES_PER_DEGREE = 111_320;
  *
  * Identical address strings geocode to identical coordinates, so nearly every
  * shared junction is an exact tie. The tolerance is here for the ones that
- * aren't: one junction spelled two ways across the two files ("CR 100 (Creek
- * Rd) & Cream St, Hyde Park:Poughkeepsie" against the same corner filed under
+ * aren't: one junction spelled two ways down the list ("CR 100 (Creek Rd) &
+ * Cream St, Hyde Park:Poughkeepsie" against the same corner filed under
  * "Poughkeepsie" alone) can come back a metre or two off and would still stack.
  */
 export const COINCIDENT_METRES = 5;
@@ -87,7 +87,7 @@ function offsetBy(origin: LatLon, metres: number, bearing: number): LatLon {
  * lies within COINCIDENT_METRES of, and anchors a new group otherwise. Matching
  * against the anchor rather than the nearest member is what stops a line of
  * endpoints four metres apart from chaining into one runaway group. Input order
- * is import order, so the same two files always lay out the same way.
+ * is import order, so the same list always lays out the same way.
  */
 export function spreadCoincidentEndpoints(endpoints: LatLon[]): SpreadEndpoints {
   const anchors: LatLon[] = [];
