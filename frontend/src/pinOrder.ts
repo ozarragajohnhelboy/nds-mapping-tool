@@ -4,10 +4,12 @@
  * The list is kept sorted by each pin's visible "-NNN" number, but a manual
  * drag overrides that: dragging reorders the pins and rewrites their numbers so
  * the drag order becomes the numbering. Numbers are owned per pin (`Pin.seq`),
- * so a delete or an import can leave gaps in the run.
+ * so an import can bring gap numbers of its own in with it — but a delete never
+ * leaves one behind: the group it emptied a slot in closes up (closeSeqGaps),
+ * so the run always reads 001, 002, 003 down the list.
  *
  * A pin carrying the client's own Custom ID takes part like any other: the id
- * is a tag on its name — "TMC-001 (ABC-12345)" — not its number, so dragging it
+ * is a tag on its name — "TMC-001 ABC-12345" — not its number, so dragging it
  * up the list renumbers it to TMC-002 and carries the id along untouched.
  *
  * Typing a number into a pin's export name is the same gesture as dragging it
@@ -15,7 +17,7 @@
  * displaces shift to close the gap, rather than two pins wearing one number.
  */
 import type { MapCamera, Pin, PinType } from "./types";
-import { buildNames, seqInName, visibleSeq, withSeqInName } from "./naming";
+import { buildNames, visibleSeq, withSeqInName } from "./naming";
 
 const TYPES: PinType[] = ["TMC", "ATR", "OTHER", "SOURCE"];
 
@@ -69,6 +71,40 @@ export function renumberByOrder(pins: Pin[]): Pin[] {
 }
 
 /**
+ * Close the gaps a delete leaves in one or more type groups: the pins still
+ * standing are renumbered 1..n within their group, in list order, and the
+ * "-NNN" in any manual name override is rewritten to match.
+ *
+ * The run has to read straight down the list wherever it is picked up, so a
+ * number is a position in the run rather than a name the pin keeps. Delete the
+ * third of Route 1's ATR pins and Route 2's ATR-004 becomes ATR-003 — the count
+ * carries on across the routes without a hole where the deleted pin stood.
+ *
+ * Only the groups named take part, so deleting an ATR never renumbers the TMCs
+ * — including the gap numbers an import deliberately preserved (see seedSeqs).
+ *
+ * Returns the array it was given when every pin already stood at its number,
+ * which is what tells `commit` there is no step to record.
+ */
+export function closeSeqGaps(pins: Pin[], types: PinType[]): Pin[] {
+  const affected = new Set(types);
+  if (affected.size === 0) return pins;
+  const counters = zeroPerType();
+  let changed = false;
+  const next = pins.map((p) => {
+    if (!affected.has(p.type)) return p;
+    const seq = (counters[p.type] += 1);
+    if (seq === p.seq) return p;
+    changed = true;
+    const nameOverride = p.nameOverride.trim()
+      ? withSeqInName(p.nameOverride, seq)
+      : p.nameOverride;
+    return { ...p, seq, nameOverride };
+  });
+  return changed ? next : pins;
+}
+
+/**
  * Assign each pin a seq taken from its current visible number (so imported gap
  * numbers survive), falling back to its position within the type group. Unlike
  * renumberByOrder this never rewrites an override — it only seeds seq.
@@ -85,8 +121,9 @@ export function seedSeqs(pins: Pin[]): Pin[] {
 /**
  * The next free sequence number for a new pin of the given type.
  *
- * One past the highest already in that group, so a delete's gap stays a gap and
- * a new pin lands at the end of the run rather than on top of a number.
+ * One past the highest already in that group, so a new pin lands at the end of
+ * the run rather than on top of a number an imported gap has left standing
+ * above it.
  */
 export function nextSeq(pins: Pin[], type: PinType): number {
   const max = pins.reduce((m, p) => (p.type === type ? Math.max(m, p.seq ?? 0) : m), 0);
@@ -136,6 +173,12 @@ export function commitNumbers(pins: Pin[]): Pin[] {
  *
  * Editing anything else about the name — or retyping the number a pin already
  * has — leaves the order (and any gaps in the numbering) untouched.
+ *
+ * A number past the end of the run is not a move at all: it is left alone. Ten
+ * ATR pins and a name edited to read "ATR-821007" is somebody's own reference
+ * for the junction, or a half-finished edit — not a request to send that pin to
+ * the bottom of the list and shuffle the other nine up. Clamping it to the last
+ * slot is a silent reordering of the whole run off a number nobody typed.
  */
 export function applyTypedNumber(pins: Pin[], id: string): Pin[] {
   const index = pins.findIndex((p) => p.id === id);
@@ -150,7 +193,9 @@ export function applyTypedNumber(pins: Pin[], id: string): Pin[] {
     if (p.type === pins[index].type) slots.push(i);
   });
   const from = slots.indexOf(index);
-  const to = Math.max(0, Math.min(typed - 1, slots.length - 1));
+  const to = typed - 1;
+  // Not a slot this run has: see above — left where it stands.
+  if (to < 0 || to >= slots.length) return pins;
   // Already in the slot it asked for: nothing moves, but the run still
   // renumbers so the typed number is the one the pin ends up wearing.
   if (to === from) return renumberByOrder(pins);
@@ -174,15 +219,22 @@ export function applyTypedNumber(pins: Pin[], id: string): Pin[] {
  * Only the number is rewritten, so a camera named something of the analyst's own
  * keeps that name and only its digits follow. A camera belonging to no pin — one
  * placed on an empty map, one uploaded in a client's file — is never touched.
+ *
+ * The number is the one the pin *visibly* wears (visibleSeq), not any digits its
+ * name happens to contain: a pin still called "Bon Air St 821007" is showing the
+ * client's reference, not offering to be pin 821007, and a camera filed under it
+ * by that would be filed under nothing anyone can find.
  */
 export function followPinNumbers(pins: Pin[], cameras: MapCamera[]): MapCamera[] {
   if (cameras.length === 0) return cameras;
   const names = buildNames(pins);
-  const seqByPin = new Map(pins.map((p, i) => [p.id, seqInName(names[i])]));
+  const seqByPin = new Map(pins.map((p, i) => [p.id, visibleSeq(p, names[i])]));
   let changed = false;
   const next = cameras.map((camera) => {
-    // A pin that has since been deleted leaves its camera as it stands: the
-    // numbers a delete leaves behind are sticky, so nothing has taken it over.
+    // A pin that has since been deleted leaves its camera as it stands. There
+    // is no pin left to take a number from, and the camera is a real piece of
+    // equipment at a real spot — the analyst decides what it is filed under
+    // now, by typing its label, rather than the app guessing a neighbour.
     const seq = camera.pinId ? seqByPin.get(camera.pinId) : null;
     if (seq == null) return camera;
     const name = withSeqInName(camera.name, seq);

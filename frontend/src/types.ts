@@ -49,7 +49,7 @@ export interface Pin {
   label: string;
   /** The client's own reference for this location, from the "Custom ID" column
    *  of an uploaded location list. When set it follows the app's own number in
-   *  brackets — "TMC-001 (ABC-12345)" — tagging the pin without numbering it,
+   *  after a space — "TMC-001 ABC-12345" — tagging the pin without numbering it,
    *  so reordering the list still renumbers it. Empty for everything else. */
   customId: string;
   /** The pin's number within its type group (the "-NNN" in the export name).

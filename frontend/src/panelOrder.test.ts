@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildNames } from "./naming";
-import { nextSeq, renumberByOrder } from "./pinOrder";
+import { closeSeqGaps, nextSeq, renumberByOrder } from "./pinOrder";
 import {
   moveEntry,
   moveWithinRoute,
@@ -248,7 +248,7 @@ describe("a route's next counter", () => {
     expect(nextRouteSeq([], route("Route 001", []))).toBeNull();
   });
 
-  /* A route imported with the client's Custom ID stands at "ATR-001 (821007)" —
+  /* A route imported with the client's Custom ID stands at "ATR-001 821007" —
    * the app's number with their id bracketed after it — so it has a run to
    * continue like every other route, and "Add ATR Pin" follows it. */
   it("follows the run for a route whose pin is tagged with a Custom ID", () => {
@@ -256,7 +256,7 @@ describe("a route's next counter", () => {
     const other = pin({ customId: "821014" });
     const routes = [route("Route 001", [tagged]), route("Route 002", [other])];
     const pins = renumberByOrder([tagged, other]);
-    expect(buildNames(pins)).toEqual(["ATR-001 (821007)", "ATR-002 (821014)"]);
+    expect(buildNames(pins)).toEqual(["ATR-001 821007", "ATR-002 821014"]);
     expect(nextRouteSeq(pins, routes[0])).toBe(2);
     expect(nextRouteSeq(pins, routes[1])).toBe(3);
     expect(nextSeq(pins, "ATR")).toBe(3);
@@ -268,5 +268,64 @@ describe("a route's next counter", () => {
     expect(routeInsertIndex(pins, routes[1])).toBe(3);
     // Nothing to stand after: it joins the end of the list.
     expect(routeInsertIndex(pins, route("Route 004", []))).toBe(pins.length);
+  });
+});
+
+/**
+ * The ATR count runs across the whole map, not per route: Route 1 counts 001,
+ * 002, 003 and Route 2 carries on at 004. So a delete anywhere in that run has
+ * to be felt everywhere below it — a hole in the numbering is a question for
+ * whoever opens the export, and the analyst should not have to drag the cards
+ * about to close one.
+ */
+describe("deleting an ATR pin closes the run up across every route", () => {
+  /** The reported map: Route 1 with three counters, Route 2 with one. */
+  function twoRoutes() {
+    const [a, b, c] = [pin({ seq: 1 }), pin({ seq: 2 }), pin({ seq: 3 })];
+    const d = pin({ seq: 4 });
+    const routes = [route("Route 001", [a, b, c]), route("Route 002", [d])];
+    return { pins: [a, b, c, d], routes, a, b, c, d };
+  }
+
+  it("starts out counting on from one route to the next", () => {
+    const { pins, routes } = twoRoutes();
+    expect(listOf(pins, routes)).toEqual([
+      "Route 001 [ATR-001, ATR-002, ATR-003]",
+      "Route 002 [ATR-004]",
+    ]);
+  });
+
+  it("pulls Route 2 back to ATR-003 when Route 1 loses its last counter", () => {
+    const { pins, routes, c } = twoRoutes();
+    const left = closeSeqGaps(
+      pins.filter((p) => p.id !== c.id),
+      ["ATR"],
+    );
+    expect(listOf(left, routes)).toEqual([
+      "Route 001 [ATR-001, ATR-002]",
+      "Route 002 [ATR-003]",
+    ]);
+  });
+
+  it("closes the run up from the middle when ATR-002 goes instead", () => {
+    const { pins, routes, b } = twoRoutes();
+    const left = closeSeqGaps(
+      pins.filter((p) => p.id !== b.id),
+      ["ATR"],
+    );
+    expect(listOf(left, routes)).toEqual([
+      "Route 001 [ATR-001, ATR-002]",
+      "Route 002 [ATR-003]",
+    ]);
+  });
+
+  it("hands the next new pin the number the run now ends on", () => {
+    const { pins, c } = twoRoutes();
+    const left = closeSeqGaps(
+      pins.filter((p) => p.id !== c.id),
+      ["ATR"],
+    );
+    // 004, not 005: nothing is left standing at a number above the run.
+    expect(nextSeq(left, "ATR")).toBe(4);
   });
 });

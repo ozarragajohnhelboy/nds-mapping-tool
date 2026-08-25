@@ -21,7 +21,15 @@ import {
   type MapDoc,
 } from "./history";
 import { loadGoogleMaps } from "./maps";
-import { buildAppNames, buildNames, countByType, pad, seqInName } from "./naming";
+import {
+  buildAppNames,
+  buildNames,
+  countByType,
+  pad,
+  seqInName,
+  visibleSeq,
+  withCustomId,
+} from "./naming";
 import { isPricingDistanceStale, measurePricingDistance } from "./pricingDistance";
 import {
   routeStopPositions,
@@ -31,6 +39,7 @@ import {
 import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
 import {
   applyTypedNumber,
+  closeSeqGaps,
   commitNumbers,
   followPinNumbers,
   nextSeq,
@@ -275,7 +284,7 @@ function coordinateName(at: LatLon): string {
  * A pin for one row of an uploaded location list.
  *
  * TMC, like every location dropped from a list, and carrying the client's own
- * id when their file gave one — which tags it "TMC-001 (ABC-12345)" without
+ * id when their file gave one — which tags it "TMC-001 ABC-12345" without
  * taking it out of the app's numbering. `name` is what the row turned out to be
  * called: the Location cell of a prepped row, or the address the geocoder
  * resolved an address row to.
@@ -324,7 +333,7 @@ function pairCustomId(pair: RoutePair): string {
  * placed it.
  *
  * Given the client's id for the route where their list carries one, which tags
- * it alongside its number — ATR-001 (821007) rather than ATR-001.
+ * it alongside its number — ATR-001 821007 rather than ATR-001.
  */
 function routeMidPin(
   at: LatLon,
@@ -564,7 +573,7 @@ export function nearestNumberedPin(
   let bestMetres = Infinity;
   for (let index = 0; index < pins.length; index++) {
     const pin = pins[index];
-    const number = seqInName(names[index] ?? "");
+    const number = visibleSeq(pin, names[index] ?? "");
     if (number === null || (seq !== undefined && number !== seq)) continue;
     const metres = flatDistance(at, pin);
     if (metres < bestMetres) {
@@ -1422,17 +1431,26 @@ export default function App() {
   const deletePin = (id: string) => {
     const pin = pins.find((p) => p.id === id);
     if (!pin) return;
-    // Numbers are sticky, so a delete leaves that number's slot empty rather
-    // than renumbering the rest — drag a pin to renumber cleanly.
+    // The run closes up behind it: every remaining pin of that study type is
+    // renumbered 1..n down the list, across every route, so deleting the third
+    // of Route 1's counters pulls Route 2's ATR-004 back to ATR-003. A number
+    // is the pin's place in the run, not a name it keeps, and a run with a hole
+    // in it is a question for whoever opens the export. Only that type is
+    // touched, so deleting an ATR leaves the TMC numbering alone.
     //
     // A route this pin stood on loses that stop, and the pins still on it take
     // up the slots the smaller number divides into — one of three deleted
     // leaves the other two at the thirds. A route down to no stops at all keeps
     // its dots and its line: it stays the working drawing it always was, and
     // now exports nothing.
-    commit(`deleting ${pinName(id)}`, (d) => {
+    commitPins(`deleting ${pinName(id)}`, (d) => {
+      const gone = d.pins.find((p) => p.id === id);
+      if (!gone) return d;
       const host = d.routes.find((route) => route.stops.some((stop) => stop.pinId === id));
-      const dropped = withPins(d, d.pins.filter((p) => p.id !== id));
+      const dropped = withPins(
+        d,
+        closeSeqGaps(d.pins.filter((p) => p.id !== id), [gone.type]),
+      );
       if (!host) return dropped;
       return reshapeRoute(dropped, host.id, (route) => ({
         ...route,
@@ -1473,12 +1491,34 @@ export default function App() {
   // should occupy, so it moves there and the pins it displaces shift along to
   // close the gap — the same outcome as dragging the card to that position.
   //
+  // The client's Custom ID is written back onto the typed name first. It is
+  // their reference for the junction rather than part of the name anybody is
+  // choosing, so a rename must not be able to lose it — and settling it into
+  // the override here, rather than only in the built name, is what leaves the
+  // field showing the name the pin actually exports under.
+  //
   // Carries the same coalesce key as typing in that field, so the move folds
   // into the edit that asked for it instead of costing a second undo press.
   const commitPinNumbers = (id: string) => {
-    commitPins(`editing ${pinName(id)}`, (d) => withPins(d, applyTypedNumber(d.pins, id)), {
-      coalesceKey: `field:${id}:nameOverride`,
-    });
+    commitPins(
+      `editing ${pinName(id)}`,
+      (d) => {
+        const index = d.pins.findIndex((p) => p.id === id);
+        if (index < 0) return d;
+        const pin = d.pins[index];
+        const settled = withCustomId(pin.nameOverride, pin);
+        // Rebuilt only when the id actually had to go back on, so a blur that
+        // changed nothing hands the document straight back and costs no undo
+        // press — the same bargain applyTypedNumber makes below.
+        let pins = d.pins;
+        if (settled !== pin.nameOverride) {
+          pins = [...d.pins];
+          pins[index] = { ...pin, nameOverride: settled };
+        }
+        return withPins(d, applyTypedNumber(pins, id));
+      },
+      { coalesceKey: `field:${id}:nameOverride` },
+    );
   };
 
   // Pan + zoom the map to a single pin (with an arrival pulse), so a freshly
@@ -1607,15 +1647,27 @@ export default function App() {
   // it. Those pins are the only part of it the export would have carried, so
   // leaving them behind would quietly turn "remove this route" into "keep the
   // study points, lose the reason for them". Undo brings all of it back.
+  //
+  // The whole block of numbers goes with them, and what is left closes up the
+  // same way a single delete does — a middle route removed does not leave the
+  // routes below it counting on from a number nothing wears any more.
   const deleteRoute = (routeId: string) => {
     const route = routes.find((r) => r.id === routeId);
     if (!route) return;
     const standing = new Set(route.stops.map((stop) => stop.pinId));
-    commit(`deleting ${route.name}`, (d) => ({
-      ...d,
-      pins: standing.size ? d.pins.filter((pin) => !standing.has(pin.id)) : d.pins,
-      routes: d.routes.filter((r) => r.id !== routeId),
-    }));
+    commitPins(`deleting ${route.name}`, (d) => {
+      const gone = d.pins.filter((pin) => standing.has(pin.id));
+      return {
+        ...d,
+        pins: gone.length
+          ? closeSeqGaps(
+              d.pins.filter((pin) => !standing.has(pin.id)),
+              gone.map((pin) => pin.type),
+            )
+          : d.pins,
+        routes: d.routes.filter((r) => r.id !== routeId),
+      };
+    });
     toast("info", `Removed ${route.name}.`);
   };
 

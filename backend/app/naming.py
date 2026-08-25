@@ -1,7 +1,10 @@
 """Pin display-name builder — port of buildName() from mapping_tool_v3.0.html.
 
 Rules (unchanged from v3, plus the v4 name override):
-- A non-blank name_override is used verbatim and short-circuits every rule below.
+- A non-blank name_override is used verbatim and short-circuits every rule
+  below, except that the client's Custom ID is put back on the end of it when
+  the typed name is not already carrying it: an id is their reference for the
+  location, not part of the name anyone is choosing, so a rename cannot lose it.
 - A pin from a client's file keeps that file's name (source_name) in place of
   the "<prefix>-NNN" stem, whatever study type it is given. Assigning a type
   must not rename somebody else's location out from under them; the study
@@ -9,8 +12,8 @@ Rules (unchanged from v3, plus the v4 name override):
 - Prefix is the pin's custom label if set, otherwise its type (TMC/ATR/OTHER).
 - A zero-padded counter (-001, -002, …) is always appended, numbered within
   the pin's type group in list order.
-- The client's own Custom ID, when their file gave one, follows in parentheses:
-  "TMC-001 (ABC-12345)". It is a tag on the location, not the location's
+- The client's own Custom ID, when their file gave one, follows after a single
+  space: "TMC-001 ABC-12345". It is a tag on the location, not the location's
   number — the pin is numbered by the app like every other, so reordering the
   list rewrites the "-001" and leaves the id where it is.
 - TMC: optional free-text duration, then "(N PERSON)" when persons > 1.
@@ -34,9 +37,11 @@ _HR_SUFFIX = re.compile(r"[\s-]*HRS?$", re.IGNORECASE)
 _LEADING_HR = re.compile(r"^\d+-HR")
 # The "-NNN" sequence group in a name (the number after the first hyphen).
 _SEQ = re.compile(r"-(\d+)")
-# Anything in brackets — "(ABC-12345)", "(2 PERSON)" — which tags a name rather
-# than numbering it. A client's own id routinely carries a hyphen and digits, so
-# "Bon Air St (ABC-12345)" must not read as pin 12345.
+# Anything in brackets — "(2 PERSON)" — which tags a name rather than numbering
+# it, so the search for a pin's number steps over it. The client's own id is no
+# longer among these: it is written bare, after a space, and stays safe because
+# the app's "-NNN" is always ahead of it in the stem and the first group wins.
+# A pin with no number of its own is read through visible_seq, which declines.
 _TAG = re.compile(r"\([^)]*\)")
 
 
@@ -54,6 +59,24 @@ def seq_in_name(name: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def visible_seq(p: Pin, name: str) -> int | None:
+    """The number a pin *visibly* wears, or None when it shows none.
+
+    A pin still called what the client called it offers no number: a street
+    named "Route-66" is not asking to be pin 66, and "Bon Air St 821007" is
+    showing their reference for the junction, not standing at position 821007.
+    Typing a name over it does offer one, because that is a name somebody chose.
+
+    This is what a camera is paired with, rather than any digits the name
+    happens to contain. Mirrors visibleSeq() in frontend/src/naming.ts.
+    """
+    if p.name_override.strip():
+        return seq_in_name(name)
+    if p.type == "SOURCE" or p.source_name.strip():
+        return None
+    return seq_in_name(name)
+
+
 def normalize_atr_duration(raw: str) -> str:
     """'48' | '48-' | '48HR' | '48 HR' | '48-HR' -> '48-HR'. Empty stays empty."""
     s = _HR_SUFFIX.sub("", raw.strip()).rstrip("-").strip()
@@ -67,8 +90,8 @@ def build_names(pins: list[Pin]) -> list[str]:
     for pin in pins:
         # Every pin takes its place in the run, the ones carrying a client's own
         # id included: that id rides along in the name, it does not stand in for
-        # the number, so three imported as (821007), (821014), (821017) are
-        # still ATR-001, ATR-002, ATR-003.
+        # the number, so three imported as 821007, 821014, 821017 are still
+        # ATR-001, ATR-002, ATR-003.
         counters[pin.type] += 1
         names.append(_name_for(pin, counters[pin.type]))
     return names
@@ -82,20 +105,48 @@ def build_name(pins: list[Pin], index: int) -> str:
 def _tagged(name: str, p: Pin) -> str:
     """`name` with the client's own reference for the location after it.
 
-    "TMC-001 (ABC-12345)" — our number for the location and theirs, side by
-    side. It goes on the stem rather than the end of the whole name because it
-    identifies the place, not the study: "TMC-001 (ABC-12345) 6HR (2 PERSON)"
-    reads as that location, counted that way.
+    "TMC-001 ABC-12345" — our number for the location and theirs, side by side,
+    separated by a single space. It goes on the stem rather than the end of the
+    whole name because it identifies the place, not the study: "TMC-001
+    ABC-12345 6HR (2 PERSON)" reads as that location, counted that way.
+
+    Bare, not bracketed: the id is how the client refers to that junction in
+    their own records, so the exported placemark reads the way their paperwork
+    does. Mirrors tagged() in frontend/src/naming.ts.
     """
     custom_id = p.custom_id.strip()
-    return f"{name} ({custom_id})" if custom_id else name
+    return f"{name} {custom_id}" if custom_id else name
+
+
+def _tagged_override(name: str, p: Pin) -> str:
+    """A typed name with the client's id put back on the end of it.
+
+    A name override is the exact exported name, but the Custom ID is not part of
+    the name somebody is choosing — it is the client's reference for the
+    junction, and losing it to a rename means the location can no longer be
+    matched back to their records. So it rides along: type "Creek Rd count" over
+    "ATR-001 821007" and the pin exports as "Creek Rd count 821007".
+
+    Only when the typed text is not already carrying it, so a name the app put
+    in the field — and anything typed with the id still on it — is not tagged
+    twice. A hyphen counts as an edge as much as a space does, so "ATR-821007"
+    is already carrying 821007. Mirrors taggedOverride() in
+    frontend/src/naming.ts.
+    """
+    custom_id = p.custom_id.strip()
+    if not custom_id:
+        return name
+    if re.search(rf"(^|[\s-]){re.escape(custom_id)}($|[\s-])", name):
+        return name
+    return f"{name} {custom_id}"
 
 
 def _name_for(p: Pin, n: int) -> str:
-    # A full-name override, when set, is the exact exported name.
+    # A full-name override, when set, is the exact exported name — but the
+    # client's own id is not part of the name being chosen, so it rides along.
     override = p.name_override.strip()
     if override:
-        return override
+        return _tagged_override(override, p)
 
     # An unclassified pin is still the client's — no prefix, no counter, no
     # study fields; it exports under the name it was uploaded with.

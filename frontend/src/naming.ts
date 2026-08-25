@@ -10,24 +10,66 @@ export const pad = (n: number): string => String(n).padStart(3, "0");
 /**
  * A name with the client's own reference for the location after it.
  *
- * "TMC-001 (ABC-12345)" — our number for the location and theirs, side by side.
- * The id is a tag, not the number: the pin is numbered by the app like every
- * other, so dragging it up the list rewrites the "-001" and leaves the id on the
- * pin it belongs to. It goes on the stem rather than the end of the whole name
- * because it identifies the place, not the study.
+ * "TMC-001 ABC-12345" — our number for the location and theirs, side by side,
+ * separated by a single space. The id is a tag, not the number: the pin is
+ * numbered by the app like every other, so dragging it up the list rewrites the
+ * "-001" and leaves the id on the pin it belongs to. It goes on the stem rather
+ * than the end of the whole name because it identifies the place, not the study.
+ *
+ * Bare, not bracketed. The id is how the client refers to that junction in
+ * their own records, so the exported placemark reads the way their paperwork
+ * does — "ATR-001 821007", not "ATR-001 (821007)".
  */
 const tagged = (name: string, pin: Pin): string => {
   const customId = pin.customId.trim();
-  return customId ? `${name} (${customId})` : name;
+  return customId ? `${name} ${customId}` : name;
 };
+
+const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Whether a name already carries this id as a piece of its own, rather than as
+ *  digits buried inside a longer word. A hyphen counts as an edge as much as a
+ *  space does, so a name typed as "ATR-821007" is already carrying 821007. */
+const carriesId = (name: string, customId: string): boolean =>
+  new RegExp(`(^|[\\s-])${escapeRe(customId)}($|[\\s-])`).test(name);
+
+/**
+ * A typed name with the client's id put back on the end of it.
+ *
+ * A name override is the exact exported name, but the Custom ID is not part of
+ * the name somebody is choosing — it is the client's reference for the junction,
+ * and losing it to a rename means the location can no longer be matched back to
+ * their records. So it rides along: type "Creek Rd count" over ATR-001 821007
+ * and the pin exports as "Creek Rd count 821007".
+ *
+ * Only when the typed text is not already carrying it, so the app's own name
+ * put into the field by the swap button — and anything typed with the id still
+ * on it — is not tagged a second time.
+ */
+const taggedOverride = (name: string, pin: Pin): string => {
+  const customId = pin.customId.trim();
+  if (!customId || carriesId(name, customId)) return name;
+  return `${name} ${customId}`;
+};
+
+/** The name a typed override actually exports under: what was typed, with the
+ *  client's id put back on it. Exported so the field can settle on the same
+ *  text the pin is named, rather than showing a stem the export has added to. */
+export function withCustomId(nameOverride: string, pin: Pin): string {
+  const typed = nameOverride.trim();
+  return typed ? taggedOverride(typed, pin) : nameOverride;
+}
 
 /** The "-NNN" sequence group in a name (the number after the first hyphen). */
 const SEQ_RE = /-(\d+)/;
 /**
- * Anything in brackets — "(ABC-12345)", "(2 PERSON)" — which tags a name rather
- * than numbering it. A client's own id routinely carries a hyphen and digits,
- * so "Bon Air St (ABC-12345)" must not read as pin 12345, and renumbering
- * "TMC-001 (ABC-12345)" must rewrite the 001 and leave the id alone.
+ * Anything in brackets — "(2 PERSON)" — which tags a name rather than numbering
+ * it, so a pass looking for the pin's number steps over it.
+ *
+ * The client's own id is no longer among these: it is written bare, after a
+ * space. It stays safe because the app's own "-NNN" is always ahead of it in
+ * the stem and the first group found wins, and because a pin with no number of
+ * its own is read through visibleSeq, which declines to read one at all.
  */
 const TAG_RE = /\([^)]*\)/g;
 /** Bracketed tags and sequence groups together, so one pass can step over the
@@ -61,9 +103,10 @@ export function normalizeAtrDuration(raw: string): string {
 }
 
 function nameFor(p: Pin, n: number): string {
-  // A full-name override, when set, is the exact exported name.
+  // A full-name override, when set, is the exact exported name — but the
+  // client's own id is not part of the name being chosen, so it rides along.
   const override = p.nameOverride.trim();
-  if (override) return override;
+  if (override) return taggedOverride(override, p);
 
   // An unclassified pin is still the client's — no prefix, no counter, no
   // study fields; it exports under the name it was uploaded with.
@@ -122,7 +165,7 @@ export function buildNames(pins: Pin[]): string[] {
   return pins.map((p) => {
     // Every pin takes its place in the run, the ones carrying a client's own id
     // included: that id rides along in the name, it does not stand in for the
-    // number, so three imported as (821007), (821014), (821017) are still
+    // number, so three imported as 821007, 821014, 821017 are still
     // ATR-001, ATR-002, ATR-003.
     counters[p.type] += 1;
     return nameFor(p, p.seq && p.seq > 0 ? p.seq : counters[p.type]);
@@ -146,9 +189,12 @@ export function buildAppNames(pins: Pin[]): string[] {
  * because that is a name somebody chose, like any other override.
  *
  * A pin carrying the client's own id offers its number like any other pin —
- * "TMC-001 (ABC-12345)" is pin 1, tagged ABC-12345. The id is bracketed off,
- * and seqInName does not read inside brackets, so the 12345 is never mistaken
- * for a position to move the pin to.
+ * "TMC-001 ABC-12345" is pin 1, tagged ABC-12345. The app's own number is ahead
+ * of the id in the stem and seqInName takes the first it finds, so the 12345 is
+ * never mistaken for a position to move the pin to. On a pin that has no number
+ * of its own — one still wearing a client's name — the guards above decline
+ * before the id is ever reached, which is what stops "Bon Air St ABC-12345"
+ * reading as pin 12345.
  */
 export function visibleSeq(pin: Pin, name: string): number | null {
   if (pin.nameOverride.trim()) return seqInName(name);

@@ -37,7 +37,7 @@ class Pin(CamelModel):
     label: str = ""
     # The client's own reference for this location, read from the "Custom ID"
     # column of an uploaded location list. When set it follows the app's own
-    # number in brackets — "TMC-001 (ABC-12345)" — tagging the pin rather than
+    # number after a space — "TMC-001 ABC-12345" — tagging the pin rather than
     # numbering it, so the pin still takes its place in the counter's run and
     # reordering the list still renumbers it.
     custom_id: str = ""
