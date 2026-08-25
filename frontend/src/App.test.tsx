@@ -151,7 +151,9 @@ describe("undo and redo", () => {
     expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
 
     await user.click(within(pinDrawer()).getByRole("button", { name: "Remove pin TMC-001" }));
-    expect(pinNames()).toEqual(["TMC-002"]);
+    // The run closes up behind the deleted pin, so the survivor is TMC-001 now
+    // — and undo puts back both the pin and the number it displaced.
+    expect(pinNames()).toEqual(["TMC-001"]);
     expect(undoButton()).toHaveAccessibleName("Undo deleting TMC-001");
 
     await user.click(undoButton());
@@ -190,12 +192,12 @@ describe("undo and redo", () => {
     const user = userEvent.setup();
     await importTwoPins();
     await user.click(within(pinDrawer()).getByRole("button", { name: "Remove pin TMC-001" }));
-    expect(pinNames()).toEqual(["TMC-002"]);
+    expect(pinNames()).toEqual(["TMC-001"]);
 
     const field = screen.getByLabelText("Output filename");
     field.focus();
     fireEvent.keyDown(field, { key: "z", ctrlKey: true });
-    expect(pinNames()).toEqual(["TMC-002"]);
+    expect(pinNames()).toEqual(["TMC-001"]);
   });
 });
 
@@ -328,8 +330,8 @@ describe("importing a prepped location list", () => {
 
     await screen.findAllByText(/3 locations added/);
     expect(pinNames()).toEqual([
-      "TMC-001 (ABC-12345)",
-      "TMC-002 (ABC-12346)",
+      "TMC-001 ABC-12345",
+      "TMC-002 ABC-12346",
       "TMC-003",
     ]);
   });
@@ -346,24 +348,87 @@ describe("importing a prepped location list", () => {
     });
     uploadCsv();
     await screen.findAllByText(/2 locations added/);
-    expect(pinNames()).toEqual(["TMC-001 (ABC-12345)", "TMC-002 (ABC-12346)"]);
+    expect(pinNames()).toEqual(["TMC-001 ABC-12345", "TMC-002 ABC-12346"]);
 
     // Typing a number into the export name is the same gesture as dragging the
     // card there, and is the one a test can drive.
     await user.click(
       within(pinDrawer()).getByRole("button", {
-        name: "Show details for TMC-001 (ABC-12345)",
+        name: "Show details for TMC-001 ABC-12345",
       }),
     );
     const nameBox = within(pinDrawer()).getByLabelText(
       "Export name for W. Belleview Ave and S. Hawthorn",
     );
-    fireEvent.change(nameBox, { target: { value: "TMC-002 (ABC-12345)" } });
+    fireEvent.change(nameBox, { target: { value: "TMC-002 ABC-12345" } });
     fireEvent.blur(nameBox);
 
     await waitFor(() =>
-      expect(pinNames()).toEqual(["TMC-001 (ABC-12346)", "TMC-002 (ABC-12345)"]),
+      expect(pinNames()).toEqual(["TMC-001 ABC-12346", "TMC-002 ABC-12345"]),
     );
+  });
+
+  /**
+   * The reported bug, end to end: an ATR renamed to carry the client's own
+   * reference instead of its position — "ATR-821007" out of a run of three —
+   * used to be read as "move to slot 821007", clamped to the last slot. The
+   * edited card dropped to the bottom, the one below it was promoted to 001,
+   * and the Custom ID was discarded along the way.
+   */
+  it("does not reorder the list when a name is typed carrying the client's id", async () => {
+    const user = userEvent.setup();
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [
+        prepped("Creek Rd", 41.79, -73.93, "821007"),
+        prepped("Lime Kiln Rd", 41.57, -73.79, "821014"),
+        prepped("Degarmo Rd", 41.71, -73.79, "821017"),
+      ],
+    });
+    uploadCsv();
+    await screen.findAllByText(/3 locations added/);
+    expect(pinNames()).toEqual([
+      "TMC-001 821007",
+      "TMC-002 821014",
+      "TMC-003 821017",
+    ]);
+
+    await user.click(
+      within(pinDrawer()).getByRole("button", { name: "Show details for TMC-001 821007" }),
+    );
+    const nameBox = within(pinDrawer()).getByLabelText("Export name for Creek Rd");
+    fireEvent.change(nameBox, { target: { value: "TMC-821007" } });
+    fireEvent.blur(nameBox);
+
+    await waitFor(() =>
+      expect(pinNames()).toEqual([
+        // Renamed in place. Nothing moved, nothing was promoted to 001, and the
+        // typed name already carries the id so it is not tagged on twice.
+        "TMC-821007",
+        "TMC-002 821014",
+        "TMC-003 821017",
+      ]),
+    );
+  });
+
+  it("puts the client's id back on a name typed without it", async () => {
+    const user = userEvent.setup();
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [prepped("Creek Rd", 41.79, -73.93, "821007")],
+    });
+    uploadCsv();
+    await screen.findAllByText(/1 location added/);
+
+    await user.click(
+      within(pinDrawer()).getByRole("button", { name: "Show details for TMC-001 821007" }),
+    );
+    const nameBox = within(pinDrawer()).getByLabelText("Export name for Creek Rd");
+    fireEvent.change(nameBox, { target: { value: "Creek Rd count" } });
+    fireEvent.blur(nameBox);
+
+    // The id is the client's reference for the junction, so a rename cannot
+    // lose it — and the field settles on the name the pin actually exports as.
+    await waitFor(() => expect(pinNames()).toEqual(["Creek Rd count 821007"]));
+    expect(nameBox).toHaveValue("Creek Rd count 821007");
   });
 
   it("keeps the Location cell as what the pin came in as", async () => {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildNames } from "./naming";
 import {
   applyTypedNumber,
+  closeSeqGaps,
   commitNumbers,
   followPinNumbers,
   nextSeq,
@@ -127,12 +128,14 @@ describe("applyTypedNumber — a typed number moves the pin to that slot", () =>
     expect(namesOf(result)).toEqual(["TMC-001", "ATR-001", "TMC-002"]);
   });
 
-  it("clamps a number past the end of the group to the last slot", () => {
+  // Was: clamped to the last slot, so "TMC-099" on a run of two silently swapped
+  // the pair. A number the run has no slot for is a typo, a client's own
+  // reference or a half-finished edit — not a request to move to the bottom.
+  it("leaves the list alone for a number past the end of the group", () => {
     const a = pin({ type: "TMC", seq: 1, nameOverride: "TMC-099" });
     const b = pin({ type: "TMC", seq: 2 });
-    const result = applyTypedNumber([a, b], a.id);
-    expect(result.map((p) => p.id)).toEqual([b.id, a.id]);
-    expect(namesOf(result)).toEqual(["TMC-001", "TMC-002"]);
+    const pins = [a, b];
+    expect(applyTypedNumber(pins, a.id)).toBe(pins);
   });
 
   it("keeps the rest of the typed name, renumbering only the '-NNN'", () => {
@@ -161,6 +164,40 @@ describe("applyTypedNumber — a typed number moves the pin to that slot", () =>
   });
 });
 
+/**
+ * The reported bug: a name edited to carry a number the run does not have —
+ * "ATR-821007", the client's own reference typed in place of the position, or a
+ * half-finished "ATR-8" — used to be clamped to the last slot. Twelve routes
+ * became "rename ATR-001 and watch it drop to ATR-012 while Route 002 is
+ * promoted to the top". A number the run has no slot for is not a move.
+ */
+describe("applyTypedNumber — a number the run has no slot for", () => {
+  const run = (n: number) =>
+    Array.from({ length: n }, (_, i) => pin({ type: "ATR", seq: i + 1 }));
+
+  it("leaves the list alone when the typed number is past the end", () => {
+    const pins = run(12);
+    const edited = pins.map((p, i) =>
+      i === 0 ? { ...p, nameOverride: "ATR-821007" } : p,
+    );
+    // Not moved to the bottom, and nothing below it promoted a slot.
+    expect(applyTypedNumber(edited, pins[0].id)).toBe(edited);
+  });
+
+  it("leaves it alone for a number just past the last slot, too", () => {
+    const pins = run(3);
+    const edited = pins.map((p, i) => (i === 0 ? { ...p, nameOverride: "ATR-004" } : p));
+    expect(applyTypedNumber(edited, pins[0].id)).toBe(edited);
+  });
+
+  it("still moves the pin for a number the run does have", () => {
+    const pins = run(3);
+    const edited = pins.map((p, i) => (i === 0 ? { ...p, nameOverride: "ATR-003" } : p));
+    const moved = applyTypedNumber(edited, pins[0].id);
+    expect(moved.map((p) => p.id)).toEqual([pins[1].id, pins[2].id, pins[0].id]);
+  });
+});
+
 describe("seedSeqs — imported numbers survive", () => {
   it("takes each pin's number from its imported name, gaps included", () => {
     const pins = [
@@ -173,6 +210,55 @@ describe("seedSeqs — imported numbers survive", () => {
   it("falls back to position within the type group when a name has no number", () => {
     const pins = [pin({ type: "ATR" }), pin({ type: "TMC" }), pin({ type: "ATR" })];
     expect(seedSeqs(pins).map((p) => p.seq)).toEqual([1, 1, 2]);
+  });
+});
+
+/**
+ * The run has to read 001, 002, 003 straight down the list, so removing a pin
+ * pulls the ones below it up rather than leaving the number it wore empty.
+ * Deleting is the only gesture that does this by itself — the numbers are still
+ * a position in the run, not something a pin owns.
+ */
+describe("closeSeqGaps — a delete pulls the rest of the run up", () => {
+  it("renumbers the group 1..n in list order", () => {
+    // Route 1 counted ATR-001..003, Route 2 carried on at ATR-004; 003 is gone.
+    const pins = [pin({ type: "ATR", seq: 1 }), pin({ type: "ATR", seq: 2 }), pin({ type: "ATR", seq: 4 })];
+    expect(namesOf(closeSeqGaps(pins, ["ATR"]))).toEqual(["ATR-001", "ATR-002", "ATR-003"]);
+  });
+
+  it("closes a gap left in the middle of the run", () => {
+    // ATR-002 deleted instead: 001 stays, and 003/004 become 002/003.
+    const pins = [pin({ type: "ATR", seq: 1 }), pin({ type: "ATR", seq: 3 }), pin({ type: "ATR", seq: 4 })];
+    expect(closeSeqGaps(pins, ["ATR"]).map((p) => p.seq)).toEqual([1, 2, 3]);
+  });
+
+  it("closes a TMC run the same way — the rule is not ATR-only", () => {
+    // TMC-001, TMC-002, TMC-003 with the middle one deleted.
+    const pins = [pin({ type: "TMC", seq: 1 }), pin({ type: "TMC", seq: 3 })];
+    expect(namesOf(closeSeqGaps(pins, ["TMC"]))).toEqual(["TMC-001", "TMC-002"]);
+  });
+
+  it("leaves every other type group untouched, imported gaps included", () => {
+    const pins = [
+      pin({ type: "TMC", seq: 2 }),
+      pin({ type: "ATR", seq: 3 }),
+      pin({ type: "TMC", seq: 7 }),
+    ];
+    expect(closeSeqGaps(pins, ["ATR"]).map((p) => p.seq)).toEqual([2, 1, 7]);
+  });
+
+  it("rewrites the '-NNN' inside a manual override to match", () => {
+    const pins = closeSeqGaps(
+      [pin({ type: "ATR", seq: 2, nameOverride: "ATR-002 48-HR VOLUME" })],
+      ["ATR"],
+    );
+    expect(namesOf(pins)).toEqual(["ATR-001 48-HR VOLUME"]);
+  });
+
+  it("hands back the same array when the run has no gap in it", () => {
+    const pins = [pin({ type: "ATR", seq: 1 }), pin({ type: "ATR", seq: 2 })];
+    expect(closeSeqGaps(pins, ["ATR"])).toBe(pins);
+    expect(closeSeqGaps(pins, [])).toBe(pins);
   });
 });
 
@@ -244,6 +330,16 @@ describe("followPinNumbers — a camera keeps up with its pin", () => {
     expect(followPinNumbers([first, retyped], cameras).map((c) => c.name)).toEqual(["CAM-002"]);
   });
 
+  it("follows the run closing up behind a deleted pin", () => {
+    // Route 2's ATR-004 becomes ATR-003 when Route 1 loses one, so the camera
+    // placed beside it has to become CAM-003 or it files under the wrong stop.
+    const kept = pin({ type: "ATR", seq: 4 });
+    const closed = closeSeqGaps([pin({ type: "ATR", seq: 1 }), pin({ type: "ATR", seq: 2 }), kept], [
+      "ATR",
+    ]);
+    expect(followPinNumbers(closed, [camera("CAM-004", kept.id)])[0].name).toBe("CAM-003");
+  });
+
   it("follows a reorder, both ways at once", () => {
     const a = pin({ type: "ATR", seq: 1 });
     const b = pin({ type: "ATR", seq: 2 });
@@ -275,9 +371,9 @@ describe("followPinNumbers — a camera keeps up with its pin", () => {
 });
 
 // ── Pins tagged with the client's own Custom ID ─────────────────────────────
-// A location imported with a Custom ID wears it in brackets after the number
-// the app gave it — "ATR-001 (821007)" — and takes part in the ordering exactly
-// like any other pin. Dragging it renumbers it; the id rides along untouched.
+// A location imported with a Custom ID wears it after the number the app gave
+// it, separated by a space — "ATR-001 821007" — and takes part in the ordering
+// exactly like any other pin. Dragging it renumbers it; the id rides along.
 
 describe("a pin tagged with a Custom ID is numbered like any other", () => {
   const taggedPin = (customId: string) => pin({ type: "ATR", customId });
@@ -285,9 +381,9 @@ describe("a pin tagged with a Custom ID is numbered like any other", () => {
   it("numbers a map imported entirely with Custom IDs from 001", () => {
     const pins = [taggedPin("821007"), taggedPin("821014"), taggedPin("821017")];
     expect(namesOf(pins)).toEqual([
-      "ATR-001 (821007)",
-      "ATR-002 (821014)",
-      "ATR-003 (821017)",
+      "ATR-001 821007",
+      "ATR-002 821014",
+      "ATR-003 821017",
     ]);
   });
 
@@ -295,8 +391,8 @@ describe("a pin tagged with a Custom ID is numbered like any other", () => {
     const imported = seedSeqs([taggedPin("821007"), taggedPin("821014")]);
     const next = pin({ type: "ATR", seq: nextSeq(imported, "ATR") });
     expect(namesOf([...imported, next])).toEqual([
-      "ATR-001 (821007)",
-      "ATR-002 (821014)",
+      "ATR-001 821007",
+      "ATR-002 821014",
       "ATR-003",
     ]);
   });
@@ -310,9 +406,9 @@ describe("a pin tagged with a Custom ID is numbered like any other", () => {
     ]);
     expect(pins.map((p) => p.seq)).toEqual([1, 2, 3, 4]);
     expect(namesOf(pins)).toEqual([
-      "ATR-001 (821007)",
+      "ATR-001 821007",
       "ATR-002",
-      "ATR-003 (821014)",
+      "ATR-003 821014",
       "ATR-004",
     ]);
   });
@@ -323,8 +419,8 @@ describe("a pin tagged with a Custom ID is numbered like any other", () => {
     const first = taggedPin("821007");
     const second = taggedPin("821014");
     expect(namesOf(renumberByOrder([second, first]))).toEqual([
-      "ATR-001 (821014)",
-      "ATR-002 (821007)",
+      "ATR-001 821014",
+      "ATR-002 821007",
     ]);
   });
 
@@ -346,16 +442,16 @@ describe("a pin tagged with a Custom ID is numbered like any other", () => {
     const target = { ...taggedPin("821007"), seq: 1 };
     const pins = [target, pin({ type: "ATR", seq: 2 }), pin({ type: "ATR", seq: 3 })];
     const edited = pins.map((p) =>
-      p.id === target.id ? { ...p, nameOverride: "ATR-003 (821007) 48-HR VOLUME" } : p,
+      p.id === target.id ? { ...p, nameOverride: "ATR-003 821007 48-HR VOLUME" } : p,
     );
     const moved = applyTypedNumber(edited, target.id);
     expect(moved.map((p) => p.id)).toEqual([pins[1].id, pins[2].id, target.id]);
     // The id followed the pin to its new slot rather than being renumbered.
-    expect(moved[2].nameOverride).toBe("ATR-003 (821007) 48-HR VOLUME");
+    expect(moved[2].nameOverride).toBe("ATR-003 821007 48-HR VOLUME");
   });
 
   it("keeps its id, and takes the new run's number, through a study type change", () => {
     const retyped = { ...taggedPin("821007"), type: "TMC" as PinType, seq: undefined };
-    expect(namesOf([retyped])).toEqual(["TMC-001 (821007)"]);
+    expect(namesOf([retyped])).toEqual(["TMC-001 821007"]);
   });
 });

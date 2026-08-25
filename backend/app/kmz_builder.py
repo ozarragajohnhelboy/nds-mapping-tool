@@ -60,7 +60,7 @@ from .constants import (
 )
 from .geometry import flat_distance, js_num, point_in_ring
 from .models import LatLon, MapCamera, MapPath, MapPolygon, Pin
-from .naming import build_names, pad, seq_in_name
+from .naming import build_names, pad, seq_in_name, visible_seq
 
 
 def esc_xml(s: str) -> str:
@@ -251,7 +251,7 @@ def _attach_cameras(
             [
                 i
                 for i, pin in enumerate(pins)
-                if pin.source_folder[:1] != ["Routes"] and seq_in_name(names[i]) == number
+                if pin.source_folder[:1] != ["Routes"] and visible_seq(pin, names[i]) == number
             ]
             if number is not None
             else []
