@@ -89,6 +89,21 @@ export interface PricingDistance {
    */
   refPinId?: string;
   /**
+   * What the street calls `refAt`, on the readings where that is a question
+   * worth asking: the far end is one of the analyst's own pins, so it is named
+   * "TMC-002" and says nothing about where it is. See `pinAddress`, which is
+   * the same line for the near end and the same answer to the same complaint.
+   *
+   * Never fetched for a hub. A pricing-map point is already named for the town
+   * it sits in — "41-Northeast - Hartford, CT" — so an address underneath it
+   * would be a lookup spent to repeat what the name above already said.
+   *
+   * Optional for every reason `pinAddress` is, and for one more: most readings
+   * are taken to a hub, and those have no far pin to name. `refPlaceText` is
+   * where that shows as nothing at all rather than as a blank line.
+   */
+  refAddress?: string;
+  /**
    * Which way round the drive was taken.
    *
    * A reading hangs off a pin, but the drive does not have to start there: an
@@ -139,6 +154,28 @@ export interface PricingDistance {
    * former; `run` says the latter.
    */
   pinAt: LatLon;
+  /**
+   * What the street calls `pinAt` — the address the pin's own end of the drive
+   * reverse-geocodes to, "4820 Dovetail Dr, Columbus, OH 43235".
+   *
+   * The panel names the two ends of a route by the names an analyst gave them,
+   * and only one of those two names is a place: a hub is "Columbus, OH", while
+   * a pin is "TMC-001", which says which study it is and nothing whatever about
+   * where it is. So the pin's end gets a line underneath saying where that is,
+   * and this is it.
+   *
+   * On the reading and not on the pin, because it is an answer about a
+   * coordinate rather than a fact about a location: a pin dragged down the
+   * block is somewhere else, and the address that came back for where it used
+   * to stand would go on reading as current — the same trap `pinAt` exists to
+   * catch. Kept beside it so the two are checked as one.
+   *
+   * Optional throughout: it lands a moment after the rest of the reading, it
+   * never lands at all when Google is unreachable or has nothing for the point,
+   * and every reading taken before this existed is without one. `pinPlaceText`
+   * is where the fallback to bare coordinates lives.
+   */
+  pinAddress?: string;
 }
 
 export interface Pin {

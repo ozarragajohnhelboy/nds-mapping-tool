@@ -1825,8 +1825,11 @@ html[data-theme="dark"] .directions-panel .icon-btn:hover { background: rgba(255
 .directions-marker { display: inline-flex; width: 18px; height: 18px; flex: 0 0 auto; align-items: center; justify-content: center; border-radius: 50%; background: var(--blue); color: #fff; font-size: var(--fs-micro); font-weight: 800; }
 .directions-endpoint-name { min-width: 0; color: var(--ink); font-size: var(--fs-sm); font-weight: 700; line-height: 1.45; overflow-wrap: anywhere; }
 /* Which side of the road the destination is on — the last thing a route has to
-   say, and readable for the same reason the step distances are. */
-.directions-arrival { display: block; margin-top: 1px; color: var(--ink-soft); font-size: var(--fs-xs); font-style: normal; font-weight: 500; }
+   say, and readable for the same reason the step distances are. The address
+   under the pin's end is the same kind of line — a note about the endpoint
+   above it, not a name of its own — so it is set the same way. */
+.directions-arrival,
+.directions-place { display: block; margin-top: 1px; color: var(--ink-soft); font-size: var(--fs-xs); font-style: normal; font-weight: 500; }
 
 /* The dotted rule runs down the gutter the A and B discs sit in, so the turns
    read as the stretch of road between them rather than as a list beside them. */

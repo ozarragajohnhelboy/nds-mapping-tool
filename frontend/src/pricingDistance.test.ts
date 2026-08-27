@@ -6,7 +6,9 @@ import {
   isPricingDistanceStale,
   measurePricingDistance,
   METRES_PER_MILE,
+  pinPlaceText,
   pricingDistanceText,
+  refPlaceText,
   STALE_AFTER_METRES,
   stepText,
   straightLineMetres,
@@ -83,6 +85,38 @@ describe("pricingDistanceText", () => {
   it("says which of the two numbers it is", () => {
     expect(pricingDistanceText(distance())).toBe("24.6 mi by road");
     expect(pricingDistanceText(distance({ by: "line" }))).toBe("24.6 mi straight line");
+  });
+});
+
+describe("pinPlaceText", () => {
+  it("says the address the pin end reverse-geocoded to", () => {
+    expect(pinPlaceText(distance({ pinAddress: "4820 Dovetail Dr, Columbus, OH 43235" }))).toBe(
+      "4820 Dovetail Dr, Columbus, OH 43235",
+    );
+  });
+
+  it("falls back to where the reading was taken, which is never unknown", () => {
+    // A reading from before addresses were asked for, one Google had nothing
+    // to say about, and one taken with the map unreachable all arrive here.
+    expect(pinPlaceText(distance())).toBe("41.78454, -73.91366");
+    expect(pinPlaceText(distance({ pinAddress: "   " }))).toBe("41.78454, -73.91366");
+  });
+});
+
+describe("refPlaceText", () => {
+  it("says nothing for a hub, which carries its town in its name", () => {
+    expect(refPlaceText(distance())).toBe("");
+    // Even with an address on it, which nothing should be putting there.
+    expect(refPlaceText(distance({ refAddress: "10 Main St, Hartford, CT" }))).toBe("");
+  });
+
+  it("places a far end that is one of the analyst's own pins", () => {
+    const between = distance({ refName: "TMC-002", refPinId: "far" });
+    expect(refPlaceText({ ...between, refAddress: "10 Main St, Hartford, CT" })).toBe(
+      "10 Main St, Hartford, CT",
+    );
+    // And falls back the way the near end does when Google had nothing.
+    expect(refPlaceText(between)).toBe("41.76550, -72.67342");
   });
 });
 
