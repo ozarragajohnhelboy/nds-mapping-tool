@@ -8,6 +8,7 @@ import {
   METRES_PER_MILE,
   pinPlaceText,
   pricingDistanceText,
+  refPlaceText,
   STALE_AFTER_METRES,
   stepText,
   straightLineMetres,
@@ -99,6 +100,23 @@ describe("pinPlaceText", () => {
     // to say about, and one taken with the map unreachable all arrive here.
     expect(pinPlaceText(distance())).toBe("41.78454, -73.91366");
     expect(pinPlaceText(distance({ pinAddress: "   " }))).toBe("41.78454, -73.91366");
+  });
+});
+
+describe("refPlaceText", () => {
+  it("says nothing for a hub, which carries its town in its name", () => {
+    expect(refPlaceText(distance())).toBe("");
+    // Even with an address on it, which nothing should be putting there.
+    expect(refPlaceText(distance({ refAddress: "10 Main St, Hartford, CT" }))).toBe("");
+  });
+
+  it("places a far end that is one of the analyst's own pins", () => {
+    const between = distance({ refName: "TMC-002", refPinId: "far" });
+    expect(refPlaceText({ ...between, refAddress: "10 Main St, Hartford, CT" })).toBe(
+      "10 Main St, Hartford, CT",
+    );
+    // And falls back the way the near end does when Google had nothing.
+    expect(refPlaceText(between)).toBe("41.76550, -72.67342");
   });
 });
 

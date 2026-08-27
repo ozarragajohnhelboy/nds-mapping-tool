@@ -84,6 +84,39 @@ describe("DirectionsPanel", () => {
     expect(screen.getByText("35.78000, -78.63800")).toBeInTheDocument();
   });
 
+  it("places the far end too when it is a pin, since that is a number as well", () => {
+    render(
+      panel(
+        pinWith(
+          reading({
+            refName: "TMC-002 Raleigh",
+            refPinId: "far",
+            pinAddress: "615 New Bern Pl, Raleigh, NC 27601",
+            refAddress: "127 W Hargett St, Raleigh, NC 27601",
+          }),
+        ),
+      ),
+    );
+    const [a] = screen.getAllByText("TMC-001 Raleigh");
+    const [b] = screen.getAllByText("TMC-002 Raleigh");
+    expect(within(a).getByText("615 New Bern Pl, Raleigh, NC 27601")).toBeInTheDocument();
+    expect(within(b).getByText("127 W Hargett St, Raleigh, NC 27601")).toBeInTheDocument();
+  });
+
+  it("gives the far pin its coordinates when nothing could name it either", () => {
+    render(panel(pinWith(reading({ refName: "TMC-002 Raleigh", refPinId: "far" }))));
+    const [b] = screen.getAllByText("TMC-002 Raleigh");
+    expect(within(b).getByText("33.74900, -84.38800")).toBeInTheDocument();
+  });
+
+  it("says nothing under a hub, which is named for the town it is in", () => {
+    render(panel(pinWith(reading({ pinAddress: "615 New Bern Pl, Raleigh, NC 27601" }))));
+    expect(screen.getByText("Atlanta, GA - 18").textContent).toBe(
+      // The arrival is the destination's own line and stays; no address joins it.
+      "Atlanta, GA - 18Arrive on S Wilmington St, on the right",
+    );
+  });
+
   it("does not say it twice for a pin already named by its address", () => {
     const named = reading({ pinAddress: "615 New Bern Pl, Raleigh, NC 27601" });
     render(panel(pinWith(named), { pinName: "615 New Bern Pl, Raleigh, NC 27601" }));

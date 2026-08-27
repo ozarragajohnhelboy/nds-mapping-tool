@@ -5,6 +5,7 @@ import {
   isPricingDistanceStale,
   pinPlaceText,
   pricingDistanceText,
+  refPlaceText,
   stepText,
 } from "../pricingDistance";
 import {
@@ -53,6 +54,17 @@ interface Props {
  * only read by closing the list of the pins it is about. The middle stays
  * clear, which is where the pin and the hub being measured actually are.
  */
+/**
+ * The line that goes under an endpoint's name, or nothing.
+ *
+ * Nothing when the name is the place: a pin dropped on the map takes the
+ * address it landed at for its name, and an address printed a second time
+ * directly under itself reads as a fault rather than as an answer.
+ */
+function placeUnder(place: string, name: string): string {
+  return place.toLowerCase() === name.trim().toLowerCase() ? "" : place;
+}
+
 export function DirectionsPanel({ pin, pinName, measuring, onClear }: Props) {
   const [collapsed, setCollapsed] = useState(false);
   const distance = pin.pricingDistance;
@@ -93,19 +105,18 @@ export function DirectionsPanel({ pin, pinName, measuring, onClear }: Props) {
     distance.run === "pin-to-ref"
       ? [pinName, distance.refName]
       : [distance.refName, pinName];
-  // Only one of those two names is a place. A hub names the town it is in, and
-  // the arrival step says which kerb of it you stop at; a pin is "TMC-001",
-  // which names a study and leaves an analyst reading a route with no idea
-  // where it set off from. So the pin's end says where it is underneath — and
-  // it is the pin's end wherever `run` has put it, since the drive out of a hub
-  // ends at the pin rather than starting there.
-  const place = pinPlaceText(distance);
-  // Unless the pin is already called that. A pin dropped on the map takes the
-  // address for its name, and printing it twice under itself reads as a fault
-  // rather than as an answer.
-  const pinPlace = place.toLowerCase() === pinName.trim().toLowerCase() ? "" : place;
+  // A hub names the town it is in, and the arrival step says which kerb of it
+  // you stop at; a pin is "TMC-001", which names a study and leaves an analyst
+  // reading the route with no idea where it set off from. So an end that is a
+  // pin says where it is underneath — the near one always, the far one when the
+  // drive was between two of the analyst's own pins and both ends are numbers.
+  // A hub gets nothing, which is `refPlaceText`'s empty string.
+  const pinPlace = placeUnder(pinPlaceText(distance), pinName);
+  const refPlace = placeUnder(refPlaceText(distance), distance.refName);
+  // Which of the two ends each of those goes under is `run`'s to say, exactly
+  // as the names above them are: the drive out of a hub ends at the pin.
   const [startPlace, endPlace] =
-    distance.run === "pin-to-ref" ? [pinPlace, ""] : ["", pinPlace];
+    distance.run === "pin-to-ref" ? [pinPlace, refPlace] : [refPlace, pinPlace];
 
   return (
     <aside className="directions-panel" aria-label={`Directions from ${startName} to ${endName}`}>

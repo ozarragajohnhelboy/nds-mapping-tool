@@ -89,6 +89,21 @@ export interface PricingDistance {
    */
   refPinId?: string;
   /**
+   * What the street calls `refAt`, on the readings where that is a question
+   * worth asking: the far end is one of the analyst's own pins, so it is named
+   * "TMC-002" and says nothing about where it is. See `pinAddress`, which is
+   * the same line for the near end and the same answer to the same complaint.
+   *
+   * Never fetched for a hub. A pricing-map point is already named for the town
+   * it sits in — "41-Northeast - Hartford, CT" — so an address underneath it
+   * would be a lookup spent to repeat what the name above already said.
+   *
+   * Optional for every reason `pinAddress` is, and for one more: most readings
+   * are taken to a hub, and those have no far pin to name. `refPlaceText` is
+   * where that shows as nothing at all rather than as a blank line.
+   */
+  refAddress?: string;
+  /**
    * Which way round the drive was taken.
    *
    * A reading hangs off a pin, but the drive does not have to start there: an
