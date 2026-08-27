@@ -30,7 +30,12 @@ import {
   visibleSeq,
   withCustomId,
 } from "./naming";
-import { isPricingDistanceStale, measurePricingDistance } from "./pricingDistance";
+import {
+  isPricingDistanceStale,
+  measurePricingDistance,
+  STALE_AFTER_METRES,
+  straightLineMetres,
+} from "./pricingDistance";
 import {
   routeStopPositions,
   SPREAD_METRES,
@@ -58,6 +63,7 @@ import type {
   PendingPlace,
   Pin,
   PinType,
+  PricingDistance,
   ReferenceLayer,
   RouteEnd,
   RouteEndRole,
@@ -83,6 +89,12 @@ import {
   withPolygonClientId,
 } from "./types";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
+import { DirectionsPanel } from "./components/DirectionsPanel";
+import {
+  MapContextMenu,
+  type DirectionsEnd,
+  type DirectionsPoint,
+} from "./components/MapContextMenu";
 import { MapCanvas } from "./components/MapCanvas";
 import { MapToolsMenu, type MapTool } from "./components/MapToolsMenu";
 import { PinPanel } from "./components/PinPanel";
@@ -106,6 +118,7 @@ import {
   IconPolygon,
   IconRotateCcw,
   IconRotateCw,
+  IconRuler,
   IconSpinner,
   IconTrash,
   IconSun,
@@ -700,6 +713,34 @@ export default function App() {
   const [pathColor, setPathColor] = useState<PathColor>(DEFAULT_PATH_COLOR);
   // Add-camera mode: while on, a map click places a camera marker at that spot.
   const [cameraMode, setCameraMode] = useState(false);
+  /**
+   * The directions menu, while it is open: what was right-clicked and where.
+   *
+   * Held here rather than in MapCanvas because what the menu *does* is App's
+   * business — it names one end of a drive, and the other end may have been
+   * named on a marker the canvas has since forgotten about. The canvas only
+   * reports the right-click and the point on screen it happened at.
+   */
+  const [directionsMenu, setDirectionsMenu] = useState<{
+    at: { x: number; y: number };
+    point: DirectionsPoint;
+  } | null>(null);
+  /**
+   * The end of a drive already chosen, waiting for the other one.
+   *
+   * A measurement takes two right-clicks, and this is what sits between them.
+   * The role is kept alongside the point because either end can be named first:
+   * "Directions from here" on a hub and then "to here" on a pin is a drive
+   * *out* of the hub, which is a different journey — and a different list of
+   * turns — from the one back.
+   *
+   * Not in `doc`: half a question is not a fact about the map, and undoing into
+   * one would be meaningless.
+   */
+  const [pendingEnd, setPendingEnd] = useState<{
+    end: DirectionsEnd;
+    point: DirectionsPoint;
+  } | null>(null);
 
   const [panelOpen, setPanelOpen] = useState(false);
   const [highlightId, setHighlightId] = useState<string | null>(null);
@@ -903,13 +944,19 @@ export default function App() {
   const anyMapSelection =
     selectedPolygonId || selectedPinId || selectedPathId || selectedCameraId;
   useEffect(() => {
-    if (!anyMapMode && !anyMapSelection) return;
+    // A half-named drive is backed out of the same way an armed tool is, so Esc
+    // has to be listening whenever one is waiting — even with nothing picked
+    // and no mode on, which is the ordinary state to be in between the two
+    // right-clicks. (The menu itself swallows the first Esc while it is open,
+    // so one press closes the menu and the next abandons the drive.)
+    if (!anyMapMode && !anyMapSelection && !pendingEnd) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         setDropMode(false);
         setDrawMode(false);
         setPathMode(false);
         setCameraMode(false);
+        setPendingEnd(null);
         setSelectedPolygonId(null);
         setSelectedPinId(null);
         setSelectedPathId(null);
@@ -918,7 +965,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [anyMapMode, anyMapSelection]);
+  }, [anyMapMode, anyMapSelection, pendingEnd]);
 
   // Delete/Backspace removes what is picked on the map — the same gesture in
   // both directions, so nothing needs a button of its own. The work itself sits
@@ -1005,6 +1052,10 @@ export default function App() {
   // included, so Delete can't act on something the map no longer shows as
   // picked. Arming one mode disarms the others: the map binds one click
   // behaviour at a time.
+  //
+  // Asking for directions is not among them — it is a right-click, which takes
+  // nothing away from a left-click and so needs no mode to be entered. A drive
+  // half named survives a tool being armed for the same reason.
   const armMode = (mode: "drop" | "draw" | "path" | "camera") => {
     setDropMode((on) => mode === "drop" && !on);
     setDrawMode((on) => mode === "draw" && !on);
@@ -1072,11 +1123,31 @@ export default function App() {
    * cancels the timer the last frame set — so nothing is asked of the router
    * until the pin has been still for a moment, and one drag across three
    * counties costs one request rather than three hundred.
+   *
+   * Either end counts as having moved. A pin-to-pin reading is about the gap
+   * between two pins, and a gap changes just as much when the far pin is
+   * dragged — a hub cannot move, which is why watching the near end alone was
+   * enough until pins could be measured to each other. Both are checked here,
+   * as one list, so a drag that moves both ends of the same reading still
+   * spends one request on it.
    */
   useEffect(() => {
-    const moved = pins.filter(
-      (pin) => isPricingDistanceStale(pin) && !measuringPinIds.has(pin.id),
-    );
+    const at = new Map(pins.map((pin) => [pin.id, pin]));
+    // Where the far end stands now — undefined when it is a hub, or a pin that
+    // has since been deleted, and in both cases only the near end can be stale.
+    const refNow = (pin: Pin): Pin | undefined => {
+      const refPinId = pin.pricingDistance?.refPinId;
+      return refPinId === undefined ? undefined : at.get(refPinId);
+    };
+    const moved = pins.filter((pin) => {
+      if (measuringPinIds.has(pin.id) || !pin.pricingDistance) return false;
+      if (isPricingDistanceStale(pin)) return true;
+      const target = refNow(pin);
+      return (
+        target !== undefined &&
+        straightLineMetres(pin.pricingDistance.refAt, target) > STALE_AFTER_METRES
+      );
+    });
     if (moved.length === 0) return;
     const timer = window.setTimeout(() => {
       moved.forEach((pin) => remeasureRef.current(pin));
@@ -1091,6 +1162,18 @@ export default function App() {
       prev && !polygons.some((p) => p.id === prev) ? null : prev,
     );
   }, [polygons]);
+
+  // And the same for a half-named drive whose chosen end was one of the user's
+  // pins: deleted, cleared away or replaced by an import, it would otherwise
+  // leave the map waiting to be told the other end of a journey that has lost
+  // its first. A hub end survives all of this — it belongs to the backdrop.
+  useEffect(() => {
+    setPendingEnd((prev) =>
+      prev?.point.pinId !== undefined && !pins.some((p) => p.id === prev.point.pinId)
+        ? null
+        : prev,
+    );
+  }, [pins]);
 
   // And for the picked pin, which its own Delete press is the usual way to lose.
   useEffect(() => {
@@ -1213,20 +1296,29 @@ export default function App() {
    */
   const takePricingReading = async (
     pin: Pin,
-    point: { name: string; lat: number; lon: number },
+    point: { name: string; lat: number; lon: number; pinId?: string },
+    run: PricingDistance["run"],
     announce: boolean,
   ) => {
-    const from: LatLon = { lat: pin.lat, lon: pin.lon };
-    const label = point.name.trim() || "that pricing point";
+    const pinAt: LatLon = { lat: pin.lat, lon: pin.lon };
+    const label = point.name.trim() || (point.pinId ? "that pin" : "that pricing point");
+    // Said the way it was asked for, so the step in the undo list reads like the
+    // journey and not like the storage: a drive out of a hub is "measuring
+    // Hartford to TMC-001", even though the reading it produces hangs off the
+    // pin at the far end, because that is the only end that is ours.
+    const journey =
+      run === "pin-to-ref"
+        ? `${pinName(pin.id)} to ${label}`
+        : `${label} to ${pinName(pin.id)}`;
 
     const token = (measureSeqRef.current.get(pin.id) ?? 0) + 1;
     measureSeqRef.current.set(pin.id, token);
     setMeasuringPinIds((prev) => new Set(prev).add(pin.id));
 
-    const distance = await measurePricingDistance(from, point);
+    const distance = await measurePricingDistance(pinAt, point, run);
 
-    // A later reading for this same pin has been asked for since — another hub
-    // clicked, or the pin dragged on again. This answer is about a question
+    // A later reading for this same pin has been asked for since — another end
+    // named, or the pin dragged on again. This answer is about a question
     // that has been superseded, and the newer one owns the card from here.
     if (measureSeqRef.current.get(pin.id) !== token) return;
     setMeasuringPinIds((prev) => {
@@ -1251,37 +1343,132 @@ export default function App() {
       updateQuietly(write);
       return;
     }
-    commitPins(`measuring ${pinName(pin.id)} to ${label}`, write);
+    commitPins(`measuring ${journey}`, write);
     if (distance.by === "line") {
       toast(
         "info",
-        `Could not drive ${pinName(pin.id)} to ${label} — showing the straight-line distance instead.`,
+        `Could not drive ${journey} — showing the straight-line distance instead.`,
       );
     }
   };
 
+  /** Whether two ends of a drive are in fact the same place — the same pin, or
+   *  the same hub picked twice. Two right-clicks on one marker is a mis-click,
+   *  not a journey. */
+  const sameEnd = (a: DirectionsPoint, b: DirectionsPoint): boolean =>
+    a.pinId !== undefined || b.pinId !== undefined
+      ? a.pinId === b.pinId
+      : a.lat === b.lat && a.lon === b.lon;
+
   /**
-   * Measure the picked pin against a point on the pricing map.
+   * Drive between the two ends the directions menu has been given, and put the
+   * answer on whichever of them is a pin.
    *
-   * The second half of a two-click gesture: click your pin, then click the hub
-   * you want its mileage to. What arms the pricing point is the pick itself —
-   * see the clickable effect in MapCanvas — so there is no mode to enter and
-   * none to leave, and the pin stays picked afterwards, which makes measuring
-   * it against a second hub one more click rather than three.
+   * Storage and direction are two questions, and this is where they part. The
+   * drive runs the way it was asked for — `run` carries that into the reading,
+   * and the router is given the points in that order, because a route home is
+   * not a route out reversed. Where the reading *lives* is decided separately,
+   * and by one rule: a reading hangs off a pin, because a hub belongs to a
+   * backdrop we do not own and cannot write to. So an origin pin keeps its own
+   * reading; a drive out of a hub is kept by the pin it arrives at.
+   *
+   * Which leaves hub to hub, the one pair with nowhere to put an answer. It is
+   * a fair thing to ask for and we cannot hold it, so it is said plainly rather
+   * than silently doing nothing — a menu that answers two of its three
+   * combinations and ignores the third reads as broken.
    */
-  const measurePinToPricingPoint = (point: { name: string; lat: number; lon: number }) => {
-    const pin = pins.find((p) => p.id === selectedPinId);
-    if (pin) void takePricingReading(pin, point, true);
+  const measureBetween = (origin: DirectionsPoint, destination: DirectionsPoint) => {
+    const originPin = origin.pinId ? pins.find((p) => p.id === origin.pinId) : undefined;
+    const destinationPin = destination.pinId
+      ? pins.find((p) => p.id === destination.pinId)
+      : undefined;
+
+    // Pick the pin the answer is about to land on.
+    //
+    // The directions panel shows the *picked* pin's route, and right-clicking
+    // picks nothing — so without this the reading arrived on a card nobody was
+    // looking at, and the panel stayed empty until that pin happened to be
+    // clicked. Which is the one thing the gesture was supposed to save.
+    //
+    // It has to happen here, before the router is asked, rather than when the
+    // answer lands: `takePricingReading` marks the pin as measuring in this
+    // same tick, so picking it now means the panel opens on the spinner and
+    // then fills in, instead of appearing fully formed a second later with no
+    // sign in between that anything was happening.
+    //
+    // Same order as the branches below, so the pin picked is always the pin
+    // written to.
+    const holder = originPin ?? destinationPin;
+    if (holder) selectPin(holder.id);
+
+    if (originPin) {
+      void takePricingReading(originPin, destination, "pin-to-ref", true);
+      return;
+    }
+    if (destinationPin) {
+      void takePricingReading(destinationPin, origin, "ref-to-pin", true);
+      return;
+    }
+    toast(
+      "info",
+      "A measurement has to start or end at one of your pins — two pricing-map points have nowhere to keep the answer.",
+    );
   };
 
-  // Re-take a reading against the hub it was already taken to, from wherever
-  // the pin now stands. Reached by the watch effect above through its ref.
+  /**
+   * One end of a drive named from the right-click menu.
+   *
+   * Either end may be named first, and naming the same end twice is a change of
+   * mind rather than half a second journey — so a pick that matches the end
+   * already waiting simply replaces it. A pick of the *other* end completes the
+   * pair, and the drive is taken in the order the two were named, not the order
+   * they were clicked in.
+   */
+  const nameDirectionsEnd = (end: DirectionsEnd, point: DirectionsPoint) => {
+    setDirectionsMenu(null);
+    const waiting = pendingEnd;
+    if (!waiting || waiting.end === end) {
+      setPendingEnd({ end, point });
+      return;
+    }
+    if (sameEnd(waiting.point, point)) {
+      toast("info", "Pick two different places — a drive needs somewhere to go.");
+      return;
+    }
+    setPendingEnd(null);
+    const [origin, destination] =
+      end === "to" ? [waiting.point, point] : [point, waiting.point];
+    measureBetween(origin, destination);
+  };
+
+  /** What the map hands back when a pin is right-clicked: the pin as an end of
+   *  a drive, under the name an analyst knows it by. */
+  const pinAsDirectionsPoint = (id: string): DirectionsPoint | null => {
+    const pin = pins.find((p) => p.id === id);
+    return pin ? { name: pinName(pin.id), lat: pin.lat, lon: pin.lon, pinId: pin.id } : null;
+  };
+
+  // Re-take a reading against the point it was already taken to, from wherever
+  // the pin now stands, and the same way round — a drive that was asked for out
+  // of a hub is still that drive after the pin at its far end has been nudged.
+  // Reached by the watch effect above through its ref.
   remeasureRef.current = (pin: Pin) => {
     const previous = pin.pricingDistance;
     if (!previous) return;
+    // A pin on the far end is measured to where it stands *now*, and under
+    // whatever it is called now: it may be the end that moved, and a renumbered
+    // pin should not go on being named by the reading as it was. A hub — or a
+    // far pin since deleted — has only the position the reading recorded, which
+    // is still a real place, and still the one the mileage is about.
+    const target = previous.refPinId
+      ? pins.find((p) => p.id === previous.refPinId)
+      : undefined;
     void takePricingReading(
       pin,
-      { name: previous.refName, lat: previous.refAt.lat, lon: previous.refAt.lon },
+      target
+        ? { name: pinName(target.id), lat: target.lat, lon: target.lon, pinId: target.id }
+        : { name: previous.refName, lat: previous.refAt.lat, lon: previous.refAt.lon },
+      previous.run,
       false,
     );
   };
@@ -2578,6 +2765,9 @@ export default function App() {
       disabled: mapsStatus !== "ready",
       onSelect: streetViewOpen ? addCameraAtStreetView : toggleCameraMode,
     },
+    // No measure tool. Directions are asked for by right-clicking the place
+    // they are about — see MapContextMenu — which needs no row here, because
+    // there is nothing to arm.
   ];
 
   return (
@@ -2968,7 +3158,9 @@ export default function App() {
               routes={routes}
               referenceLayer={pricingMap}
               showReferenceLayer={pricingMapOn}
-              onReferencePointClick={measurePinToPricingPoint}
+              onReferencePointContextMenu={(point, at) =>
+                setDirectionsMenu({ at, point })
+              }
               defaultOtherKey={config.defaultOtherKey}
               otherPinPresets={config.otherPinPresets}
               mapTheme={mapTheme}
@@ -3014,6 +3206,17 @@ export default function App() {
                 setHighlightId(id);
                 selectPin(id);
               }}
+              onMarkerContextMenu={(id, at) => {
+                // Not while a tool is armed. Right-click already means "finish
+                // this shape" to a trace in progress, and a menu opening over a
+                // pin instead — because the pointer happened to be on one —
+                // would be the trace refusing to end for no visible reason. The
+                // pricing map's points go inert under the same rule, in the
+                // canvas; pins cannot, because they stay clickable throughout.
+                if (anyMapMode) return;
+                const point = pinAsDirectionsPoint(id);
+                if (point) setDirectionsMenu({ at, point });
+              }}
               onPolygonAdd={addPolygon}
               onPathAdd={addPath}
               onCameraAdd={(lat, lon) => {
@@ -3040,6 +3243,10 @@ export default function App() {
               onCameraDragged={moveCamera}
               onCameraSelect={selectCamera}
               selectedCameraId={selectedCameraId}
+              // A half-named drive deliberately survives this. Clearing the pick
+              // is how you get a clean look at the map, and needing to pan or
+              // deselect between the two right-clicks is ordinary — Esc is the
+              // way out of the gesture, not a stray click on the ground.
               onSelectionClear={clearMapSelection}
               onStreetViewChange={(open) => {
                 setStreetViewOpen(open);
@@ -3160,10 +3367,29 @@ export default function App() {
               </div>
             )}
 
+            {/* Half a drive, waiting for its other end. The one pill that names
+                its subject: the right-click that completes this is going to be
+                made somewhere else on the map, possibly after a pan, and by
+                then there is nothing else on screen still saying which end was
+                already chosen or which way round the journey runs. */}
+            {pendingEnd && (
+              <div className="map-drop-hint" role="status">
+                <IconRuler size={14} />
+                <span>
+                  Directions {pendingEnd.end}{" "}
+                  <b className="map-hint-name">{pendingEnd.point.name}</b> · right-click the
+                  other end and choose “Directions {pendingEnd.end === "from" ? "to" : "from"}{" "}
+                  here”
+                </span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
+
             {/* What is picked, and the key that removes it — the shortcut has
                 nowhere else to announce itself. Stands down while a mode is
-                armed so the two pills never land on top of each other. */}
-            {mapSelectionLabel && !anyMapMode && (
+                armed, or while a drive is half named, so the pills never land
+                on top of each other. */}
+            {mapSelectionLabel && !anyMapMode && !pendingEnd && (
               <div className="map-drop-hint" role="status">
                 {selectedPin ? (
                   <IconPin size={14} />
@@ -3177,14 +3403,11 @@ export default function App() {
                 <span>
                   <b className="map-hint-name">{mapSelectionLabel}</b> selected · press{" "}
                   <kbd>Del</kbd> to remove
-                  {/* The measure gesture has nowhere else to announce itself:
-                      it arms no tool and adds no button, and a pricing point
-                      that only takes a click while a pin is picked would
-                      otherwise never be discovered. Only said when there is a
-                      layer up with points on it to click. */}
-                  {selectedPin && pricingMapOn && pricingMap && (
-                    <> · click a pricing-map point to measure the distance</>
-                  )}
+                  {/* Directions used to be announced here, because a hub that
+                      only took a click while a pin was picked would otherwise
+                      never have been found. Right-click needs no such notice:
+                      the gesture is on the thing it is about, and a menu is
+                      where people already look for one. */}
                 </span>
               </div>
             )}
@@ -3264,6 +3487,38 @@ export default function App() {
                   ? `Show pins (${pins.length})`
                   : `Show cameras (${cameras.length})`}
               </button>
+            )}
+
+            {/* The route behind the picked pin's reading, on the left, where
+                nothing else on the map lives. Rendered off the pick and the
+                reading and nothing else, which is the whole of how it keeps
+                step: pick another pin and it is that pin's route, measure
+                again and it is the new one, clear the reading and it is gone. */}
+            {selectedPin && (selectedPin.pricingDistance || measuringPinIds.has(selectedPin.id)) && (
+              <DirectionsPanel
+                pin={selectedPin}
+                pinName={pinName(selectedPin.id)}
+                measuring={measuringPinIds.has(selectedPin.id)}
+                onClear={() => clearPricingDistance(selectedPin.id)}
+              />
+            )}
+
+            {/* Outside .map-area's overflow, and last, so a menu opened on a
+                marker near an edge is neither clipped by the map nor drawn
+                under the pin drawer. It positions itself in viewport
+                coordinates, so where it sits in the tree costs it nothing. */}
+            {directionsMenu && (
+              <MapContextMenu
+                at={directionsMenu.at}
+                point={directionsMenu.point}
+                pending={
+                  pendingEnd && sameEnd(pendingEnd.point, directionsMenu.point)
+                    ? pendingEnd.end
+                    : null
+                }
+                onPick={(end) => nameDirectionsEnd(end, directionsMenu.point)}
+                onClose={() => setDirectionsMenu(null)}
+              />
             )}
 
             <PinPanel

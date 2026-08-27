@@ -358,7 +358,7 @@ Everything the macro did, same rules, same output:
     │   ├── App.tsx         # state + orchestration
     │   ├── naming.ts       # live-preview mirror of backend naming (keep in sync!)
     │   ├── api.ts / maps.ts / types.ts
-    │   └── components/     # MapCanvas, PinPanel, PinCard, Search/Upload/Settings panels, dialogs, toasts
+    │   └── components/     # MapCanvas, PinPanel, PinCard, DirectionsPanel, Search/Upload/Settings panels, dialogs, toasts
     └── nginx.conf          # serves SPA + proxies /api → backend
 ```
 

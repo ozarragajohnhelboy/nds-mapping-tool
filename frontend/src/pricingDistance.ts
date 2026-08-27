@@ -1,5 +1,6 @@
 /**
- * How far a study pin is from a point on the national pricing map.
+ * How far a study pin is from a reference point — a named hub on the national
+ * pricing map, or another pin — and the drive that gets there.
  *
  * The pricing map is not only tier washes: it carries named hub points —
  * "41-Northeast - Hartford, CT", "Atlanta, GA - 18" — and folders of rings
@@ -10,11 +11,18 @@
  * drive can be got — where it says so rather than passing the shorter number
  * off as the answer.
  *
+ * Having asked for the drive, it keeps the turns. The number on its own says
+ * how far; an analyst pricing a job off it wants to see *which way* before
+ * trusting it, because a hub on the far side of a river measures long for a
+ * reason worth seeing. So the request carries `steps=true`, the reading carries
+ * the route, and the directions panel reads what the pin's card has no room
+ * for.
+ *
  * Nothing in here reaches the export. A reading is a note an analyst takes
  * while pricing a job; the KMZ a client gets is pins, areas, paths and cameras,
  * and this is none of those.
  */
-import type { LatLon, PricingDistance } from "./types";
+import type { LatLon, PricingDistance, RouteStep, RouteTurn } from "./types";
 
 /** The international mile, exactly. */
 export const METRES_PER_MILE = 1609.344;
@@ -85,26 +93,229 @@ export const isPricingDistanceStale = (pin: {
   pricingDistance?: PricingDistance;
 }): boolean =>
   pin.pricingDistance !== undefined &&
-  straightLineMetres(pin.pricingDistance.from, pin) > STALE_AFTER_METRES;
+  straightLineMetres(pin.pricingDistance.pinAt, pin) > STALE_AFTER_METRES;
 
 /**
- * A driven distance in metres from the public OSRM server, or null when it has
+ * A mileage as a turn-by-turn step prints it.
+ *
+ * Feet under a tenth of a mile, where `formatMiles` gives up and says "<0.1 mi".
+ * That is the right answer for a hub two hundred miles away and the wrong one
+ * for a list of turns: a route across a town centre is mostly steps of a few
+ * hundred feet, and a column reading "<0.1 mi" five rows running tells an
+ * analyst nothing about which of those turns is the long one. Feet are also
+ * what Google Earth prints for the same steps — which is the tool this list
+ * exists to be checked against.
+ *
+ * Rounded to the foot rather than to the ten, for that same reason: a rounding
+ * of our own invention would put a difference in every row.
+ */
+export function formatStepDistance(miles: number): string {
+  if (!Number.isFinite(miles) || miles < 0) return "— mi";
+  if (miles < 0.1) return `${Math.round(miles * FEET_PER_MILE)} ft`;
+  return formatMiles(miles);
+}
+
+/** Feet in a mile. The survey foot does not come into it at this scale. */
+const FEET_PER_MILE = 5280;
+
+/** A step as one line of prose — what a tooltip and a screen reader get. */
+export const stepText = (step: RouteStep): string =>
+  [step.maneuver, step.road].filter(Boolean).join(" ");
+
+/** The eight-point compass from north, clockwise: the order a bearing indexes. */
+const COMPASS = [
+  "north",
+  "northeast",
+  "east",
+  "southeast",
+  "south",
+  "southwest",
+  "west",
+  "northwest",
+];
+
+/** Which of the eight a bearing points at. Sixteen points would be more precise
+ *  and less readable — "head north-northeast" is not how anyone says it. */
+function compassPoint(bearing: number): string {
+  if (!Number.isFinite(bearing)) return "off";
+  return COMPASS[Math.round((((bearing % 360) + 360) % 360) / 45) % 8];
+}
+
+/** 1st, 2nd, 3rd, 4th — for the exit a roundabout is left by. */
+function ordinal(n: number): string {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+}
+
+/** How OSRM words the direction of a maneuver, and what this app draws for it. */
+const TURNS: Record<string, RouteTurn> = {
+  left: "left",
+  right: "right",
+  "slight left": "slight-left",
+  "slight right": "slight-right",
+  "sharp left": "sharp-left",
+  "sharp right": "sharp-right",
+  straight: "straight",
+  uturn: "uturn",
+};
+
+/** The same, as the words that go in a sentence: "Turn <this> onto Main St". */
+const TURN_WORDS: Record<string, string> = {
+  left: "left",
+  right: "right",
+  "slight left": "slightly left",
+  "slight right": "slightly right",
+  "sharp left": "sharp left",
+  "sharp right": "sharp right",
+  straight: "straight",
+  uturn: "around",
+};
+
+/** One step as OSRM sends it, in the parts this app reads. */
+interface OsrmStep {
+  distance?: number;
+  name?: string;
+  ref?: string;
+  maneuver?: {
+    type?: string;
+    modifier?: string;
+    exit?: number;
+    bearing_after?: number;
+  };
+}
+
+/**
+ * One of OSRM's steps, put into the words the panel shows.
+ *
+ * The router's maneuver vocabulary is a pair — a `type` saying what kind of
+ * junction it is, a `modifier` saying which way you go through it — and the two
+ * do not compose into one sentence each. "turn"/"left" and "end of road"/"left"
+ * are both "turn left" to a driver, while "fork"/"left" is "keep left" and
+ * "on ramp"/"left" is "take the ramp on the left": one modifier, three
+ * sentences. So this switches on the type and reads the modifier inside it,
+ * rather than trying to glue the two together.
+ *
+ * Anything unrecognised falls through to "Continue" — both the safest thing to
+ * tell a driver about a junction we cannot name, and true of every maneuver
+ * OSRM has that is not listed here: `notification` and the two `exit` types are
+ * all continuations with a note attached.
+ */
+export function describeStep(raw: OsrmStep): RouteStep {
+  // `name` is the road; `ref` is its number ("US 401"), and is all there is on
+  // a trunk road carrying no other name. Name first, so a street keeps
+  // "S Wilmington St" rather than the route number that also runs down it.
+  const road = (raw.name ?? "").trim() || (raw.ref ?? "").trim();
+  const type = (raw.maneuver?.type ?? "").trim();
+  const modifier = (raw.maneuver?.modifier ?? "").trim();
+  const turn = TURNS[modifier] ?? "straight";
+  const words = TURN_WORDS[modifier] ?? "";
+  const miles = Math.max(0, raw.distance ?? 0) / METRES_PER_MILE;
+  // "onto" a road you are joining, "on" one you are already travelling. The
+  // difference is small, and it is most of why these read like directions
+  // rather than like rows of data.
+  const onto = road ? " onto" : "";
+  const on = road ? " on" : "";
+
+  /** A step in this maneuver's words. `shape` overrides the arrow where the
+   *  modifier is not what the arrow should be drawn from; `says` overrides the
+   *  road where the sentence has already spoken it. */
+  const say = (maneuver: string, shape: RouteTurn = turn, says = road): RouteStep => ({
+    maneuver,
+    road: says,
+    turn: shape,
+    miles,
+  });
+
+  switch (type) {
+    case "depart":
+      return say(`Head ${compassPoint(raw.maneuver?.bearing_after ?? NaN)}${on}`, "depart");
+    case "arrive": {
+      // The one step whose road is not something you travel along — it is where
+      // the destination stands — so it goes in the sentence rather than in the
+      // bold half, which everywhere else means "the road this step runs on".
+      // Which side it is on is the last useful thing a route has to say, and
+      // the only place a modifier means "the destination is over there" rather
+      // than "steer this way".
+      const side = modifier === "left" || modifier === "right" ? `, on the ${modifier}` : "";
+      return say(
+        road ? `Arrive on ${road}${side}` : `Arrive at the destination${side}`,
+        "arrive",
+        "",
+      );
+    }
+    case "turn":
+      return say(modifier === "uturn" ? `Make a U-turn${onto}` : `Turn ${words}${onto}`);
+    case "end of road":
+      return say(`Turn ${words}${onto}`);
+    case "fork":
+      return say(words ? `Keep ${words}${onto}` : `Keep going${onto}`);
+    case "merge":
+      return say(`Merge${onto}`);
+    case "on ramp":
+      return say(words ? `Take the ramp ${words}${onto}` : `Take the ramp${onto}`);
+    case "off ramp":
+      return say(words ? `Take the exit ${words}${onto}` : `Take the exit${onto}`);
+    case "new name":
+      return say(`Continue${onto}`);
+    case "continue":
+      return say(modifier === "uturn" ? `Make a U-turn${onto}` : `Continue${onto}`);
+    case "roundabout":
+    case "rotary": {
+      const exit = raw.maneuver?.exit;
+      return say(
+        typeof exit === "number" && exit > 0
+          ? `At the roundabout, take the ${ordinal(exit)} exit${onto}`
+          : `At the roundabout, continue${onto}`,
+        "roundabout",
+      );
+    }
+    case "roundabout turn":
+      return say(`At the roundabout, turn ${words}${onto}`, "roundabout");
+    default:
+      return say(`Continue${onto}`);
+  }
+}
+
+/** What the router had to say about one drive: how far, and how you get there. */
+export interface DrivenRoute {
+  metres: number;
+  steps: RouteStep[];
+}
+
+/**
+ * The drive between two points from the public OSRM server, or null when it has
  * nothing to say — no road connection, a rate limit, the network down.
  *
- * `overview=false` because the line itself is not wanted here, only its length:
- * a route import asks the same server for geometry and gets back a few hundred
- * KB of it, where this needs one number.
+ * `steps=true` is what turns a number into directions, and it is asked for on
+ * every reading rather than on demand: the alternative is a second round trip
+ * at the moment an analyst opens the panel, which is the one moment they are
+ * waiting on it. `overview=false` still holds — that suppresses the *route's*
+ * geometry, a few hundred KB of shape this app does not draw, while the steps
+ * come back regardless and cost a line of text each.
+ *
+ * One leg, because one pair of points is one leg; a route carrying none is one
+ * OSRM could not break down, and reads here as no steps rather than as no
+ * answer — the mileage is still good.
  */
-export async function fetchDrivingMetres(from: LatLon, to: LatLon): Promise<number | null> {
+export async function fetchDrivingRoute(from: LatLon, to: LatLon): Promise<DrivenRoute | null> {
   const coordinates = `${from.lon},${from.lat};${to.lon},${to.lat}`;
-  const params = new URLSearchParams({ overview: "false", alternatives: "false" });
+  const params = new URLSearchParams({
+    overview: "false",
+    alternatives: "false",
+    steps: "true",
+  });
   const response = await fetch(
     `https://router.project-osrm.org/route/v1/driving/${coordinates}?${params}`,
   );
   if (!response.ok) return null;
-  const body = (await response.json()) as { routes?: { distance?: number }[] };
-  const metres = body.routes?.[0]?.distance;
-  return typeof metres === "number" && Number.isFinite(metres) && metres >= 0 ? metres : null;
+  const body = (await response.json()) as {
+    routes?: { distance?: number; legs?: { steps?: OsrmStep[] }[] }[];
+  };
+  const route = body.routes?.[0];
+  const metres = route?.distance;
+  if (typeof metres !== "number" || !Number.isFinite(metres) || metres < 0) return null;
+  return { metres, steps: (route?.legs?.[0]?.steps ?? []).map(describeStep) };
 }
 
 /**
@@ -113,26 +324,42 @@ export async function fetchDrivingMetres(from: LatLon, to: LatLon): Promise<numb
  *
  * Never throws — a measurement that failed still has an honest number to show,
  * and an analyst reaching for a mileage should not be handed an error where a
- * "straight line" label would do.
+ * "straight line" label would do. A straight line carries no steps: it is not a
+ * route anybody could drive, and listing one turn for it would be inventing the
+ * very thing the label exists to admit we do not have.
  */
 export async function measurePricingDistance(
-  from: LatLon,
-  point: { name: string; lat: number; lon: number },
+  pinAt: LatLon,
+  point: { name: string; lat: number; lon: number; pinId?: string },
+  run: PricingDistance["run"] = "pin-to-ref",
 ): Promise<PricingDistance> {
   const refAt: LatLon = { lat: point.lat, lon: point.lon };
-  let driven: number | null = null;
+  // Driven the way it was asked for. The router is given the two points in the
+  // order the journey runs, because that order is most of the answer: a one-way
+  // street is one-way in one direction, and asking for the way back and showing
+  // it as the way out would be showing turns nobody could take.
+  const [origin, destination] = run === "pin-to-ref" ? [pinAt, refAt] : [refAt, pinAt];
+  let driven: DrivenRoute | null = null;
   try {
-    driven = await fetchDrivingMetres(from, refAt);
+    driven = await fetchDrivingRoute(origin, destination);
   } catch {
     driven = null;
   }
   return {
     refName: point.name.trim() || "Pricing map point",
     refAt,
-    miles: driven === null ? straightLineMiles(from, refAt) : driven / METRES_PER_MILE,
+    // Only present when the far end is a pin, so that "is this a pin-to-pin
+    // reading?" stays one question with one answer rather than an id that is
+    // sometimes the empty string.
+    ...(point.pinId ? { refPinId: point.pinId } : {}),
+    run,
+    // The straight line is the same line either way round, which is the one
+    // thing the two directions do agree on.
+    miles: driven === null ? straightLineMiles(pinAt, refAt) : driven.metres / METRES_PER_MILE,
     by: driven === null ? "line" : "road",
+    steps: driven?.steps ?? [],
     // The position asked about, not the pin's position when the answer lands:
     // a pin dragged while OSRM was thinking has left the place this measures.
-    from: { lat: from.lat, lon: from.lon },
+    pinAt: { lat: pinAt.lat, lon: pinAt.lon },
   };
 }

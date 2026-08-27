@@ -292,3 +292,80 @@ export const IconUser = (p: IconProps) =>
     </>,
     p,
   );
+
+/**
+ * How far round a straight-ahead arrow is turned to point the way a maneuver
+ * goes, in degrees clockwise.
+ *
+ * One arrow turned, rather than nine drawn. A junction icon set normally draws
+ * each turn as its own glyph — a hooked stem for a sharp left, a kinked one for
+ * a slight left — and at 14px in a list that detail is the first thing to go,
+ * leaving nine shapes that differ mostly in where a stroke ends. An arrow that
+ * simply points where you are about to go survives the size, and the sentence
+ * beside it carries every distinction the shape would have been making.
+ */
+const TURN_ANGLE: Record<string, number> = {
+  straight: 0,
+  "slight-right": 45,
+  right: 90,
+  "sharp-right": 135,
+  "sharp-left": -135,
+  left: -90,
+  "slight-left": -45,
+};
+
+/**
+ * The arrow beside one turn-by-turn step.
+ *
+ * Three maneuvers are not turns and so are not arrows: leaving is a dot on the
+ * spot you start from, arriving is the pin the whole route is aimed at, and a
+ * roundabout is the one junction whose shape *is* the instruction. Everything
+ * else is the straight-ahead arrow, turned.
+ */
+export const IconManeuver = ({ turn, ...p }: IconProps & { turn: string }) => {
+  if (turn === "depart") {
+    return base(
+      <>
+        <circle cx="12" cy="12" r="3.5" />
+        <circle cx="12" cy="12" r="8" strokeOpacity="0.35" />
+      </>,
+      p,
+    );
+  }
+  if (turn === "arrive") {
+    return base(
+      <>
+        <path d="M18 10c0 4.5-6 10-6 10s-6-5.5-6-10a6 6 0 0 1 12 0Z" />
+        <circle cx="12" cy="10" r="2" />
+      </>,
+      p,
+    );
+  }
+  if (turn === "uturn") {
+    return base(
+      <>
+        <path d="M8 20v-8a4 4 0 0 1 8 0v5" />
+        <path d="m13 14 3 3 3-3" />
+      </>,
+      p,
+    );
+  }
+  if (turn === "roundabout") {
+    return base(
+      <>
+        <circle cx="11" cy="10" r="4" />
+        <path d="M11 20v-6" />
+        <path d="M15 10h5" />
+        <path d="m18 7 3 3-3 3" />
+      </>,
+      p,
+    );
+  }
+  return base(
+    <g transform={`rotate(${TURN_ANGLE[turn] ?? 0} 12 12)`}>
+      <path d="M12 21V6" />
+      <path d="m6 12 6-6 6 6" />
+    </g>,
+    p,
+  );
+};
