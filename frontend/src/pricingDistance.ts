@@ -74,6 +74,19 @@ export const pricingDistanceText = (distance: PricingDistance): string =>
   `${formatMiles(distance.miles)} ${distance.by === "road" ? "by road" : "straight line"}`;
 
 /**
+ * Where the pin's end of a reading is, in words.
+ *
+ * The address when the geocoder has given one, and the coordinates when it has
+ * not — a point on the map always knows where it is, even when nothing knows
+ * what to call it, and five decimal places is about a metre. Never blank: this
+ * line exists to answer "where is TMC-001?", and an empty answer would leave
+ * the question standing under the name that raised it.
+ */
+export const pinPlaceText = (distance: PricingDistance): string =>
+  distance.pinAddress?.trim() ||
+  `${distance.pinAt.lat.toFixed(5)}, ${distance.pinAt.lon.toFixed(5)}`;
+
+/**
  * How far a pin may drift from where it was measured before the reading stops
  * being the truth about where it now is — and so before it is taken again.
  *

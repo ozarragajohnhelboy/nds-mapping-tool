@@ -269,6 +269,19 @@ function reverseGeocode(
 }
 
 /**
+ * A geocoded address as a line under a name wants to read it.
+ *
+ * Google finishes every US address with ", USA", which is the one part of it
+ * nobody reading a route between two American towns needs told. Everything else
+ * is left exactly as Google formatted it — the house number, the abbreviations,
+ * the ZIP — because that is the form an analyst will be pasting into the next
+ * tool along, and a tidier one of our own would not match.
+ */
+function shortAddress(formatted: string): string {
+  return formatted.trim().replace(/,\s*USA$/i, "");
+}
+
+/**
  * Where an uploaded row says it is, when its file gave coordinates for it.
  *
  * Null is the ordinary (Street, City, State) row, which knows an address and
@@ -1315,7 +1328,18 @@ export default function App() {
     measureSeqRef.current.set(pin.id, token);
     setMeasuringPinIds((prev) => new Set(prev).add(pin.id));
 
-    const distance = await measurePricingDistance(pinAt, point, run);
+    const driven = await measurePricingDistance(pinAt, point, run);
+    // A reading taken from a spot the last one was taken from — the same pin
+    // priced against a second hub, or driven the other way round — already
+    // knows what that spot is called, and asking Google the same question about
+    // the same coordinate would spend a lookup to be told it again. Only a pin
+    // that has moved has an address still to find.
+    const known = pin.pricingDistance;
+    const carried =
+      known?.pinAddress && known.pinAt.lat === pinAt.lat && known.pinAt.lon === pinAt.lon
+        ? known.pinAddress
+        : "";
+    const distance: PricingDistance = carried ? { ...driven, pinAddress: carried } : driven;
 
     // A later reading for this same pin has been asked for since — another end
     // named, or the pin dragged on again. This answer is about a question
@@ -1339,17 +1363,63 @@ export default function App() {
           )
         : d;
 
-    if (!announce) {
+    if (announce) {
+      commitPins(`measuring ${journey}`, write);
+      if (distance.by === "line") {
+        toast(
+          "info",
+          `Could not drive ${journey} — showing the straight-line distance instead.`,
+        );
+      }
+    } else {
       updateQuietly(write);
-      return;
     }
-    commitPins(`measuring ${journey}`, write);
-    if (distance.by === "line") {
-      toast(
-        "info",
-        `Could not drive ${journey} — showing the straight-line distance instead.`,
-      );
-    }
+
+    // The mileage does not wait on the address: the number and the turns are
+    // what was asked for, and Google is a second round trip for a line under a
+    // name. So the reading lands first and the address catches it up.
+    void nameReadingPoint(pin.id, distance, token);
+  };
+
+  /**
+   * Say where the pin end of a fresh reading is, once the geocoder has an
+   * answer for it.
+   *
+   * A route names its two ends, and the pin's end is named "TMC-001" — which
+   * tells an analyst which study the drive is about and nothing at all about
+   * where it set off from. The address is what closes that gap, and it can only
+   * come from Google: a pin holds a coordinate, and the name it wears is
+   * whatever it was called when it was made.
+   *
+   * Quietly, and as a patch of the reading already written, for the reason the
+   * dropped pin's address lands quietly: it is the tail of a measurement, not
+   * an edit of its own, and undo should take the whole measurement away rather
+   * than first putting back the version of it that had no address.
+   *
+   * Silence is a real outcome here — an unreachable Google, a point in the sea,
+   * a map that has not loaded — and the panel is written to survive it. Nothing
+   * is retried and nothing is said: `pinPlaceText` falls back to the
+   * coordinates, which are never wrong, only less friendly.
+   */
+  const nameReadingPoint = async (pinId: string, reading: PricingDistance, token: number) => {
+    if (reading.pinAddress || mapsStatus !== "ready") return;
+    geocoderRef.current ??= new google.maps.Geocoder();
+    const address = shortAddress(
+      await reverseGeocode(geocoderRef.current, reading.pinAt.lat, reading.pinAt.lon),
+    );
+    if (!address) return;
+    // Checked against the pin's own reading rather than only against the token,
+    // because the reading can be cleared from the card or undone away without a
+    // newer measurement being asked for. It is the same object that was written
+    // or it is not the reading this address is about.
+    if (measureSeqRef.current.get(pinId) !== token) return;
+    updateQuietly((d) => {
+      const index = d.pins.findIndex((p) => p.id === pinId && p.pricingDistance === reading);
+      if (index < 0) return d;
+      const pins = [...d.pins];
+      pins[index] = { ...pins[index], pricingDistance: { ...reading, pinAddress: address } };
+      return withPins(d, pins);
+    });
   };
 
   /** Whether two ends of a drive are in fact the same place — the same pin, or

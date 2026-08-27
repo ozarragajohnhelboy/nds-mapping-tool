@@ -6,6 +6,7 @@ import {
   isPricingDistanceStale,
   measurePricingDistance,
   METRES_PER_MILE,
+  pinPlaceText,
   pricingDistanceText,
   STALE_AFTER_METRES,
   stepText,
@@ -83,6 +84,21 @@ describe("pricingDistanceText", () => {
   it("says which of the two numbers it is", () => {
     expect(pricingDistanceText(distance())).toBe("24.6 mi by road");
     expect(pricingDistanceText(distance({ by: "line" }))).toBe("24.6 mi straight line");
+  });
+});
+
+describe("pinPlaceText", () => {
+  it("says the address the pin end reverse-geocoded to", () => {
+    expect(pinPlaceText(distance({ pinAddress: "4820 Dovetail Dr, Columbus, OH 43235" }))).toBe(
+      "4820 Dovetail Dr, Columbus, OH 43235",
+    );
+  });
+
+  it("falls back to where the reading was taken, which is never unknown", () => {
+    // A reading from before addresses were asked for, one Google had nothing
+    // to say about, and one taken with the map unreachable all arrive here.
+    expect(pinPlaceText(distance())).toBe("41.78454, -73.91366");
+    expect(pinPlaceText(distance({ pinAddress: "   " }))).toBe("41.78454, -73.91366");
   });
 });
 

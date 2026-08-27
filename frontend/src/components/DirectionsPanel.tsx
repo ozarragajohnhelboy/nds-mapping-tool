@@ -3,6 +3,7 @@ import type { Pin, RouteStep } from "../types";
 import {
   formatStepDistance,
   isPricingDistanceStale,
+  pinPlaceText,
   pricingDistanceText,
   stepText,
 } from "../pricingDistance";
@@ -92,6 +93,19 @@ export function DirectionsPanel({ pin, pinName, measuring, onClear }: Props) {
     distance.run === "pin-to-ref"
       ? [pinName, distance.refName]
       : [distance.refName, pinName];
+  // Only one of those two names is a place. A hub names the town it is in, and
+  // the arrival step says which kerb of it you stop at; a pin is "TMC-001",
+  // which names a study and leaves an analyst reading a route with no idea
+  // where it set off from. So the pin's end says where it is underneath — and
+  // it is the pin's end wherever `run` has put it, since the drive out of a hub
+  // ends at the pin rather than starting there.
+  const place = pinPlaceText(distance);
+  // Unless the pin is already called that. A pin dropped on the map takes the
+  // address for its name, and printing it twice under itself reads as a fault
+  // rather than as an answer.
+  const pinPlace = place.toLowerCase() === pinName.trim().toLowerCase() ? "" : place;
+  const [startPlace, endPlace] =
+    distance.run === "pin-to-ref" ? [pinPlace, ""] : ["", pinPlace];
 
   return (
     <aside className="directions-panel" aria-label={`Directions from ${startName} to ${endName}`}>
@@ -136,7 +150,10 @@ export function DirectionsPanel({ pin, pinName, measuring, onClear }: Props) {
             <span className="directions-marker" aria-hidden="true">
               A
             </span>
-            <span className="directions-endpoint-name">{startName}</span>
+            <span className="directions-endpoint-name">
+              {startName}
+              {startPlace && <em className="directions-place">{startPlace}</em>}
+            </span>
           </div>
 
           {distance.by === "line" ? (
@@ -179,6 +196,7 @@ export function DirectionsPanel({ pin, pinName, measuring, onClear }: Props) {
             </span>
             <span className="directions-endpoint-name">
               {endName}
+              {endPlace && <em className="directions-place">{endPlace}</em>}
               {arrival && <em className="directions-arrival">{arrival.maneuver}</em>}
             </span>
           </div>

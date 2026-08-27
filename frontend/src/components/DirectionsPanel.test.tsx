@@ -72,6 +72,24 @@ describe("DirectionsPanel", () => {
     expect(screen.getByText(/Atlanta, GA - 18/)).toBeInTheDocument();
   });
 
+  it("says where the pin end is, under the name that does not say", () => {
+    render(panel(pinWith(reading({ pinAddress: "615 New Bern Pl, Raleigh, NC 27601" }))));
+    // Under the A end's own name, which is the end the pin is at on this run.
+    const [a] = screen.getAllByText("TMC-001 Raleigh");
+    expect(within(a).getByText("615 New Bern Pl, Raleigh, NC 27601")).toBeInTheDocument();
+  });
+
+  it("falls back to the coordinates when nothing could name the point", () => {
+    render(panel(pinWith(reading())));
+    expect(screen.getByText("35.78000, -78.63800")).toBeInTheDocument();
+  });
+
+  it("does not say it twice for a pin already named by its address", () => {
+    const named = reading({ pinAddress: "615 New Bern Pl, Raleigh, NC 27601" });
+    render(panel(pinWith(named), { pinName: "615 New Bern Pl, Raleigh, NC 27601" }));
+    expect(screen.getAllByText("615 New Bern Pl, Raleigh, NC 27601")).toHaveLength(1);
+  });
+
   it("lists every turn with its street and its own distance", () => {
     render(panel(pinWith(reading())));
     const steps = screen.getAllByRole("listitem");
@@ -169,6 +187,17 @@ describe("DirectionsPanel — a drive out of the hub", () => {
     const [a, b] = screen.getAllByText(/Atlanta, GA - 18|TMC-001 Raleigh/);
     expect(a).toHaveTextContent("TMC-001 Raleigh");
     expect(b).toHaveTextContent("Atlanta, GA - 18");
+  });
+
+  it("follows the pin to the B end with the address that says where it is", () => {
+    render(panel(pinWith({ ...inbound, pinAddress: "615 New Bern Pl, Raleigh, NC 27601" })));
+    const [b] = screen.getAllByText("TMC-001 Raleigh");
+    expect(within(b).getByText("615 New Bern Pl, Raleigh, NC 27601")).toBeInTheDocument();
+    // Alongside the arrival, not instead of it: which kerb is still the last
+    // thing the route has to say.
+    expect(within(b).getByText("Arrive on New Bern Pl, on the left")).toBeInTheDocument();
+    // And nothing under the hub, which has been a place all along.
+    expect(screen.getByText("Atlanta, GA - 18").textContent).toBe("Atlanta, GA - 18");
   });
 
   it("lists the turns of the journey that was actually asked for", () => {
