@@ -17,7 +17,7 @@ Drop the new file in this folder and delete the old one. That is the whole
 procedure — no rebuild, no restart, no code change:
 
 ```bash
-cp "National Pricing Map updated 6.1.2026.kmz" national_pricing_map/
+cp "National Pricing Map updated 11.1.2026.kmz" national_pricing_map/
 ```
 
 The backend notices the new file on the next request and re-reads it. Browsers
