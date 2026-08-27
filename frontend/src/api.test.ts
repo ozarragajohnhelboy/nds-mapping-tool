@@ -212,6 +212,31 @@ describe("generateKmz", () => {
     });
   });
 
+  it("leaves an analyst's measurement behind — the export has no field for it", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
+    const measured = [
+      {
+        ...pins[0],
+        pricingDistance: {
+          refName: "Atlanta, GA - 18",
+          refAt: { lat: 33.749, lon: -84.388 },
+          miles: 24.6,
+          by: "road" as const,
+          run: "pin-to-ref" as const,
+          pinAt: { lat: 41.5, lon: -81.7 },
+          steps: [
+            { maneuver: "Turn left onto", road: "S Wilmington St", turn: "left" as const, miles: 0.05 },
+          ],
+        },
+      },
+    ];
+    await generateKmz(measured, [], [], [], "OHIO", "study.kmz");
+
+    const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
+    expect(body.pins).toEqual(JSON.parse(JSON.stringify(pins)));
+    expect(body.pins[0]).not.toHaveProperty("pricingDistance");
+  });
+
   it("throws rather than handing back an error page as a download", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ detail: "Nothing to export." }, { status: 400 }));
     await expect(generateKmz([], [], [], [], "OHIO", "study.kmz")).rejects.toThrow(

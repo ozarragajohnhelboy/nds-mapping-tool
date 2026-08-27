@@ -45,6 +45,11 @@ export function PricingDistanceRow({ pin, measuring, onClear }: Props) {
   // fix. Said at all because that gap is visible: a drag holds the old number
   // on screen for as long as it lasts.
   const stale = isPricingDistanceStale(pin);
+  // Which way the drive was asked for. One word, and it has to be the right
+  // one: "to Hartford" and "from Hartford" are different journeys, and the
+  // strip is the only place a reading is read when the directions panel is
+  // rolled up or another pin is picked.
+  const towards = distance.run === "pin-to-ref" ? "to" : "from";
 
   return (
     <div className={`pin-measure ${stale ? "is-stale" : ""}`}>
@@ -52,7 +57,7 @@ export function PricingDistanceRow({ pin, measuring, onClear }: Props) {
       <span
         className="pin-measure-text"
         title={
-          `${pricingDistanceText(distance)} to ${distance.refName} ` +
+          `${pricingDistanceText(distance)} ${towards} ${distance.refName} ` +
           `(${distance.refAt.lat.toFixed(5)}, ${distance.refAt.lon.toFixed(5)})` +
           (stale ? " — taken before this pin was moved, and being taken again" : "") +
           (distance.by === "line"
@@ -61,7 +66,9 @@ export function PricingDistanceRow({ pin, measuring, onClear }: Props) {
         }
       >
         <strong className="pin-measure-value">{pricingDistanceText(distance)}</strong>
-        <span className="pin-measure-ref">to {distance.refName}</span>
+        <span className="pin-measure-ref">
+          {towards} {distance.refName}
+        </span>
         {/* Short deliberately. It rides on the end of a line that already
             carries a number and a hub name, in a panel narrow enough that the
             hub name is regularly the half being ellipsised — and this is the

@@ -57,13 +57,16 @@ interface Props {
   referenceLayer: ReferenceLayer | null;
   showReferenceLayer: boolean;
   /**
-   * A click landed on one of the pricing map's named points, which happens only
-   * while a pin is picked out — see the effect that makes them clickable. The
-   * one exception to "nothing in this layer takes a click": measuring a pin
-   * against a hub is a reading *about* the backdrop, so the backdrop is where
-   * it is asked for, and it stays inert the rest of the time.
+   * One of the pricing map's named points was right-clicked, for the directions
+   * menu. The one thing this layer takes a pointer for: a hub is one end of a
+   * drive an analyst wants to see, so the menu is asked for on the hub itself.
+   * A plain left-click on one still does nothing but drop the selection, the
+   * way the ground beneath it would.
    */
-  onReferencePointClick: (point: { name: string; lat: number; lon: number }) => void;
+  onReferencePointContextMenu: (
+    point: { name: string; lat: number; lon: number },
+    at: { x: number; y: number },
+  ) => void;
   defaultOtherKey: string;
   /** The stock colour palette, used here for the colour a path draws in. */
   otherPinPresets: OtherPreset[];
@@ -91,6 +94,9 @@ interface Props {
   onMarkerDragState: (id: string | null) => void;
   onMarkerDragged: (id: string, lat: number, lon: number) => void;
   onMarkerClick: (id: string) => void;
+  /** A pin was right-clicked, with where on screen it happened — the directions
+   *  menu opens at the cursor. */
+  onMarkerContextMenu: (id: string, at: { x: number; y: number }) => void;
   /** A route dot's drag started (which end) or finished (null). */
   onRouteDotDragState: (drag: { routeId: string; role: RouteEndRole } | null) => void;
   /** Where a route dot has got to, reported continuously through the drag. */
@@ -642,7 +648,7 @@ export function MapCanvas({
   routes,
   referenceLayer,
   showReferenceLayer,
-  onReferencePointClick,
+  onReferencePointContextMenu,
   defaultOtherKey,
   otherPinPresets,
   mapTheme,
@@ -662,6 +668,7 @@ export function MapCanvas({
   onMarkerDragState,
   onMarkerDragged,
   onMarkerClick,
+  onMarkerContextMenu,
   onRouteDotDragState,
   onRouteDotDragged,
   onPolygonAdd,
@@ -766,6 +773,8 @@ export function MapCanvas({
   dragRef.current = onMarkerDragged;
   const clickRef = useRef(onMarkerClick);
   clickRef.current = onMarkerClick;
+  const markerMenuRef = useRef(onMarkerContextMenu);
+  markerMenuRef.current = onMarkerContextMenu;
   const dragStateRef = useRef(onMarkerDragState);
   dragStateRef.current = onMarkerDragState;
   const mapClickRef = useRef(onMapClick);
@@ -800,8 +809,8 @@ export function MapCanvas({
   polygonSelectRef.current = onPolygonSelect;
   const selectionClearRef = useRef(onSelectionClear);
   selectionClearRef.current = onSelectionClear;
-  const referencePointClickRef = useRef(onReferencePointClick);
-  referencePointClickRef.current = onReferencePointClick;
+  const referenceMenuRef = useRef(onReferencePointContextMenu);
+  referenceMenuRef.current = onReferencePointContextMenu;
   // Read by applyMarkerStacking(), which marker listeners call — they are bound
   // once and would otherwise close over the first render's values.
   const hoveredPinIdRef = useRef(hoveredPinId);
@@ -845,6 +854,42 @@ export function MapCanvas({
     syncMarkers();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapsStatus]);
+
+  /**
+   * Right-click belongs to the map, so the browser's own menu does not get it.
+   *
+   * Every gesture bound to the right button — finishing a trace, dropping a
+   * polygon vertex, removing a path, asking for directions — used to fire
+   * *underneath* Chrome's Back/Reload/Inspect menu, which then covered the very
+   * thing that had just been clicked.
+   *
+   * On the container rather than on each overlay, because `contextmenu` passes
+   * through here on its way to every marker and shape Google draws inside it:
+   * one listener covers the pins, the pricing-map points, the shapes and the
+   * bare ground alike, and a gesture added later cannot forget to suppress it.
+   *
+   * In the *capture* phase, and that is the load-bearing part. Bubbling up from
+   * the marker would be the natural place to catch this, but only if nothing
+   * inside stops the event first — and the overlays are Google's, so what their
+   * own handlers do with propagation is not ours to rely on. Capture runs on
+   * the way down, before any of them, which is the one position no inner
+   * listener can take this away from.
+   *
+   * Default is all that is prevented, never propagation: Google's right-click
+   * listeners sit further in and still have to run, because they are what opens
+   * our menu.
+   *
+   * Scoped to the map itself — the pin drawer and the panels are siblings of
+   * this div, not children, so text in them keeps the native menu it should
+   * have.
+   */
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const swallow = (event: MouseEvent) => event.preventDefault();
+    container.addEventListener("contextmenu", swallow, true);
+    return () => container.removeEventListener("contextmenu", swallow, true);
+  }, []);
 
   useEffect(() => {
     mapRef.current?.setOptions({ styles: mapTheme === "dark" ? DARK_MAP_STYLES : [] });
@@ -1043,6 +1088,17 @@ export function MapCanvas({
           dragStateRef.current(null);
         });
         marker.addListener("click", () => clickRef.current(pin.id));
+        // Right-click asks for directions to or from this pin. Bound here, on
+        // every pin, unconditionally: unlike the tools, this gesture takes
+        // nothing away from a left-click, so there is no state it has to be
+        // armed into and none it can be caught out of.
+        marker.addListener("rightclick", (event: google.maps.MapMouseEvent) => {
+          const cursor = event.domEvent as MouseEvent | undefined;
+          markerMenuRef.current(pin.id, {
+            x: cursor?.clientX ?? 0,
+            y: cursor?.clientY ?? 0,
+          });
+        });
         markers.set(pin.id, marker);
       } else {
         existing.setIcon(pinMarkerIcon(pin, defaultOtherKey, pin.id === selectedPinId));
@@ -1276,15 +1332,26 @@ export function MapCanvas({
             .map((feature) => {
               const overlay = buildReferenceOverlay(feature, labelOnDark(mapTheme, mapView));
               // Bound as the layer is built, and left bound: the marker only
-              // ever *receives* the click while it is clickable, which the
-              // effect below turns on and off. The handler reads a ref so a
-              // listener attached once still calls the current callback.
+              // ever *receives* a pointer while it is clickable, which the
+              // effect below turns on and off. The handlers read refs so
+              // listeners attached once still call the current callbacks.
               if (feature.kind === "point" && overlay instanceof google.maps.Marker) {
                 const [lon, lat] = feature.at;
                 const name = feature.name ?? "";
-                overlay.addListener("click", () =>
-                  referencePointClickRef.current({ name, lat, lon }),
-                );
+                overlay.addListener("rightclick", (event: google.maps.MapMouseEvent) => {
+                  const cursor = event.domEvent as MouseEvent | undefined;
+                  referenceMenuRef.current(
+                    { name, lat, lon },
+                    { x: cursor?.clientX ?? 0, y: cursor?.clientY ?? 0 },
+                  );
+                });
+                // A hub has to be clickable for its right-click to arrive, and
+                // a clickable marker swallows the left-click that would have
+                // reached the map. Handing that click on to the same place the
+                // ground would have sent it keeps a hub behaving exactly like
+                // the backdrop it is drawn on — click one, and the selection
+                // drops, as it would anywhere else out there.
+                overlay.addListener("click", () => selectionClearRef.current());
                 points.push(overlay);
               }
               return overlay;
@@ -1303,30 +1370,32 @@ export function MapCanvas({
   }, [referenceLayer, showReferenceLayer, mapsStatus]);
 
   /**
-   * Let the pricing map's named points be clicked — but only while a pin is
-   * picked out and no tool is armed.
+   * Let the pricing map's named points take a pointer — but never while a tool
+   * is armed.
    *
    * The layer is a backdrop and everything in it is built unclickable, which is
    * what guarantees it can never swallow a click meant for the map or for the
-   * user's own work. Measuring is the one thing that has to reach it, and this
-   * is the narrowest opening that allows it: with a pin picked there is a
-   * question a hub point can answer, and clicking one is unambiguous, because
-   * there is nothing else a pricing point does. With nothing picked — or with
-   * the pin tool, the camera tool or a trace armed, whose clicks belong to the
-   * ground — the layer is inert again, exactly as before.
+   * user's own work. The directions menu is the one thing that has to reach it:
+   * a hub is one end of a drive an analyst wants to see, so the menu is asked
+   * for on the hub. With the pin tool, the camera tool or a trace armed — whose
+   * clicks belong to the ground — the layer goes inert again, and a pin dropped
+   * on top of a hub lands on the map rather than on the backdrop.
    *
-   * (Arming a tool already drops the pick, so `anyClickMode` is belt and
-   * braces: it keeps the guarantee readable here rather than resting on that.)
+   * This used to also require a pin to be picked out, back when a *left*-click
+   * on a hub was how a measurement was taken and a picked pin was the thing it
+   * would be measured from. Right-click needs no such subject — it names its
+   * own end, and the other end is named by a second right-click — so the pick
+   * has no bearing on it any more.
    */
   useEffect(() => {
-    const live = showReferenceLayer && selectedPinId !== null && !anyClickMode;
+    const live = showReferenceLayer && !anyClickMode;
     referencePointsRef.current.forEach((marker) => {
       // null, not undefined: setOptions ignores a key it is handed undefined
-      // for, which would leave the crosshair on a point that is inert again.
-      marker.setOptions({ clickable: live, cursor: live ? "crosshair" : null });
+      // for, which would leave the pointer on a point that is inert again.
+      marker.setOptions({ clickable: live, cursor: live ? "context-menu" : null });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showReferenceLayer, selectedPinId, anyClickMode, referenceLayer, mapsStatus]);
+  }, [showReferenceLayer, anyClickMode, referenceLayer, mapsStatus]);
 
   // The layer's names are themed off the basemap like the pins' are, so a theme
   // or view change has to repaint them. Only the markers carry text.

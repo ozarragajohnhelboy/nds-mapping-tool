@@ -797,6 +797,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .map-area.is-street-view .map-search,
 .map-area.is-street-view .map-drop-hint,
 .map-area.is-street-view .legend-chips,
+.map-area.is-street-view .directions-panel,
 .map-area.is-street-view .pin-reopen { display: none; }
 
 /* Aiming mark for placing a corner at the centre of the view. Never intercepts
@@ -1772,6 +1773,79 @@ html[data-theme="dark"] .route-atr-tag { color: #f08d8d; }
 .pin-measure-clear { width: 20px; height: 20px; min-height: 20px; flex: 0 0 auto; border-color: transparent; background: transparent; color: inherit; opacity: 0.7; }
 .pin-measure-clear:hover { border-color: transparent; background: rgba(0, 0, 0, 0.06); color: inherit; opacity: 1; }
 html[data-theme="dark"] .pin-measure-clear:hover { background: rgba(255, 255, 255, 0.1); }
+
+/* ── Turn-by-turn directions ─────────────────────────────────────────────
+   The route behind a measurement, on the map's left edge: the right edge is
+   the pin drawer's, and the two would otherwise be readable only one at a
+   time. Below the search box rather than beside it, and under it in the
+   stack, so a search's results drop over the route rather than the route
+   covering the field they belong to. */
+.directions-panel {
+  position: absolute;
+  z-index: 44;
+  top: 68px;
+  left: 14px;
+  display: flex;
+  width: min(320px, calc(100% - 28px));
+  /* Stops short of the bottom, where Google parks its own pegman and zoom
+     controls — a route long enough to reach them would bury the way out of
+     Street View under a list of turns. */
+  max-height: calc(100% - 150px);
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  animation: reveal-down 0.24s var(--ease-out) both;
+}
+
+.directions-head { display: flex; min-height: 44px; flex: 0 0 auto; align-items: center; gap: 9px; padding: 8px 8px 8px 13px; border-bottom: 1px solid var(--border); background: var(--surface-warm); }
+/* Blue, not the pine the rest of the map's chrome uses: the pin's own measure
+   strip is already blue, and this panel is the long form of that strip. Pine
+   also has a dark-theme value close enough to the panel's background to
+   disappear into it, which an icon carrying the panel's identity cannot. */
+.directions-head > svg { flex: 0 0 auto; color: var(--blue); }
+.directions-heading { min-width: 0; flex: 1 1 auto; }
+.directions-title { color: var(--ink-faint); font-size: var(--fs-micro); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.directions-total { overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 800; text-overflow: ellipsis; white-space: nowrap; }
+.directions-panel .icon-btn { width: 26px; height: 26px; min-height: 26px; flex: 0 0 auto; border-color: transparent; background: transparent; color: var(--ink-soft); }
+.directions-panel .icon-btn:hover { border-color: transparent; background: rgba(0, 0, 0, 0.06); color: var(--ink); }
+html[data-theme="dark"] .directions-panel .icon-btn:hover { background: rgba(255, 255, 255, 0.1); }
+
+.directions-body { overflow-y: auto; padding: 9px 12px 11px; }
+
+/* A and B. Named the way the printed directions an analyst is checking against
+   name them, rather than "from"/"to" — two letters take the width of neither. */
+.directions-endpoint { display: flex; align-items: flex-start; gap: 9px; padding: 3px 0; }
+/* A and B wear the same disc. The letters are the distinction, and a second
+   colour for the far end would have to hold up against both themes' panel
+   backgrounds to earn its place — which the obvious candidates (--ink, the
+   darkest pine) do not: each is near-invisible in one theme or the other. */
+.directions-marker { display: inline-flex; width: 18px; height: 18px; flex: 0 0 auto; align-items: center; justify-content: center; border-radius: 50%; background: var(--blue); color: #fff; font-size: var(--fs-micro); font-weight: 800; }
+.directions-endpoint-name { min-width: 0; color: var(--ink); font-size: var(--fs-sm); font-weight: 700; line-height: 1.45; overflow-wrap: anywhere; }
+/* Which side of the road the destination is on — the last thing a route has to
+   say, and readable for the same reason the step distances are. */
+.directions-arrival { display: block; margin-top: 1px; color: var(--ink-soft); font-size: var(--fs-xs); font-style: normal; font-weight: 500; }
+
+/* The dotted rule runs down the gutter the A and B discs sit in, so the turns
+   read as the stretch of road between them rather than as a list beside them. */
+.directions-steps { margin: 2px 0 2px 8px; padding: 2px 0 2px 13px; border-left: 2px dotted var(--border-strong); list-style: none; }
+.directions-step { display: grid; align-items: start; padding: 8px 0; border-top: 1px solid var(--border); column-gap: 7px; grid-template-columns: 17px 14px 1fr auto; }
+.directions-step:first-child { border-top: 0; padding-top: 2px; }
+.directions-step-icon { display: flex; padding-top: 1px; color: var(--blue); }
+.directions-step-num { color: var(--ink-faint); font: 700 var(--fs-xs)/1.55 var(--mono); text-align: right; }
+.directions-step-text { color: var(--ink-soft); font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; }
+/* The half an analyst is scanning for when checking a route against the map. */
+.directions-step-road { color: var(--ink); font-weight: 700; }
+/* --ink-soft, not the --ink-faint the step's number wears. The number is
+   decoration — the order is already in the order — while the distance is half
+   of what an analyst opened this panel to read, and the app's faintest grey is
+   under 3.5:1 against the panel it sits on. */
+.directions-step-miles { color: var(--ink-soft); font: 600 var(--fs-xs)/1.6 var(--mono); white-space: nowrap; }
+
+.directions-note { margin: 8px 0; padding: 8px 10px; border-radius: var(--radius-xs); background: var(--surface-soft); color: var(--ink-soft); font-size: var(--fs-xs); line-height: 1.55; }
+.directions-note.is-stale { background: var(--amber-100); }
 .extra-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
 .extra-grid:has(> :only-child) { grid-template-columns: 1fr; }
 .extra-field { min-width: 0; }
@@ -1951,3 +2025,42 @@ select {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ── Right-click directions menu ─────────────────────────────────────────
+   Positioned in viewport coordinates by the component, which is why it
+   carries no anchor of its own here — a right-click happens at a point on
+   the screen, not at a point in a container. Above everything the map draws,
+   including the pin drawer, because it can legitimately be opened on a
+   marker under it. */
+.map-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 190px;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  animation: reveal-down 0.12s var(--ease-out) both;
+}
+
+/* What was right-clicked. Named because markers sit close together at low
+   zoom, and a menu opened on the wrong one should be obvious before anything
+   in it is picked rather than after. */
+.map-menu-head { display: flex; align-items: center; gap: 7px; padding: 5px 9px 7px; border-bottom: 1px solid var(--border); color: var(--ink-faint); font-size: var(--fs-xs); }
+.map-menu-head > svg { flex: 0 0 auto; color: var(--blue); }
+.map-menu-name { overflow: hidden; color: var(--ink); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+
+.map-menu-item { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; margin-top: 2px; padding: 8px 9px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink); font-size: var(--fs-sm); font-weight: 600; text-align: left; cursor: pointer; }
+/* The tint moves, the text does not. Recolouring a menu row to the accent on
+   hover reads well in light and drops to about 4.4:1 against the dark panel,
+   which is under the bar for 12px text — and a row you are pointing at is the
+   last place to be saving contrast. */
+.map-menu-item:hover, .map-menu-item:focus-visible { background: var(--blue-soft); outline: none; }
+/* The end already chosen. Marked rather than disabled: picking it again is how
+   somebody changes their mind about which end this is, which is a thing they
+   are allowed to do. A rule down the edge rather than coloured words — it is a
+   graphic, so it may be the accent, and it survives sitting under the pointer
+   where a background of its own would be swallowed by the hover. */
+.map-menu-item.is-pending { box-shadow: inset 2px 0 0 var(--blue); }
+.map-menu-note { flex: 0 0 auto; color: var(--ink-soft); font: 600 var(--fs-micro)/1 var(--mono); text-transform: uppercase; letter-spacing: 0.05em; }

@@ -202,7 +202,8 @@ describe("the pricing-map mileage", () => {
       refAt: { lat: 41.7655, lon: -72.67342 },
       miles: 78.4,
       by: "road",
-      from: { lat: 41.784543, lon: -73.91366 },
+      run: "pin-to-ref",
+      pinAt: { lat: 41.784543, lon: -73.91366 },
       ...over,
     },
   });
@@ -218,6 +219,15 @@ describe("the pricing-map mileage", () => {
     expect(screen.getByText("to 41-Northeast - Hartford, CT")).toBeInTheDocument();
   });
 
+  it("says 'from' when the drive was asked for out of the hub", () => {
+    // The strip is the only place a reading is read once another pin is picked,
+    // so it has to say which journey the number is for — "to Hartford" and
+    // "from Hartford" are not the same drive.
+    render(<PinCard {...card(measured({ run: "ref-to-pin" }))} />);
+    expect(screen.getByText("from 41-Northeast - Hartford, CT")).toBeInTheDocument();
+    expect(screen.queryByText("to 41-Northeast - Hartford, CT")).not.toBeInTheDocument();
+  });
+
   it("says when the number is the straight line rather than the drive", () => {
     render(<PinCard {...card(measured({ by: "line" }))} />);
     expect(screen.getByText("78.4 mi straight line")).toBeInTheDocument();
@@ -225,12 +235,12 @@ describe("the pricing-map mileage", () => {
 
   it("marks a reading taken before the pin was dragged", () => {
     // The reading was taken ~330 m north of where the pin now stands.
-    render(<PinCard {...card(measured({ from: { lat: 41.7875, lon: -73.91366 } }))} />);
+    render(<PinCard {...card(measured({ pinAt: { lat: 41.7875, lon: -73.91366 } }))} />);
     expect(screen.getByText(/pin moved/)).toBeInTheDocument();
   });
 
   it("does not cry stale over a nudge too small to change the number", () => {
-    render(<PinCard {...card(measured({ from: { lat: 41.78474, lon: -73.91366 } }))} />);
+    render(<PinCard {...card(measured({ pinAt: { lat: 41.78474, lon: -73.91366 } }))} />);
     expect(screen.queryByText(/pin moved/)).not.toBeInTheDocument();
   });
 

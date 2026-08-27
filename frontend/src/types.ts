@@ -4,13 +4,66 @@
 export type PinType = "TMC" | "ATR" | "OTHER" | "SOURCE";
 
 /**
- * A mileage taken from a pin to a named point on the national pricing map.
+ * One instruction in a driven route: a maneuver, the road it puts you on, and
+ * how far you stay on it.
+ *
+ * The maneuver and the road are kept apart rather than composed into a finished
+ * sentence because the panel sets the road in bold — it is the half an analyst
+ * scans for when checking a route against the map — and re-finding it inside a
+ * sentence would mean matching on prose. `stepText` joins the two back up for
+ * the places that want the whole instruction on one line.
+ *
+ * `maneuver` carries its own connector when there is a road to connect to
+ * ("Turn left onto", "Head north on") and drops it when there is not ("Turn
+ * left"): the router leaves a road unnamed often enough — service roads, slip
+ * lanes, car parks — that a trailing "onto" would be a regular sight.
+ */
+export interface RouteStep {
+  /** The maneuver in words, ready to be followed by `road`: "Turn left onto". */
+  maneuver: string;
+  /** The road this step runs along, "" when the router has no name for it. */
+  road: string;
+  /** Which way the maneuver turns — what the step's arrow is drawn from. */
+  turn: RouteTurn;
+  /** How far this step runs, in miles. Shown in feet under a tenth of a mile,
+   *  which most turns inside a town centre are. */
+  miles: number;
+}
+
+/**
+ * The shapes a step's arrow can take.
+ *
+ * A router's vocabulary of maneuvers is much wider than this — `fork`, `merge`,
+ * `end of road`, `roundabout turn`, `on ramp` — but those are distinctions in
+ * *what road you are joining*, and an arrow cannot draw that. What it can draw
+ * is which way you turn to join it, which is all this is. The words carry the
+ * rest.
+ */
+export type RouteTurn =
+  | "depart"
+  | "arrive"
+  | "straight"
+  | "slight-left"
+  | "left"
+  | "sharp-left"
+  | "slight-right"
+  | "right"
+  | "sharp-right"
+  | "uturn"
+  | "roundabout";
+
+/**
+ * A mileage taken from a pin to a reference point — a named hub on the national
+ * pricing map, or another pin — with the driven route that produced it.
  *
  * A reading, not content: pricing a job asks how far the study location is from
  * the hub that would service it, and the pricing map is where those hubs are
- * drawn. It hangs off the pin because that is the question — *this* location's
- * distance — and it goes no further: nothing here is sent to /api/generate in a
- * way the backend reads, and the KMZ a client gets carries no trace of it.
+ * drawn. Pin to pin is the same question asked between two of the analyst's own
+ * locations and answered by the same router, so it is the same reading with a
+ * different point on the far end. It hangs off the pin it was taken *from*,
+ * because that is the question — *this* location's distance — and it goes no
+ * further: nothing here is sent to /api/generate, and the KMZ a client gets
+ * carries no trace of it.
  *
  * Two numbers are possible and the reading says which one it is. `road` is the
  * drive, which is what the pricing map's own "50/100/200 Mile Driving Points"
@@ -19,13 +72,56 @@ export type PinType = "TMC" | "ATR" | "OTHER" | "SOURCE";
  * quietly substituted.
  */
 export interface PricingDistance {
-  /** The pricing-map point's name as the KML wrote it ("41-Northeast - Hartford, CT"). */
+  /** What was measured to: the pricing-map point's name as the KML wrote it
+   *  ("41-Northeast - Hartford, CT"), or the other pin's name. */
   refName: string;
   /** Where that point is, so the reading can be redrawn or retaken from the pin
    *  alone — the layer itself may since have been switched off or replaced. */
   refAt: LatLon;
+  /**
+   * The other pin's id, when the far end is a pin rather than a hub.
+   *
+   * `refAt` already says where that pin stood, which is what the reading is
+   * *about*; this says which pin it was, which is what lets the app notice it
+   * being dragged and take the reading again. Without it a pin-to-pin mileage
+   * would go stale in silence whenever the far end moved — the staleness check
+   * watches the pin a reading hangs off, and that is the near end.
+   */
+  refPinId?: string;
+  /**
+   * Which way round the drive was taken.
+   *
+   * A reading hangs off a pin, but the drive does not have to start there: an
+   * analyst can ask for directions *from* a pricing hub *to* one of their pins,
+   * and that is a different journey from the one back. The two come out within
+   * a rounding of the same mileage and almost never the same turns — one-way
+   * streets are one-way in one direction, and a left turn out is a right turn
+   * home — so the direction asked for is the direction driven, and this records
+   * which it was.
+   *
+   * It also decides which end of the panel each name goes at. Storage is not
+   * the same question as direction: the reading lives on whichever end is a
+   * pin, because a hub is not ours to hang anything off.
+   */
+  run: "pin-to-ref" | "ref-to-pin";
   miles: number;
   by: "road" | "line";
+  /**
+   * The turn-by-turn route behind the mileage, start to finish.
+   *
+   * Empty when `by` is "line" — a straight line has no turns to list — and
+   * absent on a reading taken before the app began asking for steps at all,
+   * which is why every reader treats it as optional rather than assuming a road
+   * reading has one.
+   *
+   * In the document with the rest of the reading rather than in view state
+   * beside it: undoing back past a measurement has to put back the whole
+   * measurement, and a list of turns that outlived the mileage it belongs to
+   * would be describing a route nothing on screen still claims. Snapshots share
+   * the array by reference the way they share the pins themselves, so a step
+   * costs a pointer, not a copy of the route.
+   */
+  steps?: RouteStep[];
   /**
    * Where the pin stood when the reading was taken.
    *
@@ -35,8 +131,14 @@ export interface PricingDistance {
    * position this is what says the reading has been left behind, which is both
    * how the card marks it and how the app knows to take it again. See
    * isPricingDistanceStale.
+   *
+   * `pinAt` and not `from`, which is what this was called while every drive
+   * started at the pin. Now that one can end there instead, "from" would be
+   * two different things in one type — where the pin was, and where the drive
+   * began — and they are only sometimes the same place. This is always the
+   * former; `run` says the latter.
    */
-  from: LatLon;
+  pinAt: LatLon;
 }
 
 export interface Pin {

@@ -106,11 +106,18 @@ export async function generateKmz(
     lon,
     sourceFolder,
   }));
+  // A measurement is a note an analyst took, not part of the map, and the
+  // backend has never had a field for it — so it was already being sent only to
+  // be dropped on arrival. It is dropped here instead now that it carries a
+  // route: a project where every pin has been measured would otherwise put a
+  // few hundred turn-by-turn instructions into the body of a request that reads
+  // none of them.
+  const wirePins = pins.map(({ pricingDistance: _measured, ...pin }) => pin);
   const response = await authFetch("/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      pins,
+      pins: wirePins,
       polygons: wirePolygons,
       paths: wirePaths,
       cameras: wireCameras,
