@@ -175,7 +175,7 @@ export function PinDetails({
 
       <div className="extra-field name-field-group">
         <div className="name-field-label">
-          <label htmlFor={`export-name-${pin.id}`}>Export name</label>
+          <label htmlFor={`export-name-${pin.id}`}>Name</label>
           {keepsUploadedName && swapTo && swapTo !== name && (
             <button
               type="button"
@@ -208,7 +208,7 @@ export function PinDetails({
             // show, and refilling it from the automatic name mid-edit would
             // make the last character impossible to delete.
             value={draft ?? (pin.nameOverride || name)}
-            aria-label={`Export name for ${pin.origName}`}
+            aria-label={`Name for ${pin.origName}`}
             title="Editing the -NNN number moves this pin to that position in the list"
             onChange={(event) => {
               setDraft(event.target.value);

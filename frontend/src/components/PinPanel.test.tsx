@@ -126,7 +126,7 @@ describe("PinPanel — a route's pins live in the route's card", () => {
     const { props, first } = panel();
     await openDetails("ATR-001");
 
-    const field = screen.getByLabelText("Export name for Route 001");
+    const field = screen.getByLabelText("Name for Route 001");
     expect(field).toHaveValue("ATR-001");
     await userEvent.type(field, "!");
     expect(props.onPatchPin).toHaveBeenLastCalledWith(first.id, { nameOverride: "ATR-001!" });
@@ -139,10 +139,10 @@ describe("PinPanel — a route's pins live in the route's card", () => {
   it("opens each counter's details on its own", async () => {
     panel();
     await openDetails("ATR-001");
-    expect(screen.getAllByLabelText(/^Export name for/)).toHaveLength(1);
+    expect(screen.getAllByLabelText(/^Name for/)).toHaveLength(1);
 
     await openDetails("ATR-002");
-    expect(screen.getAllByLabelText(/^Export name for/)).toHaveLength(2);
+    expect(screen.getAllByLabelText(/^Name for/)).toHaveLength(2);
   });
 
   it("keeps the study settings the pin card offered", async () => {
