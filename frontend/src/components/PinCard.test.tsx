@@ -75,12 +75,12 @@ async function openDetails() {
 }
 
 describe("PinCard — a pin uploaded from a client's file", () => {
-  it("starts compact and opens the client's own export name from details", async () => {
+  it("starts compact and opens the client’s own name from details", async () => {
     show(uploaded());
-    expect(screen.queryByLabelText("Export name for W 9th St")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Name for W 9th St")).not.toBeInTheDocument();
 
     await openDetails();
-    expect(screen.getByLabelText("Export name for W 9th St")).toHaveValue("W 9th St");
+    expect(screen.getByLabelText("Name for W 9th St")).toHaveValue("W 9th St");
   });
 
   it("shows the folder it will be exported into and the client's note", async () => {
@@ -125,7 +125,7 @@ describe("PinCard — a pin uploaded from a client's file", () => {
     show(uploaded({ type: "TMC" }));
     await openDetails();
 
-    expect(screen.getByLabelText("Export name for W 9th St")).toHaveValue("W 9th St");
+    expect(screen.getByLabelText("Name for W 9th St")).toHaveValue("W 9th St");
   });
 
   it("offers no app name while it is still unassigned", () => {
@@ -145,19 +145,19 @@ describe("PinCard — a pin uploaded from a client's file", () => {
 
     // With the swap applied, the button offers the client's name back.
     update(uploaded({ type: "TMC", nameOverride: "TMC-001" }));
-    expect(screen.getByLabelText("Export name for W 9th St")).toHaveValue("TMC-001");
+    expect(screen.getByLabelText("Name for W 9th St")).toHaveValue("TMC-001");
     const toClientName = screen.getByTitle(SWAP_TO_CLIENT);
     expect(toClientName).toHaveTextContent("W 9th St");
     await userEvent.click(toClientName);
     expect(onPatch).toHaveBeenLastCalledWith({ nameOverride: "" });
   });
 
-  it("lets the export name be emptied and retyped", async () => {
+  it("lets the name be emptied and retyped", async () => {
     const onPatch = vi.fn();
     show(uploaded({ type: "TMC" }), { onPatch });
     await openDetails();
 
-    const field = screen.getByLabelText("Export name for W 9th St");
+    const field = screen.getByLabelText("Name for W 9th St");
 
     // The box used to refill itself from the pin's name the moment it went
     // empty, which made the last character impossible to delete.
@@ -175,7 +175,7 @@ describe("PinCard — a pin uploaded from a client's file", () => {
     show(uploaded({ type: "TMC" }), { onCommitName });
     await openDetails();
 
-    const field = screen.getByLabelText("Export name for W 9th St");
+    const field = screen.getByLabelText("Name for W 9th St");
 
     await userEvent.clear(field);
     await userEvent.tab();

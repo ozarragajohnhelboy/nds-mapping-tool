@@ -493,7 +493,7 @@ function RouteStopRow({
             take their own places in the header grid, so the name and the
             coordinates get the full width under the row of buttons. */}
         <div className="route-atr-title">
-          <span className="route-atr-tag">{TYPE_LABELS[pin.type]} exported</span>
+          <span className="route-atr-tag">{TYPE_LABELS[pin.type]}</span>
           <div className="route-atr-name">
             <strong title={`Current export name: ${name}`}>{name}</strong>
             {/* Beside the name rather than up on the tag line, which is the one

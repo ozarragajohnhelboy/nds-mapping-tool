@@ -358,7 +358,7 @@ describe("importing a prepped location list", () => {
       }),
     );
     const nameBox = within(pinDrawer()).getByLabelText(
-      "Export name for W. Belleview Ave and S. Hawthorn",
+      "Name for W. Belleview Ave and S. Hawthorn",
     );
     fireEvent.change(nameBox, { target: { value: "TMC-002 ABC-12345" } });
     fireEvent.blur(nameBox);
@@ -395,7 +395,7 @@ describe("importing a prepped location list", () => {
     await user.click(
       within(pinDrawer()).getByRole("button", { name: "Show details for TMC-001 821007" }),
     );
-    const nameBox = within(pinDrawer()).getByLabelText("Export name for Creek Rd");
+    const nameBox = within(pinDrawer()).getByLabelText("Name for Creek Rd");
     fireEvent.change(nameBox, { target: { value: "TMC-821007" } });
     fireEvent.blur(nameBox);
 
@@ -421,7 +421,7 @@ describe("importing a prepped location list", () => {
     await user.click(
       within(pinDrawer()).getByRole("button", { name: "Show details for TMC-001 821007" }),
     );
-    const nameBox = within(pinDrawer()).getByLabelText("Export name for Creek Rd");
+    const nameBox = within(pinDrawer()).getByLabelText("Name for Creek Rd");
     fireEvent.change(nameBox, { target: { value: "Creek Rd count" } });
     fireEvent.blur(nameBox);
 
