@@ -1128,9 +1128,31 @@ describe("route list upload", () => {
 describe("the Layers panel", () => {
   const panel = () => screen.getByRole("complementary", { name: "Layers" });
   const layerBox = (name: string) => within(panel()).getByRole("checkbox", { name });
+  /** The panel opens rolled up, so anything about its rows unrolls it first.
+   *  Pressing the same header strip again rolls it back down. */
+  const roll = () => userEvent.click(screen.getByRole("button", { name: "Layers" }));
 
-  it("opens on Earth's folders, closed, under Earth's names for them", async () => {
+  /**
+   * Rolled up to start.
+   *
+   * Google's map is only occasionally in the way, so the panel opens as a strip
+   * along the map's edge rather than as a column of checkboxes standing over
+   * the work. The strip still names itself, which is the whole of how anyone
+   * finds it.
+   */
+  it("starts rolled up, as a strip that says what it is", async () => {
     await renderApp();
+    expect(within(panel()).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Layers" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  });
+
+  it("unrolls onto Earth's folders, closed, under Earth's names for them", async () => {
+    await renderApp();
+    await roll();
+
     for (const name of ["Primary Database", "Borders and Labels", "Places", "Roads", "More"]) {
       expect(layerBox(name)).toBeInTheDocument();
     }
@@ -1141,8 +1163,18 @@ describe("the Layers panel", () => {
     ).toBeInTheDocument();
   });
 
+  it("rolls back down again from the same strip", async () => {
+    await renderApp();
+    await roll();
+    expect(layerBox("Primary Database")).toBeInTheDocument();
+
+    await roll();
+    expect(within(panel()).queryByRole("checkbox")).not.toBeInTheDocument();
+  });
+
   it("opens a folder onto the rows it holds", async () => {
     await renderApp();
+    await roll();
     await userEvent.click(within(panel()).getByRole("button", { name: "Expand Roads" }));
 
     for (const name of ["Highways", "Arterial roads", "Local roads", "Road names"]) {
@@ -1155,6 +1187,7 @@ describe("the Layers panel", () => {
    *  nobody trusted. */
   it("keeps Google's own overlays in More, and off", async () => {
     await renderApp();
+    await roll();
     await userEvent.click(within(panel()).getByRole("button", { name: "Expand More" }));
 
     for (const name of ["Traffic", "Transit", "Bicycle routes"]) {
@@ -1167,6 +1200,7 @@ describe("the Layers panel", () => {
    *  satellite imagery, which the app opens on, there is nothing for it to do. */
   it("greys Terrain while the map is showing satellite imagery", async () => {
     await renderApp();
+    await roll();
     expect(layerBox("Terrain")).toBeDisabled();
 
     await userEvent.click(screen.getByRole("button", { name: "Map" }));
@@ -1184,6 +1218,7 @@ describe("the Layers panel", () => {
   it("leaves the analyst's own work alone", async () => {
     await renderApp();
     await importTwoPins();
+    await roll();
     const before = pinNames();
     await userEvent.click(layerBox("Places"));
 
@@ -1199,6 +1234,7 @@ describe("the Layers panel", () => {
   it("is not a step in the undo history", async () => {
     await renderApp();
     await importTwoPins();
+    await roll();
     await userEvent.click(layerBox("Roads"));
 
     expect(undoButton()).toHaveAccessibleName(/Undo importing study\.kmz/);
@@ -1206,16 +1242,20 @@ describe("the Layers panel", () => {
 
   it("says from the header how much of the basemap is switched off", async () => {
     await renderApp();
+    await roll();
     await userEvent.click(layerBox("Roads"));
 
     // The four rows in that folder, and nothing else.
     expect(within(panel()).getByText("4 hidden")).toBeInTheDocument();
   });
 
-  it("goes on saying so once the panel is rolled up", async () => {
+  /** The reason starting rolled up costs nothing: the strip left on screen is
+   *  still carrying the warning. */
+  it("goes on saying so once the panel is rolled back down", async () => {
     await renderApp();
+    await roll();
     await userEvent.click(layerBox("Roads"));
-    await userEvent.click(screen.getByRole("button", { name: "Layers" }));
+    await roll();
 
     expect(within(panel()).queryByRole("checkbox")).not.toBeInTheDocument();
     expect(within(panel()).getByText("4 hidden")).toBeInTheDocument();

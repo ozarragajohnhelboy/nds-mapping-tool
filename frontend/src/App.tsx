@@ -708,11 +708,17 @@ export default function App() {
   // rather than in it for the same reason the pricing map is: none of it is
   // content, so none of it belongs in the undo history or in the export.
   const [layers, setLayers] = useState<LayerState>(DEFAULT_LAYERS);
-  const [layersOpen, setLayersOpen] = useState(true);
-  // The basemap's folders start shut, which is how Earth opens too: its Layers
-  // tree shows five closed folders, not forty rows. The Places tree opens flat
-  // because it is short and it is the half of the map that changes hour to
-  // hour — the counts down its right-hand edge are worth seeing without asking.
+
+  // Rolled up to start, with its folders shut behind that. The panel is
+  // somewhere you go when Google's map is in the way, which most sessions never
+  // need — so it opens as a strip along the map's edge rather than as a column
+  // of checkboxes standing over the work an analyst came here to do. Earth
+  // shuts its folders for the same reason: five rows that way, forty unrolled.
+  //
+  // Nothing is lost by starting shut. The strip keeps the panel's name and its
+  // "n hidden" badge, so a basemap with something switched off still says so
+  // from the one row left on screen.
+  const [layersOpen, setLayersOpen] = useState(false);
   const [collapsedLayers, setCollapsedLayers] = useState<ReadonlySet<string>>(
     () =>
       new Set([
