@@ -88,8 +88,11 @@ import {
   withPathClientId,
   withPolygonClientId,
 } from "./types";
+import { BASE_LAYER, DEFAULT_LAYERS, LAYER_GROUP, toggleLayer } from "./layers";
+import type { LayerNode, LayerState } from "./layers";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { DirectionsPanel } from "./components/DirectionsPanel";
+import { LayersPanel } from "./components/LayersPanel";
 import {
   MapContextMenu,
   type DirectionsEnd,
@@ -105,10 +108,12 @@ import { RouteUploadPanel } from "./components/RouteUploadPanel";
 import { UploadPanel } from "./components/UploadPanel";
 import {
   IconAlert,
+  IconBorder,
   IconCamera,
   IconChevronLeft,
   IconChevronRight,
   IconDownload,
+  IconFolder,
   IconLayers,
   IconList,
   IconLock,
@@ -116,10 +121,13 @@ import {
   IconPath,
   IconPin,
   IconPolygon,
+  IconRoad,
   IconRotateCcw,
   IconRotateCw,
   IconRuler,
   IconSpinner,
+  IconTag,
+  IconTerrain,
   IconTrash,
   IconSun,
   IconUser,
@@ -694,6 +702,32 @@ export default function App() {
   // covers the work rather than sitting beside it, so a session should begin on
   // the map you are building, not on a backdrop left up from last time.
   const [pricingMapOn, setPricingMapOn] = useState(false);
+
+  // Which parts of Google's basemap the Layers panel is showing, which of its
+  // folders are rolled up, and whether the panel itself is. Held beside `doc`
+  // rather than in it for the same reason the pricing map is: none of it is
+  // content, so none of it belongs in the undo history or in the export.
+  const [layers, setLayers] = useState<LayerState>(DEFAULT_LAYERS);
+  const [layersOpen, setLayersOpen] = useState(true);
+  // The basemap's folders start shut, which is how Earth opens too: its Layers
+  // tree shows five closed folders, not forty rows. The Places tree opens flat
+  // because it is short and it is the half of the map that changes hour to
+  // hour — the counts down its right-hand edge are worth seeing without asking.
+  const [collapsedLayers, setCollapsedLayers] = useState<ReadonlySet<string>>(
+    () =>
+      new Set([
+        LAYER_GROUP.borders,
+        LAYER_GROUP.places,
+        LAYER_GROUP.roads,
+        LAYER_GROUP.more,
+      ]),
+  );
+  const collapseLayerGroup = (id: string) =>
+    setCollapsedLayers((was) => {
+      const next = new Set(was);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const [pricingMap, setPricingMap] = useState<ReferenceLayer | null>(null);
   const [pricingMapState, setPricingMapState] = useState<"idle" | "loading" | "missing" | "error">(
     "idle",
@@ -884,6 +918,7 @@ export default function App() {
       toast("info", "No pricing map file found in national_pricing_map/.");
     }
   }, [pricingMapOn, pricingMapState, toast]);
+
 
   useEffect(() => {
     const media = window.matchMedia("(min-width: 881px)");
@@ -1243,6 +1278,100 @@ export default function App() {
   const regionInfo = config.regions.find((r) => r.key === region) ?? null;
   const counts = countByType(pins);
   const names = buildNames(pins);
+
+  /**
+   * The Layers panel: Google's map, not ours.
+   *
+   * Google Earth's own Layers tree, as far as the Maps JavaScript API can
+   * follow it — the row names are Earth's where the layer exists here, because
+   * an analyst who knows Earth should not have to learn a second vocabulary for
+   * the same switch. Four of Earth's rows are missing rather than faked: Photos,
+   * 3D Buildings, Weather and Gallery are datasets the Earth client streams and
+   * the JavaScript API has no handle on, and a checkbox that could never do
+   * anything would be worse than no row at all.
+   *
+   * What the rows do live in basemap.ts, not here. This is the panel; that is
+   * the translation into Google's style rules and overlay classes.
+   */
+  const basemapTree: LayerNode[] = [
+    {
+      id: LAYER_GROUP.basemap,
+      label: "Primary Database",
+      icon: <IconFolder size={13} />,
+      children: [
+        {
+          id: LAYER_GROUP.borders,
+          label: "Borders and Labels",
+          icon: <IconFolder size={13} />,
+          children: [
+            { id: BASE_LAYER.borders, label: "Borders", icon: <IconBorder size={13} /> },
+            { id: BASE_LAYER.placeNames, label: "Place names", icon: <IconTag size={13} /> },
+          ],
+        },
+        {
+          id: LAYER_GROUP.places,
+          label: "Places",
+          icon: <IconFolder size={13} />,
+          hint: "Google's own points of interest — not your pins",
+          children: [
+            { id: BASE_LAYER.poiBusiness, label: "Businesses", icon: <IconTag size={13} /> },
+            { id: BASE_LAYER.poiPark, label: "Parks", icon: <IconTag size={13} /> },
+            { id: BASE_LAYER.poiSchool, label: "Schools", icon: <IconTag size={13} /> },
+            { id: BASE_LAYER.poiMedical, label: "Hospitals", icon: <IconTag size={13} /> },
+          ],
+        },
+        {
+          id: LAYER_GROUP.roads,
+          label: "Roads",
+          icon: <IconFolder size={13} />,
+          children: [
+            { id: BASE_LAYER.roadHighway, label: "Highways", icon: <IconRoad size={13} /> },
+            { id: BASE_LAYER.roadArterial, label: "Arterial roads", icon: <IconRoad size={13} /> },
+            { id: BASE_LAYER.roadLocal, label: "Local roads", icon: <IconRoad size={13} /> },
+            { id: BASE_LAYER.roadNames, label: "Road names", icon: <IconTag size={13} /> },
+          ],
+        },
+        {
+          id: LAYER_GROUP.more,
+          label: "More",
+          icon: <IconFolder size={13} />,
+          children: [
+            {
+              id: BASE_LAYER.traffic,
+              label: "Traffic",
+              icon: <IconRoad size={13} />,
+              hint: "Google's live traffic speeds, drawn over the roads",
+            },
+            {
+              id: BASE_LAYER.transit,
+              label: "Transit",
+              icon: <IconRoad size={13} />,
+              hint: "Bus and rail lines",
+            },
+            {
+              id: BASE_LAYER.bicycling,
+              label: "Bicycle routes",
+              icon: <IconRoad size={13} />,
+              hint: "Cycle lanes and trails",
+            },
+          ],
+        },
+        {
+          id: BASE_LAYER.terrain,
+          label: "Terrain",
+          icon: <IconTerrain size={13} />,
+          // Shaded relief is a different base tile set, not a feature switched
+          // off on this one — so over satellite imagery, which is a photograph
+          // of the ground already, there is nothing for it to do.
+          disabled: mapView === "satellite",
+          hint:
+            mapView === "satellite"
+              ? "Switch the map to Map view — satellite imagery already shows the ground"
+              : "Shaded relief under the road map",
+        },
+      ],
+    },
+  ];
   // Whether there is anything to export. Pins are the usual content, but a map
   // carrying only cameras — a job that is nothing but equipment placements — is
   // still a map worth a KMZ, so they unlock the export the same way pins do.
@@ -3269,6 +3398,7 @@ export default function App() {
               routes={routes}
               referenceLayer={pricingMap}
               showReferenceLayer={pricingMapOn}
+              layers={layers}
               onReferencePointContextMenu={(point, at) =>
                 setDirectionsMenu({ at, point })
               }
@@ -3600,19 +3730,41 @@ export default function App() {
               </button>
             )}
 
-            {/* The route behind the picked pin's reading, on the left, where
-                nothing else on the map lives. Rendered off the pick and the
-                reading and nothing else, which is the whole of how it keeps
-                step: pick another pin and it is that pin's route, measure
-                again and it is the new one, clear the reading and it is gone. */}
-            {selectedPin && (selectedPin.pricingDistance || measuringPinIds.has(selectedPin.id)) && (
-              <DirectionsPanel
-                pin={selectedPin}
-                pinName={pinName(selectedPin.id)}
-                measuring={measuringPinIds.has(selectedPin.id)}
-                onClear={() => clearPricingDistance(selectedPin.id)}
+            {/* The map's left-hand column: what is drawn, and — when a pin's
+                mileage is picked out — the drive behind it. One stack rather
+                than two panels claiming the same corner, so the directions can
+                open under the layers instead of on top of them. The rail itself
+                takes no pointer; only the cards inside it do, or the gap
+                between them would swallow drags meant for the map. */}
+            <div className="map-left-rail">
+              <LayersPanel
+                title="Layers"
+                id="layers"
+                hiddenNote="Parts of Google's basemap switched off — your own pins, areas and paths are untouched"
+                tree={basemapTree}
+                state={layers}
+                collapsed={collapsedLayers}
+                open={layersOpen}
+                onOpenChange={setLayersOpen}
+                onToggle={(node) => setLayers((state) => toggleLayer(node, state))}
+                onCollapse={collapseLayerGroup}
               />
-            )}
+
+              {/* The route behind the picked pin's reading. Rendered off the
+                  pick and the reading and nothing else, which is the whole of
+                  how it keeps step: pick another pin and it is that pin's
+                  route, measure again and it is the new one, clear the reading
+                  and it is gone. */}
+              {selectedPin &&
+                (selectedPin.pricingDistance || measuringPinIds.has(selectedPin.id)) && (
+                  <DirectionsPanel
+                    pin={selectedPin}
+                    pinName={pinName(selectedPin.id)}
+                    measuring={measuringPinIds.has(selectedPin.id)}
+                    onClear={() => clearPricingDistance(selectedPin.id)}
+                  />
+                )}
+            </div>
 
             {/* Outside .map-area's overflow, and last, so a menu opened on a
                 marker near an edge is neither clipped by the map nor drawn

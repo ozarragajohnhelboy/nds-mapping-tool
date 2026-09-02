@@ -1,0 +1,173 @@
+import { describe, expect, it } from "vitest";
+import {
+  BASE_LAYER,
+  DEFAULT_LAYERS,
+  hiddenCount,
+  isLayerOn,
+  layerCheck,
+  leafIds,
+  toggleLayer,
+} from "./layers";
+import type { LayerNode, LayerState } from "./layers";
+
+/** The shape the panel actually draws: a folder of folders, two levels deep. */
+const tree: LayerNode = {
+  id: "basemap",
+  label: "Primary Database",
+  children: [
+    {
+      id: "roads",
+      label: "Roads",
+      children: [
+        { id: BASE_LAYER.roadHighway, label: "Highways" },
+        { id: BASE_LAYER.roadArterial, label: "Arterial roads" },
+      ],
+    },
+    { id: BASE_LAYER.placeNames, label: "Place names" },
+  ],
+};
+
+const roads = tree.children![0];
+
+describe("leafIds", () => {
+  it("walks a folder down to the rows that store anything", () => {
+    expect(leafIds(tree)).toEqual([
+      "base.road.highway",
+      "base.road.arterial",
+      "base.place-names",
+    ]);
+  });
+
+  it("answers a leaf with itself", () => {
+    expect(leafIds({ id: BASE_LAYER.borders, label: "Borders" })).toEqual(["base.borders"]);
+  });
+
+  it("treats a childless folder as a leaf, not as an empty branch", () => {
+    expect(leafIds({ id: "empty", label: "Empty", children: [] })).toEqual(["empty"]);
+  });
+});
+
+describe("isLayerOn", () => {
+  it("shows a layer nothing has been said about", () => {
+    expect(isLayerOn({}, BASE_LAYER.borders)).toBe(true);
+  });
+
+  it("hides only what was switched off", () => {
+    expect(isLayerOn({ "base.borders": false }, BASE_LAYER.borders)).toBe(false);
+    expect(isLayerOn({ "base.borders": false }, BASE_LAYER.placeNames)).toBe(true);
+  });
+});
+
+describe("layerCheck", () => {
+  it("ticks a folder whose whole branch is showing", () => {
+    expect(layerCheck(tree, {})).toBe("on");
+  });
+
+  it("empties a folder whose whole branch is hidden", () => {
+    const off: LayerState = {
+      "base.road.highway": false,
+      "base.road.arterial": false,
+      "base.place-names": false,
+    };
+    expect(layerCheck(tree, off)).toBe("off");
+  });
+
+  it("shows the in-between state when the branch disagrees", () => {
+    const some: LayerState = { "base.road.highway": false };
+    expect(layerCheck(tree, some)).toBe("mixed");
+    expect(layerCheck(roads, some)).toBe("mixed");
+  });
+
+  it("never calls a leaf mixed", () => {
+    const leaf = { id: BASE_LAYER.borders, label: "Borders" };
+    expect(layerCheck(leaf, {})).toBe("on");
+    expect(layerCheck(leaf, { "base.borders": false })).toBe("off");
+  });
+
+  it("rolls a half-hidden sub-folder up through its parent", () => {
+    // Arterial roads alone is off, so Roads is mixed — and so, therefore, is
+    // the whole database above it, even though Place names is untouched.
+    const some: LayerState = { "base.road.arterial": false };
+    expect(layerCheck(roads, some)).toBe("mixed");
+    expect(layerCheck(tree, some)).toBe("mixed");
+  });
+});
+
+describe("toggleLayer", () => {
+  it("clears a whole branch from its parent", () => {
+    const next = toggleLayer(tree, {});
+    expect(next).toEqual({
+      "base.road.highway": false,
+      "base.road.arterial": false,
+      "base.place-names": false,
+    });
+    expect(layerCheck(tree, next)).toBe("off");
+  });
+
+  it("brings a whole branch back from its parent", () => {
+    const off = toggleLayer(tree, {});
+    expect(layerCheck(tree, toggleLayer(tree, off))).toBe("on");
+  });
+
+  it("resolves a mixed parent upward, not downward", () => {
+    // The half-lit state answers to "show me all of it" first — one click to
+    // fill the branch in, a second to clear it.
+    const some: LayerState = { "base.road.highway": false };
+    const filled = toggleLayer(tree, some);
+    expect(layerCheck(tree, filled)).toBe("on");
+    expect(layerCheck(tree, toggleLayer(tree, filled))).toBe("off");
+  });
+
+  it("leaves the rows outside the branch it was clicked on alone", () => {
+    const next = toggleLayer(roads, { "base.place-names": false });
+    expect(next["base.place-names"]).toBe(false);
+    expect(next["base.road.highway"]).toBe(false);
+  });
+
+  it("hands back a new object rather than editing the one it was given", () => {
+    const before: LayerState = {};
+    toggleLayer(tree, before);
+    expect(before).toEqual({});
+  });
+});
+
+describe("hiddenCount", () => {
+  it("counts nothing on a map that is showing all of itself", () => {
+    expect(hiddenCount([tree], DEFAULT_LAYERS)).toBe(0);
+  });
+
+  it("counts the leaves that are off, however deep they sit", () => {
+    expect(hiddenCount([tree], { "base.road.highway": false })).toBe(1);
+    expect(hiddenCount([tree], toggleLayer(tree, {}))).toBe(3);
+  });
+
+  /** The badge is a warning about a basemap missing something an analyst has
+   *  forgotten they switched. An overlay that starts put away is not that, and
+   *  counting it would spend the warning before the session began. */
+  it("does not count a layer that starts off, whether or not it has been touched", () => {
+    const more: LayerNode = {
+      id: "more",
+      label: "More",
+      children: [{ id: BASE_LAYER.traffic, label: "Traffic" }],
+    };
+    expect(hiddenCount([more], DEFAULT_LAYERS)).toBe(0);
+    expect(hiddenCount([more], { ...DEFAULT_LAYERS, [BASE_LAYER.traffic]: true })).toBe(0);
+    expect(hiddenCount([more], { ...DEFAULT_LAYERS, [BASE_LAYER.traffic]: false })).toBe(0);
+  });
+});
+
+describe("DEFAULT_LAYERS", () => {
+  /** Opening the panel must change nothing about the map it was added to. */
+  it("leaves the basemap exactly as it is drawn without the panel", () => {
+    expect(isLayerOn(DEFAULT_LAYERS, BASE_LAYER.borders)).toBe(true);
+    expect(isLayerOn(DEFAULT_LAYERS, BASE_LAYER.roadHighway)).toBe(true);
+    expect(isLayerOn(DEFAULT_LAYERS, BASE_LAYER.poiBusiness)).toBe(true);
+  });
+
+  it("keeps Earth's More folder, and Terrain, put away", () => {
+    expect(isLayerOn(DEFAULT_LAYERS, BASE_LAYER.traffic)).toBe(false);
+    expect(isLayerOn(DEFAULT_LAYERS, BASE_LAYER.transit)).toBe(false);
+    expect(isLayerOn(DEFAULT_LAYERS, BASE_LAYER.bicycling)).toBe(false);
+    expect(isLayerOn(DEFAULT_LAYERS, BASE_LAYER.terrain)).toBe(false);
+  });
+});

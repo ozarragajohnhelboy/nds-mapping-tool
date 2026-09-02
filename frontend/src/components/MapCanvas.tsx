@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { basemapOverlays, basemapStyles, basemapType } from "../basemap";
+import type { LayerState } from "../layers";
 import { buildNames } from "../naming";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type {
@@ -56,6 +58,15 @@ interface Props {
    */
   referenceLayer: ReferenceLayer | null;
   showReferenceLayer: boolean;
+  /**
+   * Which parts of Google's basemap are showing — the Layers panel's state.
+   *
+   * Only ever the basemap. Nothing here touches the pins, areas, paths, cameras
+   * or routes: it becomes a styled-map rule set, a map type and a handful of
+   * Google's own overlays, and never reaches the sync passes that draw the
+   * analyst's work. See basemap.ts, which is where a row turns into an effect.
+   */
+  layers: LayerState;
   /**
    * One of the pricing map's named points was right-clicked, for the directions
    * menu. The one thing this layer takes a pointer for: a hub is one end of a
@@ -612,10 +623,7 @@ const draftDotIcon = (stroke: string): google.maps.Symbol => ({
   strokeWeight: 2,
 });
 
-const googleMapType = (view: "roadmap" | "satellite"): google.maps.MapTypeId =>
-  view === "satellite"
-    ? google.maps.MapTypeId.HYBRID
-    : google.maps.MapTypeId.ROADMAP;
+
 
 const DARK_MAP_STYLES: google.maps.MapTypeStyle[] = [
   { elementType: "geometry", stylers: [{ color: "#162723" }] },
@@ -648,6 +656,7 @@ export function MapCanvas({
   routes,
   referenceLayer,
   showReferenceLayer,
+  layers,
   onReferencePointContextMenu,
   defaultOtherKey,
   otherPinPresets,
@@ -723,6 +732,14 @@ export function MapCanvas({
   // and a visible stall. Kept apart from every other ref above so the sync,
   // selection and delete paths cannot see it — the layer is a backdrop, and the
   // only thing that ever happens to it is setMap(map) or setMap(null).
+  // Google's traffic / transit / bicycling overlays, once each is first asked
+  // for. Kept across a toggle rather than rebuilt, the same bargain the pricing
+  // map makes.
+  const basemapOverlaysRef = useRef<{
+    traffic?: google.maps.TrafficLayer;
+    transit?: google.maps.TransitLayer;
+    bicycling?: google.maps.BicyclingLayer;
+  }>({});
   const referenceOverlaysRef = useRef<ReferenceOverlay[]>([]);
   const referenceKeyRef = useRef<string>("");
   // Just the layer's named points, out of the overlays above — the only part of
@@ -825,6 +842,20 @@ export function MapCanvas({
   noticeRef.current = onNotice;
 
   // Create the map once Google Maps is ready.
+  /**
+   * The theme's colours, then the Layers panel's switches.
+   *
+   * In that order and never merged: the theme says how the basemap is painted
+   * and the panel says which of it is drawn at all, and where the two speak
+   * about the same feature the last rule in the array wins — which has to be
+   * the panel's, or a layer switched off would come back wearing the colour the
+   * theme had asked for it. See basemapStyles.
+   */
+  const themedStyles = (): google.maps.MapTypeStyle[] => [
+    ...(mapTheme === "dark" ? DARK_MAP_STYLES : []),
+    ...basemapStyles(layers),
+  ];
+
   useEffect(() => {
     if (mapsStatus !== "ready" || mapRef.current || !containerRef.current) return;
     const map = new google.maps.Map(containerRef.current, {
@@ -840,8 +871,8 @@ export function MapCanvas({
       streetViewControl: true,
       streetViewControlOptions: { position: google.maps.ControlPosition.LEFT_BOTTOM },
       gestureHandling: "greedy",
-      styles: mapTheme === "dark" ? DARK_MAP_STYLES : [],
-      mapTypeId: googleMapType(mapView),
+      styles: themedStyles(),
+      mapTypeId: basemapType(mapView, layers),
     });
     mapRef.current = map;
     const panorama = map.getStreetView();
@@ -892,12 +923,35 @@ export function MapCanvas({
   }, []);
 
   useEffect(() => {
-    mapRef.current?.setOptions({ styles: mapTheme === "dark" ? DARK_MAP_STYLES : [] });
-  }, [mapTheme, mapsStatus]);
+    mapRef.current?.setOptions({ styles: themedStyles() });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapTheme, layers, mapsStatus]);
 
   useEffect(() => {
-    mapRef.current?.setMapTypeId(googleMapType(mapView));
-  }, [mapView, mapsStatus]);
+    mapRef.current?.setMapTypeId(basemapType(mapView, layers));
+  }, [mapView, layers, mapsStatus]);
+
+  /**
+   * Google's own overlays — live traffic, transit lines, bicycle routes.
+   *
+   * The three rows of the Layers panel that are not styles: each is a class of
+   * its own that Google draws over the basemap, switched the way the pricing
+   * map is switched, by being attached to the map or taken off it. Built once
+   * and on first use, so a session that never asks for traffic never
+   * constructs it, and one that switches it on and off again keeps it.
+   */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapsStatus !== "ready") return;
+    const wanted = basemapOverlays(layers);
+    const overlays = basemapOverlaysRef.current;
+    if (wanted.traffic && !overlays.traffic) overlays.traffic = new google.maps.TrafficLayer();
+    if (wanted.transit && !overlays.transit) overlays.transit = new google.maps.TransitLayer();
+    if (wanted.bicycling && !overlays.bicycling) overlays.bicycling = new google.maps.BicyclingLayer();
+    overlays.traffic?.setMap(wanted.traffic ? map : null);
+    overlays.transit?.setMap(wanted.transit ? map : null);
+    overlays.bicycling?.setMap(wanted.bicycling ? map : null);
+  }, [layers, mapsStatus]);
 
   // Every click-to-place mode wants a crosshair. Own the cursor in one place so
   // switching between them never leaves another's effect resetting it back to
@@ -1001,6 +1055,7 @@ export function MapCanvas({
       });
     }
   }
+
 
   /**
    * The one place that decides how markers stack, so no two features can leave
@@ -1121,6 +1176,7 @@ export function MapCanvas({
         markers.delete(id);
       }
     }
+
 
     // New pins enter together with a restrained opacity transition. A single
     // animation frame updates the whole batch, keeping large imports smooth
@@ -1525,6 +1581,7 @@ export function MapCanvas({
         syncedPathsRef.current.delete(id);
       }
     }
+
   }
 
   useEffect(() => {
@@ -1636,6 +1693,7 @@ export function MapCanvas({
         routeDotsRef.current.delete(routeDotId(id, role));
       }
     }
+
   }
 
   useEffect(() => {
@@ -1716,6 +1774,7 @@ export function MapCanvas({
         markers.delete(id);
       }
     }
+
   }
 
   // The name chips follow the basemap, so a theme or view change repaints them

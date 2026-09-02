@@ -1115,3 +1115,109 @@ describe("route list upload", () => {
     expect(await screen.findByText("routes.csv")).toBeInTheDocument();
   });
 });
+
+/**
+ * The Layers panel — Google Earth's lower tree, over Google's own map data.
+ *
+ * The translation into style rules and map types is basemap.ts's, and is tested
+ * there against a table. What is left for here is that the panel is Earth's:
+ * the folders it opens with, the rows inside them, and the two rows that are
+ * about the basemap rather than the analyst's work and must not be confused
+ * with the ones above them.
+ */
+describe("the Layers panel", () => {
+  const panel = () => screen.getByRole("complementary", { name: "Layers" });
+  const layerBox = (name: string) => within(panel()).getByRole("checkbox", { name });
+
+  it("opens on Earth's folders, closed, under Earth's names for them", async () => {
+    await renderApp();
+    for (const name of ["Primary Database", "Borders and Labels", "Places", "Roads", "More"]) {
+      expect(layerBox(name)).toBeInTheDocument();
+    }
+    // Closed, the way Earth's own panel opens — five folders, not forty rows.
+    expect(within(panel()).queryByRole("checkbox", { name: "Highways" })).not.toBeInTheDocument();
+    expect(
+      within(panel()).getByRole("button", { name: "Expand Borders and Labels" }),
+    ).toBeInTheDocument();
+  });
+
+  it("opens a folder onto the rows it holds", async () => {
+    await renderApp();
+    await userEvent.click(within(panel()).getByRole("button", { name: "Expand Roads" }));
+
+    for (const name of ["Highways", "Arterial roads", "Local roads", "Road names"]) {
+      expect(layerBox(name)).toBeChecked();
+    }
+  });
+
+  /** Earth keeps traffic, transit and cycle routes in More, switched off, and
+   *  so does this: a panel that restyled the map on arrival would be a panel
+   *  nobody trusted. */
+  it("keeps Google's own overlays in More, and off", async () => {
+    await renderApp();
+    await userEvent.click(within(panel()).getByRole("button", { name: "Expand More" }));
+
+    for (const name of ["Traffic", "Transit", "Bicycle routes"]) {
+      expect(layerBox(name)).not.toBeChecked();
+    }
+    expect(layerBox("More")).not.toBeChecked();
+  });
+
+  /** Shaded relief is a different tile set, not a feature of this one — over
+   *  satellite imagery, which the app opens on, there is nothing for it to do. */
+  it("greys Terrain while the map is showing satellite imagery", async () => {
+    await renderApp();
+    expect(layerBox("Terrain")).toBeDisabled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Map" }));
+    expect(layerBox("Terrain")).toBeEnabled();
+  });
+
+  /**
+   * The panel switches Google's map and only Google's map.
+   *
+   * "Places" here means Google's own shops and parks, not the analyst's pins —
+   * a name this panel keeps because it is Earth's, and the one row most likely
+   * to be misread. Switching it must leave the pins where they are, in the list
+   * and in the export alike.
+   */
+  it("leaves the analyst's own work alone", async () => {
+    await renderApp();
+    await importTwoPins();
+    const before = pinNames();
+    await userEvent.click(layerBox("Places"));
+
+    expect(layerBox("Places")).not.toBeChecked();
+    expect(pinNames()).toEqual(before);
+    expect(before).toHaveLength(2);
+    expect(screen.getByText("Export preview")).toBeInTheDocument();
+  });
+
+  /** Switching a basemap layer is not an edit, so there is nothing for undo to
+   *  walk back — and a step it *could* walk back would be one about a map that
+   *  was never ours. */
+  it("is not a step in the undo history", async () => {
+    await renderApp();
+    await importTwoPins();
+    await userEvent.click(layerBox("Roads"));
+
+    expect(undoButton()).toHaveAccessibleName(/Undo importing study\.kmz/);
+  });
+
+  it("says from the header how much of the basemap is switched off", async () => {
+    await renderApp();
+    await userEvent.click(layerBox("Roads"));
+
+    // The four rows in that folder, and nothing else.
+    expect(within(panel()).getByText("4 hidden")).toBeInTheDocument();
+  });
+
+  it("goes on saying so once the panel is rolled up", async () => {
+    await renderApp();
+    await userEvent.click(layerBox("Roads"));
+    await userEvent.click(screen.getByRole("button", { name: "Layers" }));
+
+    expect(within(panel()).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(within(panel()).getByText("4 hidden")).toBeInTheDocument();
+  });
+});

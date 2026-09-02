@@ -49,10 +49,15 @@ interface Props {
  * the pin it lands on, or the answer arrives somewhere this panel is not
  * looking. See `measureBetween` in App.
  *
- * On the left, alone. The right-hand side of the map is the pin drawer's, and a
- * route list that had to fight it for the same edge would be a panel you could
- * only read by closing the list of the pins it is about. The middle stays
- * clear, which is where the pin and the hub being measured actually are.
+ * On the left, under the layers panel. The right-hand side of the map is the
+ * pin drawer's, and a route list that had to fight it for the same edge would
+ * be a panel you could only read by closing the list of the pins it is about.
+ * The middle stays clear, which is where the pin and the hub being measured
+ * actually are.
+ *
+ * That left-hand column is shared rather than claimed: this panel is a card in
+ * `.map-left-rail`, which owns the corner, the width and the height, so a
+ * second thing wanting the same edge stacks under it instead of over it.
  */
 /**
  * The line that goes under an endpoint's name, or nothing.

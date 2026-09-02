@@ -247,6 +247,41 @@ export const IconLayers = (p: IconProps) =>
     p,
   );
 
+/** A folder — a group of layers in the layers panel, never a single layer. */
+export const IconFolder = (p: IconProps) =>
+  base(<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v7.5A1.5 1.5 0 0 1 17.5 19h-13A1.5 1.5 0 0 1 3 17.5v-10Z" />, p);
+
+/** A luggage tag — the name chips the map draws beside its markers. */
+export const IconTag = (p: IconProps) =>
+  base(
+    <>
+      <path d="M20.5 12.5 12 21 3 12V3h9l8.5 9.5Z" />
+      <circle cx="7.5" cy="7.5" r="1.4" />
+    </>,
+    p,
+  );
+
+/** A dashed boundary — the basemap's administrative borders. */
+export const IconBorder = (p: IconProps) =>
+  base(<path d="M4 20V9l5-5 5 4 6-2v10l-6 2-5-4-5 6Z" strokeDasharray="3.5 2.5" />, p);
+
+/** A road running into the distance, centre line and all. */
+export const IconRoad = (p: IconProps) =>
+  base(
+    <>
+      <path d="M8.5 3 5 21" />
+      <path d="M15.5 3 19 21" />
+      <path d="M12 4v3" />
+      <path d="M12 10.5v3" />
+      <path d="M12 17v3" />
+    </>,
+    p,
+  );
+
+/** Two peaks — the shaded-relief basemap. */
+export const IconTerrain = (p: IconProps) =>
+  base(<path d="M2 19h20L14.5 7l-4 6-2.5-3L2 19Z" />, p);
+
 /** A ruler laid on the diagonal — the mileage a pin has been measured at. */
 export const IconRuler = (p: IconProps) =>
   base(

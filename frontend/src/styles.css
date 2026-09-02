@@ -797,7 +797,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .map-area.is-street-view .map-search,
 .map-area.is-street-view .map-drop-hint,
 .map-area.is-street-view .legend-chips,
-.map-area.is-street-view .directions-panel,
+.map-area.is-street-view .map-left-rail,
 .map-area.is-street-view .pin-reopen { display: none; }
 
 /* Aiming mark for placing a corner at the centre of the view. Never intercepts
@@ -1780,17 +1780,36 @@ html[data-theme="dark"] .pin-measure-clear:hover { background: rgba(255, 255, 25
    time. Below the search box rather than beside it, and under it in the
    stack, so a search's results drop over the route rather than the route
    covering the field they belong to. */
-.directions-panel {
+/* The map's left-hand column: the layers panel, and under it the drive behind
+   a picked reading. They used to be one panel claiming this corner and would
+   now be two fighting over it, so they are stacked instead — the rail owns the
+   position and the height, and the cards inside it only own their own look.
+
+   Stops short of the bottom, where Google parks its own pegman and zoom
+   controls: a route long enough to reach them would bury the way out of Street
+   View under a list of turns.
+
+   No pointer of its own. The rail is usually taller than the cards in it, and
+   a transparent column that swallowed drags over the map would be worse than
+   either panel it holds. */
+.map-left-rail {
   position: absolute;
   z-index: 44;
   top: 68px;
   left: 14px;
   display: flex;
   width: min(320px, calc(100% - 28px));
-  /* Stops short of the bottom, where Google parks its own pegman and zoom
-     controls — a route long enough to reach them would bury the way out of
-     Street View under a list of turns. */
   max-height: calc(100% - 150px);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.map-left-rail > * { flex: 0 1 auto; min-height: 0; pointer-events: auto; }
+
+.directions-panel {
+  display: flex;
   flex-direction: column;
   overflow: hidden;
   border: 1px solid var(--border-strong);
@@ -1849,6 +1868,123 @@ html[data-theme="dark"] .directions-panel .icon-btn:hover { background: rgba(255
 
 .directions-note { margin: 8px 0; padding: 8px 10px; border-radius: var(--radius-xs); background: var(--surface-soft); color: var(--ink-soft); font-size: var(--fs-xs); line-height: 1.55; }
 .directions-note.is-stale { background: var(--amber-100); }
+
+/* Layers panel — Google Earth's tree, in this app's clothes.
+
+   The behaviour is Earth's to the click: a branch switched from its parent, an
+   in-between checkbox where the children disagree, a triangle that rolls a
+   group up. The chrome is not, and deliberately — Earth's panel is Windows
+   furniture from two decades ago, and a grey system checkbox dropped onto this
+   map would read as a foreign object rather than as part of the tool. So the
+   states are exact and the paint is ours. */
+.layers-panel {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+  animation: reveal-down 0.24s var(--ease-out) both;
+}
+
+.layers-head { display: flex; min-height: 36px; flex: 0 0 auto; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; border-bottom: 1px solid var(--border); background: var(--surface-warm); }
+/* Rolled up there is no tree under it, so the header's own bottom rule would be
+   a line drawn under nothing. */
+.layers-panel.is-rolled .layers-head { border-bottom: 0; }
+.layers-head-toggle { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 7px; padding: 5px 6px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink); cursor: pointer; }
+.layers-head-toggle:hover { background: rgba(0, 0, 0, 0.05); }
+html[data-theme="dark"] .layers-head-toggle:hover { background: rgba(255, 255, 255, 0.08); }
+.layers-head-toggle > svg { flex: 0 0 auto; color: var(--pine-700); }
+html[data-theme="dark"] .layers-head-toggle > svg { color: var(--amber-400); }
+.layers-head-twisty { display: flex; width: 12px; flex: 0 0 auto; align-items: center; justify-content: center; color: var(--ink-faint); }
+.layers-title { font-size: var(--fs-md); font-weight: 800; letter-spacing: 0.01em; }
+/* The panel's safety net: rolled up, this is the only thing left saying the map
+   is showing less than it holds. Amber rather than grey for that reason — it is
+   a state to notice, not a caption. */
+.layers-hidden-badge { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; background: var(--amber-100); color: var(--pine-800); font: 600 var(--fs-micro) var(--mono); white-space: nowrap; cursor: help; }
+html[data-theme="dark"] .layers-hidden-badge { background: var(--pine-800); color: var(--amber-400); }
+
+.layers-tree { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 5px 6px 7px; list-style: none; }
+
+.layer-children { list-style: none; }
+
+/* One row. The indent is drawn from the row's depth rather than from the
+   nesting, so a branch can be moved without its padding having to be
+   re-thought. */
+.layer-row { display: flex; min-height: 25px; align-items: center; gap: 2px; padding-right: 6px; padding-left: calc((var(--layer-depth) - 1) * 15px); border-radius: var(--radius-xs); }
+.layer-row:hover { background: var(--surface-soft); }
+/* A switched-off row stays legible — it is still a control, and reading which
+   layer is off is the whole reason to look here. So the swatch fades, since it
+   is a stand-in for something no longer on the map, and the name only steps
+   back a shade rather than going grey enough to read as unavailable. */
+.layer-row.is-off .layer-name { color: var(--ink-soft); }
+.layer-row.is-off .layer-icon { opacity: 0.4; }
+
+/* Empty on a leaf, so every checkbox down a branch lines up whether or not its
+   neighbours can be opened. */
+.layer-twisty { display: flex; width: 16px; height: 16px; flex: 0 0 auto; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink-soft); cursor: pointer; }
+.layer-twisty:hover { background: rgba(0, 0, 0, 0.08); color: var(--ink); }
+html[data-theme="dark"] .layer-twisty:hover { background: rgba(255, 255, 255, 0.12); }
+.layer-twisty.is-leaf { cursor: default; }
+
+.layer-label { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 7px; padding: 3px 4px; color: var(--ink); font-size: var(--fs-sm); font-weight: 600; cursor: pointer; }
+.layer-label:has(.layer-check:disabled) { cursor: default; opacity: 0.5; }
+.layer-icon { display: inline-flex; width: 14px; flex: 0 0 auto; align-items: center; justify-content: center; color: var(--ink-soft); }
+.layer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+
+/* The checkbox, in all three states.
+
+   Drawn rather than accent-coloured, because `indeterminate` has no paint of
+   its own to theme: browsers draw it as a dash in the accent colour, and the
+   state that matters most here — a branch that is only partly on — would end up
+   the faintest of the three. A filled square says it instead, which is the
+   shape Earth uses and the one people read as "some of this". */
+.layer-check {
+  width: 15px;
+  height: 15px;
+  min-height: 15px;
+  flex: 0 0 auto;
+  appearance: none;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface) center / 11px 11px no-repeat;
+  cursor: pointer;
+  transition: background-color 120ms, border-color 120ms;
+}
+
+.layer-check:hover:not(:disabled) { border-color: var(--pine-700); }
+.layer-check:focus-visible { border-color: var(--amber-500); box-shadow: var(--focus-ring); outline: none; }
+.layer-check:disabled { cursor: default; }
+
+.layer-check:checked,
+.layer-check:indeterminate { border-color: var(--pine-700); background-color: var(--pine-700); }
+html[data-theme="dark"] .layer-check:checked,
+html[data-theme="dark"] .layer-check:indeterminate { border-color: var(--amber-500); background-color: var(--amber-500); }
+
+/* The mark is painted as the box's own background rather than as a pseudo-
+   element on it. A checkbox is a replaced element, and what a browser will do
+   with ::after inside one is not something to build the difference between
+   "on" and "partly on" out of. A background is drawn where it is told. */
+.layer-check:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='3.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+
+html[data-theme="dark"] .layer-check:checked {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230e1730' stroke-width='3.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+}
+
+/* Some of it, not all of it — the small filled square, drawn the same way. */
+.layer-check:indeterminate {
+  background-image: linear-gradient(#fff, #fff);
+  background-size: 7px 7px;
+}
+
+html[data-theme="dark"] .layer-check:indeterminate {
+  background-image: linear-gradient(var(--pine-950), var(--pine-950));
+}
 .extra-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 10px; }
 .extra-grid:has(> :only-child) { grid-template-columns: 1fr; }
 .extra-field { min-width: 0; }
