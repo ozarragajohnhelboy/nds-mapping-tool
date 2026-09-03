@@ -1,7 +1,7 @@
-import type { CSSProperties, JSX } from "react";
+import type { CSSProperties, JSX, ReactNode } from "react";
 import { hiddenCount, layerCheck } from "../layers";
 import type { LayerNode, LayerState } from "../layers";
-import { IconChevronDown, IconChevronRight, IconLayers } from "./icons";
+import { IconChevronDown, IconChevronRight, IconLayers, IconX } from "./icons";
 
 interface Props {
   /**
@@ -34,6 +34,24 @@ interface Props {
   /** Whether the panel is unrolled, and the header triangle that changes it. */
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /**
+   * A control for the header strip, beside the title — the Places panel's
+   * "Open file" button.
+   *
+   * In the header rather than in the tree because the header is the one part of
+   * the panel that is on screen whether it is unrolled or not, and a way to open
+   * a file that is itself hidden behind a triangle is a way nobody finds. Layers
+   * passes nothing and the slot draws nothing: there is no file to open in a
+   * catalogue of Google's own map data.
+   */
+  headerAction?: ReactNode;
+  /**
+   * Take a row out of the tree. Only ever offered on a node marked `removable`,
+   * so the panel cannot grow a delete control by accident.
+   */
+  onRemove?: (node: LayerNode) => void;
+  /** What the × says it will do, for its accessible name ("Close"/"Remove"). */
+  removeLabel?: string;
 }
 
 interface RowProps {
@@ -44,6 +62,8 @@ interface RowProps {
   collapsed: ReadonlySet<string>;
   onToggle: (node: LayerNode) => void;
   onCollapse: (id: string) => void;
+  onRemove?: (node: LayerNode) => void;
+  removeLabel: string;
 }
 
 /**
@@ -58,11 +78,24 @@ interface RowProps {
  * an empty slot the same width instead, so every checkbox down a branch lines
  * up whether or not its neighbours can be opened.
  */
-function LayerRow({ node, depth, state, collapsed, onToggle, onCollapse }: RowProps): JSX.Element {
+function LayerRow({
+  node,
+  depth,
+  state,
+  collapsed,
+  onToggle,
+  onCollapse,
+  onRemove,
+  removeLabel,
+}: RowProps): JSX.Element {
   const check = layerCheck(node, state);
   const children = node.children ?? [];
   const group = children.length > 0;
   const expanded = group && !collapsed.has(node.id);
+  // A removable node with nothing in it is still a row that can be closed — an
+  // opened file that turned out to hold nothing this map can draw is exactly
+  // the file somebody most wants to be rid of.
+  const removable = node.removable === true && onRemove !== undefined;
 
   return (
     <li className="layer-item">
@@ -102,6 +135,17 @@ function LayerRow({ node, depth, state, collapsed, onToggle, onCollapse }: RowPr
           <span className="layer-name">{node.label}</span>
         </label>
 
+        {removable && (
+          <button
+            type="button"
+            className="layer-remove"
+            title={`${removeLabel} ${node.label}`}
+            aria-label={`${removeLabel} ${node.label}`}
+            onClick={() => onRemove(node)}
+          >
+            <IconX size={12} />
+          </button>
+        )}
       </div>
 
       {group && expanded && (
@@ -115,6 +159,8 @@ function LayerRow({ node, depth, state, collapsed, onToggle, onCollapse }: RowPr
               collapsed={collapsed}
               onToggle={onToggle}
               onCollapse={onCollapse}
+              onRemove={onRemove}
+              removeLabel={removeLabel}
             />
           ))}
         </ul>
@@ -155,6 +201,9 @@ export function LayersPanel({
   onCollapse,
   open,
   onOpenChange,
+  headerAction,
+  onRemove,
+  removeLabel = "Remove",
 }: Props): JSX.Element {
   const hidden = hiddenCount(tree, state);
 
@@ -179,6 +228,7 @@ export function LayersPanel({
             {hidden} hidden
           </span>
         )}
+        {headerAction}
       </div>
 
       {open && (
@@ -192,6 +242,8 @@ export function LayersPanel({
               collapsed={collapsed}
               onToggle={onToggle}
               onCollapse={onCollapse}
+              onRemove={onRemove}
+              removeLabel={removeLabel}
             />
           ))}
         </ul>

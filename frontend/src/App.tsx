@@ -95,6 +95,21 @@ import {
 } from "./types";
 import { BASE_LAYER, DEFAULT_LAYERS, LAYER_GROUP, toggleLayer } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
+import {
+  describeContents,
+  isPlaceEmpty,
+  loadPlaces,
+  mineVisibility,
+  placeDrawing,
+  placeFileId,
+  placesTree,
+  savePlaces,
+  clearPlaces,
+  isPlaceKeyOf,
+  newPlaceId,
+  PLACE_ROOT,
+} from "./places";
+import type { PlaceContents, PlaceFile } from "./places";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { DirectionsPanel } from "./components/DirectionsPanel";
 import { LayersPanel } from "./components/LayersPanel";
@@ -107,6 +122,7 @@ import { MapCanvas } from "./components/MapCanvas";
 import { IconArt, IconPicker } from "./components/IconPicker";
 import { MapToolsMenu, type MapTool } from "./components/MapToolsMenu";
 import { PinPanel } from "./components/PinPanel";
+import { PlacesPanel } from "./components/PlacesPanel";
 import { SearchPanel } from "./components/SearchPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Toasts, type Toast, type ToastKind } from "./components/Toasts";
@@ -764,6 +780,44 @@ export default function App() {
       if (!next.delete(id)) next.add(id);
       return next;
     });
+
+  // ── Places: the files somebody has opened, and what is showing ──────
+  //
+  // Read back from the last session on the very first render, which is the
+  // whole of "the panel remembers what you opened": the files and the state of
+  // their checkboxes come back together, so a row that was unticked comes back
+  // unticked rather than springing onto the map. See places.ts.
+  // `useState(loadPlaces)` rather than `useState(loadPlaces())`: passed as the
+  // initializer it is called once, on mount. Called inline it would re-read
+  // storage and re-parse every file on every render of the app, for a value
+  // React would throw away each time.
+  const [restoredPlaces] = useState(loadPlaces);
+  const [placeFiles, setPlaceFiles] = useState<PlaceFile[]>(restoredPlaces.files);
+  const [placeVis, setPlaceVis] = useState<LayerState>(restoredPlaces.visibility);
+  // Rolled up to start, for the reason the Layers panel is: it opens as a strip
+  // along the map's edge rather than as a column standing over the work. The
+  // "Open" button lives in that strip, so nothing has to be unrolled to use it.
+  const [placesOpen, setPlacesOpen] = useState(false);
+  // Temporary Places starts open and My Places shut. An analyst who has just
+  // opened four files came to this panel to see those four files; their own
+  // pins are already in front of them on the map and in the list.
+  const [collapsedPlaces, setCollapsedPlaces] = useState<ReadonlySet<string>>(
+    () => new Set([PLACE_ROOT.mine]),
+  );
+  const [placesBusy, setPlacesBusy] = useState(false);
+  // The last set of files reported as too large to cache, so the warning is
+  // said once rather than on every checkbox click. See the save effect below.
+  const warnedTooLargeRef = useRef("");
+  // Which opened file to frame, and a counter so opening the same file twice
+  // frames it twice. Mirrors focusPinId/focusPinSignal.
+  const [fitPlaceId, setFitPlaceId] = useState<string | null>(null);
+  const [fitPlaceSignal, setFitPlaceSignal] = useState(0);
+  const collapsePlaceGroup = (id: string) =>
+    setCollapsedPlaces((was) => {
+      const next = new Set(was);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const [pricingMap, setPricingMap] = useState<ReferenceLayer | null>(null);
   const [pricingMapState, setPricingMapState] = useState<"idle" | "loading" | "missing" | "error">(
     "idle",
@@ -929,6 +983,37 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(SIDEBAR_KEY, String(sidebarCollapsed));
   }, [sidebarCollapsed]);
+
+  /**
+   * Remember the opened files and the state of their checkboxes.
+   *
+   * On every change rather than on the way out. A browser tab has no reliable
+   * moment to be told it is closing — beforeunload is skipped outright when the
+   * tab is discarded or the machine sleeps — and the one thing this panel
+   * promises is that closing the tab is not the same as closing the files.
+   *
+   * The last row removed clears the record rather than writing an empty one, so
+   * a session that opened nothing leaves nothing behind.
+   */
+  useEffect(() => {
+    if (placeFiles.length === 0) {
+      clearPlaces();
+      warnedTooLargeRef.current = "";
+      return;
+    }
+    const { dropped } = savePlaces(placeFiles, placeVis);
+    // Said once per set of casualties, not once per checkbox: this effect also
+    // runs when a box is ticked, and the same warning on every click would be
+    // its own kind of failure.
+    const key = dropped.map((file) => file.id).join(",");
+    if (key === warnedTooLargeRef.current) return;
+    warnedTooLargeRef.current = key;
+    if (dropped.length === 0) return;
+    toast(
+      "info",
+      `${dropped.map((file) => file.name).join(", ")} — too large to remember. Still on the map now, but not after a reload.`,
+    );
+  }, [placeFiles, placeVis, toast]);
 
   // Fetch the pricing map the first time it is switched on, and keep it after
   // that — it is a few hundred KB that changes a few times a year, so switching
@@ -1308,6 +1393,17 @@ export default function App() {
     setSelectedIconId((prev) => (prev && !icons.some((i) => i.id === prev) ? null : prev));
   }, [icons]);
 
+  // What the Places panel has the map drawing, and which parts of the analyst's
+  // own work it is showing. Both memoized because both are effect dependencies
+  // in MapCanvas: rebuilt every render, they would re-run the Places sync and
+  // the visibility pass on every keystroke in the pin list.
+  //
+  // Up here with the other hooks rather than beside the tree they belong to,
+  // which is built below the boot-screen return — a hook after a conditional
+  // return is a hook that stops being called the moment the branch is taken.
+  const placeOverlays = useMemo(() => placeDrawing(placeFiles, placeVis), [placeFiles, placeVis]);
+  const mineVisible = useMemo(() => mineVisibility(placeVis), [placeVis]);
+
   if (!config) {
     return (
       <div className="boot-screen">
@@ -1445,6 +1541,32 @@ export default function App() {
       ],
     },
   ];
+  // The Places panel's rows: the working document under My Places, the opened
+  // files under Temporary Places. Rebuilt each render because both halves move
+  // — a dropped pin changes a count, an opened file adds a row — and it is a
+  // dozen objects, not a computation.
+  const placesRows: LayerNode[] = placesTree(
+    placeFiles,
+    {
+      pins: pins.length,
+      polygons: polygons.length,
+      paths: paths.length,
+      cameras: cameras.length,
+      icons: icons.length,
+      routes: routes.length,
+    },
+    {
+      folder: () => <IconFolder size={13} />,
+      file: () => <IconLayers size={13} />,
+      pins: () => <IconPin size={13} />,
+      polygons: () => <IconPolygon size={13} />,
+      paths: () => <IconPath size={13} />,
+      cameras: () => <IconCamera size={13} />,
+      icons: () => <IconSticker size={13} />,
+      routes: () => <IconPath size={13} />,
+    },
+  );
+
   // Whether there is anything to export. Pins are the usual content, but a map
   // carrying only cameras — a job that is nothing but equipment placements — is
   // still a map worth a KMZ, so they unlock the export the same way pins do.
@@ -2672,6 +2794,102 @@ export default function App() {
     );
   };
 
+  // ── Places: opening and closing files ───────────────────────────────
+
+  /**
+   * Open files into Temporary Places.
+   *
+   * The counterpart of the sidebar's own upload, and deliberately not the same
+   * thing. That one builds the working document — the pins that get numbered,
+   * retyped and exported — so it replaces what is on the map, because there can
+   * only be one document. This one *adds*: every file opened here becomes a row
+   * of its own that draws on the map and belongs to no export, which is exactly
+   * the division Google Earth draws between My Places and Temporary Places.
+   *
+   * Files are read one at a time. The picker takes several at once, and a KMZ
+   * of any size is a real parse on the backend — firing five at it in parallel
+   * to save a second or two would be five times the load for a wait nobody is
+   * sitting through anyway. One failing file does not stop the rest: each is
+   * reported on its own, since "three of your four files opened" is a far more
+   * useful thing to be told than "something went wrong".
+   */
+  const openPlaceFiles = async (picked: File[]) => {
+    if (placesBusy) return;
+    setPlacesBusy(true);
+    try {
+      for (const file of picked) {
+        const lower = file.name.toLowerCase();
+        if (!lower.endsWith(".kmz") && !lower.endsWith(".kml")) {
+          // CSV and XLSX are location *lists* — rows to geocode into the working
+          // document — not drawings to lay behind it. There is nothing for this
+          // panel to do with one.
+          toast("error", `${file.name}: only .kmz and .kml files can be opened here.`);
+          continue;
+        }
+        try {
+          const result = await parseFile(file);
+          const contents: PlaceContents = {
+            pins: result.pins.map(withClientId),
+            polygons: (result.polygons ?? []).map(withPolygonClientId),
+            paths: (result.paths ?? []).map(withPathClientId),
+            cameras: (result.cameras ?? []).map(withCameraClientId),
+            icons: (result.icons ?? []).map(withIconClientId),
+          };
+          const opened: PlaceFile = {
+            id: newPlaceId(),
+            name: file.name,
+            openedAt: Date.now(),
+            contents,
+          };
+          setPlaceFiles((was) => [...was, opened]);
+          if (isPlaceEmpty(contents)) {
+            // Still a row: the file opened, it simply holds nothing this map can
+            // draw. Dropping it silently would look exactly like an open that
+            // failed, and leaves nothing to close.
+            toast("info", `Opened ${file.name} — nothing in it this map can draw.`);
+            continue;
+          }
+          setFitPlaceId(opened.id);
+          setFitPlaceSignal((n) => n + 1);
+          toast("success", `Opened ${file.name} — ${describeContents(contents)}.`);
+          if (result.skipped > 0) {
+            toast(
+              "info",
+              `${result.skipped} placemark${result.skipped !== 1 ? "s" : ""} in ${file.name} had unusable coordinates and were skipped.`,
+            );
+          }
+        } catch (err) {
+          toast("error", `${file.name}: ${errText(err)}`);
+        }
+      }
+    } finally {
+      setPlacesBusy(false);
+    }
+  };
+
+  /** Close one opened file: off the map, out of the panel, out of the cache. */
+  const closePlaceFile = (node: LayerNode) => {
+    const file = placeFiles.find((entry) => placeFileId(entry.id) === node.id);
+    if (!file) return;
+    setConfirm({
+      title: "Close this file?",
+      message: `Close “${file.name}”? It comes off the map and won't be reopened next session. Your own pins, areas and paths are untouched.`,
+      confirmLabel: "Close file",
+      danger: true,
+      onConfirm: () => {
+        setPlaceFiles((was) => was.filter((entry) => entry.id !== file.id));
+        // Its checkboxes go with it, so a closed file leaves nothing of itself
+        // in the cache to be restored against a row that no longer exists.
+        setPlaceVis((was) =>
+          Object.fromEntries(
+            Object.entries(was).filter(([key]) => !isPlaceKeyOf(file.id, key)),
+          ),
+        );
+        toast("info", `Closed ${file.name}.`);
+      },
+    });
+  };
+
   // ── Upload handling ─────────────────────────────────────────────────
   const handleFile = (file: File) => {
     if (uploadState.busy) return; // one import at a time (CSV geocoding is long-running)
@@ -3607,6 +3825,10 @@ export default function App() {
               referenceLayer={pricingMap}
               showReferenceLayer={pricingMapOn}
               layers={layers}
+              places={placeOverlays}
+              mineVisible={mineVisible}
+              fitPlaceId={fitPlaceId}
+              fitPlaceSignal={fitPlaceSignal}
               onReferencePointContextMenu={(point, at) =>
                 setDirectionsMenu({ at, point })
               }
@@ -3981,6 +4203,22 @@ export default function App() {
                 takes no pointer; only the cards inside it do, or the gap
                 between them would swallow drags meant for the map. */}
             <div className="map-left-rail">
+              {/* Places over Layers, the way Google Earth stacks them: the
+                  analyst's own work and the files they have opened first, then
+                  Google's map data underneath both. */}
+              <PlacesPanel
+                tree={placesRows}
+                state={placeVis}
+                collapsed={collapsedPlaces}
+                open={placesOpen}
+                onOpenChange={setPlacesOpen}
+                onToggle={(node) => setPlaceVis((state) => toggleLayer(node, state))}
+                onCollapse={collapsePlaceGroup}
+                onRemove={closePlaceFile}
+                onOpenFiles={(files) => void openPlaceFiles(files)}
+                busy={placesBusy}
+              />
+
               <LayersPanel
                 title="Layers"
                 id="layers"

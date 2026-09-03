@@ -1906,6 +1906,14 @@ html[data-theme="dark"] .layers-head-toggle > svg { color: var(--amber-400); }
 .layers-hidden-badge { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; background: var(--amber-100); color: var(--pine-800); font: 600 var(--fs-micro) var(--mono); white-space: nowrap; cursor: help; }
 html[data-theme="dark"] .layers-hidden-badge { background: var(--pine-800); color: var(--amber-400); }
 
+/* The Places panel's "Open" button. In the header strip because that is the one
+   part of the panel on screen while it is rolled up — which is how it starts. */
+.layers-head-action { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--border-strong); border-radius: var(--radius-xs); background: var(--surface); color: var(--ink); font-size: var(--fs-micro); font-weight: 700; white-space: nowrap; cursor: pointer; }
+.layers-head-action:hover:not(:disabled) { border-color: var(--pine-700); background: var(--surface-soft); }
+.layers-head-action:focus-visible { border-color: var(--amber-500); box-shadow: var(--focus-ring); outline: none; }
+.layers-head-action:disabled { cursor: default; opacity: 0.55; }
+.layers-head-action > svg { flex: 0 0 auto; }
+
 .layers-tree { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 5px 6px 7px; list-style: none; }
 
 .layer-children { list-style: none; }
@@ -1933,6 +1941,16 @@ html[data-theme="dark"] .layer-twisty:hover { background: rgba(255, 255, 255, 0.
 .layer-label:has(.layer-check:disabled) { cursor: default; opacity: 0.5; }
 .layer-icon { display: inline-flex; width: 14px; flex: 0 0 auto; align-items: center; justify-content: center; color: var(--ink-soft); }
 .layer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Closing an opened file. Faint until the row is under the cursor — it sits on
+   every file in Temporary Places, and a column of × down the panel would read
+   as the loudest thing in it rather than the rarest thing you do. Never hidden
+   outright: keyboard focus has to be able to land somewhere visible, and a
+   control that only exists on hover is a control a touch screen cannot reach. */
+.layer-remove { display: flex; width: 18px; height: 18px; flex: 0 0 auto; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--ink-faint); opacity: 0.5; cursor: pointer; transition: opacity 0.12s var(--ease-out), background 0.12s var(--ease-out); }
+.layer-row:hover .layer-remove { opacity: 1; }
+.layer-remove:hover { background: rgba(224, 87, 76, 0.14); color: #e0574c; opacity: 1; }
+.layer-remove:focus-visible { box-shadow: var(--focus-ring); opacity: 1; outline: none; }
 
 
 /* The checkbox, in all three states.
