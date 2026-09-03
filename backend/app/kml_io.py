@@ -10,6 +10,11 @@
   rather than a pin, whether the app wrote it or somebody placed it in Google
   Earth Pro from the Icon picker. It keeps the folder it sat in, so a client
   who files their cameras under "CAM" gets that folder back on export.
+- A point wearing any other icon out of the app's stock catalogue comes back as
+  an icon marker, on the same terms and for the same reason: the shape is read
+  from the href and the color from the IconStyle, so one placed in Google Earth
+  Pro arrives here as the icon it is rather than as a pin waiting for a study
+  type. Our own exports say so in ExtendedData and skip the guesswork.
 - Names come from the placemark's <name>, defaulting to "Pin".
 - App-generated files restore complete editor state from KML ExtendedData;
   older app exports are recovered from their stable ids, styles, and names.
@@ -36,17 +41,29 @@ import io
 import json
 import re
 import zipfile
-from typing import Any, Callable, TypeVar
+from typing import Any, Callable, NamedTuple, TypeVar
 
 from defusedxml.ElementTree import ParseError as XmlParseError
 from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
-from .constants import CAMERA_MARKER, DEFAULT_PATH_COLOR, KML_PATH_COLORS
+from .constants import (
+    CAMERA_MARKER,
+    DEFAULT_ICON_COLOR,
+    DEFAULT_ICON_SHAPE,
+    DEFAULT_PATH_COLOR,
+    ICON_MARKER,
+    ICON_SHAPE_PATHS,
+    KML_ICON_COLORS,
+    KML_PATH_COLORS,
+)
 from .models import (
     CsvRow,
+    IconColor,
+    IconShape,
     LatLon,
     MapCamera,
+    MapIcon,
     MapPath,
     MapPolygon,
     PathColor,
@@ -90,10 +107,20 @@ _ICON_COLOR_ALIASES = {"yellow": "ylw", "blu": "blue", "green": "grn", "white": 
 # ExtendedData) is what lets a camera the client placed in Google Earth Pro come
 # in as a camera here.
 _CAMERA_ICON_RE = re.compile(r"/movies\.png(?:$|[?#])", re.IGNORECASE)
+# Google Earth's stock icon set, keyed by the "<folder>/<file>.png" tail of an
+# icon URL — the way back from what a file says a placemark draws with to which
+# of the catalogue's shapes the app calls that. Matching the icon and not only
+# our own ExtendedData is what lets an icon a client placed in Google Earth Pro
+# come in as one here, the same promise their cameras already get.
+_ICON_SHAPE_BY_PATH = {path.lower(): key for key, path in ICON_SHAPE_PATHS.items()}
 # The app's path colors, looked up by the BGR half of a KML color — the way back
 # from what a file says a line is drawn in to which color the app calls that.
 # Exact, so a file we wrote re-imports as the colors it went out in.
 _PATH_COLOR_BY_BGR = {value[2:8].lower(): key for key, value in KML_PATH_COLORS.items()}
+# And the same way back for an icon's tint. A separate name from the line map
+# above even though the two palettes are one, because what they are read off is
+# not: this one comes from an <IconStyle>, that one from a <LineStyle>.
+_ICON_COLOR_BY_BGR = {value[2:8].lower(): key for key, value in KML_ICON_COLORS.items()}
 
 
 class ParseError(ValueError):
@@ -137,16 +164,17 @@ def _icon_color_key(href: str) -> str:
     return _ICON_COLOR_ALIASES.get(token, token)
 
 
-def _styles(root: Any) -> tuple[dict[str, str], dict[str, str]]:
-    """Icon href and line color of every <Style> id, keyed by id.
+def _styles(root: Any) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """Icon href, icon color and line color of every <Style> id, keyed by id.
 
     Google Earth almost never points a placemark straight at a <Style>: it
     writes a <StyleMap> pairing a normal and a highlight style and references
     that. Following the 'normal' pair is what makes the client's colors legible,
-    and both maps get the same treatment — a line's color reaches a placemark by
-    exactly the same route its icon does.
+    and all three maps get the same treatment — a line's color reaches a
+    placemark by exactly the same route its icon does.
     """
     icons: dict[str, str] = {}
+    icon_colors: dict[str, str] = {}
     line_colors: dict[str, str] = {}
     style_maps: dict[str, str] = {}
     for elem in root.iter():
@@ -161,6 +189,11 @@ def _styles(root: Any) -> tuple[dict[str, str], dict[str, str]]:
             href = (_first_child_text(icon, "href") or "").strip() if icon is not None else ""
             if href:
                 icons[style_id] = href
+            # An IconStyle's own <color>, taken as a direct child so the <Icon>
+            # inside it can never lend one of its own.
+            tint = (_direct_child_text(icon, "color") or "").strip() if icon is not None else ""
+            if tint:
+                icon_colors[style_id] = tint
             line = next((e for e in elem.iter() if _local(e.tag) == "LineStyle"), None)
             color = (_direct_child_text(line, "color") or "").strip() if line is not None else ""
             if color:
@@ -181,10 +214,10 @@ def _styles(root: Any) -> tuple[dict[str, str], dict[str, str]]:
         while target in style_maps and target not in seen:
             seen.add(target)
             target = style_maps[target]
-        for values in (icons, line_colors):
+        for values in (icons, icon_colors, line_colors):
             if target in values:
                 values[map_id] = values[target]
-    return icons, line_colors
+    return icons, icon_colors, line_colors
 
 
 def _placemark_icon_href(placemark: Any, icons: dict[str, str]) -> str:
@@ -198,6 +231,75 @@ def _placemark_icon_href(placemark: Any, icons: dict[str, str]) -> str:
             return href.strip()
     style_url = (_direct_child_text(placemark, "styleUrl") or "").strip()
     return icons.get(style_url.lstrip("#"), "")
+
+
+def _placemark_icon_color(placemark: Any, icon_colors: dict[str, str]) -> str:
+    """The tint this placemark's icon draws with — inline style or shared id.
+
+    The href's twin, and deliberately its own lookup rather than a second return
+    from it: a placemark can take its icon from a shared style and override only
+    the color inline, and reading the two together would make that file say the
+    icon was inline too.
+    """
+    inline = next(
+        (e for e in placemark.iter() if _local(e.tag) == "IconStyle"), None
+    )
+    if inline is not None:
+        color = (_direct_child_text(inline, "color") or "").strip()
+        if color:
+            return color
+    style_url = (_direct_child_text(placemark, "styleUrl") or "").strip()
+    return icon_colors.get(style_url.lstrip("#"), "")
+
+
+def _icon_shape_key(href: str) -> str:
+    """Which catalogue shape an icon URL names, or "" when it names none.
+
+    Matched on the last two segments of the path ("shapes/man.png"), so the
+    scheme and host are none of this function's business: the export writes
+    http:// because that is what Google Earth writes, the app draws the https://
+    form of the same file, and a client's own copy may have arrived by either.
+    """
+    parts = href.split("?")[0].split("#")[0].lower().rsplit("/", 2)
+    if len(parts) < 2:
+        return ""
+    return _ICON_SHAPE_BY_PATH.get("/".join(parts[-2:]), "")
+
+
+def _icon_color_from_kml(color: str) -> IconColor:
+    """The palette key a KML icon color names, defaulting to no tint at all.
+
+    Only the BGR half is read: KML colors are AABBGGRR, and an alpha a client
+    has faded is a transparency rather than a different color. Anything the
+    palette doesn't hold — a color mixed by hand in Google Earth — comes back as
+    white, which is the one value that leaves the icon's artwork alone.
+    """
+    return _ICON_COLOR_BY_BGR.get(color.strip().lower()[2:8], "wht")
+
+
+def _marked_icon(placemark: Any) -> tuple[IconShape, IconColor] | None:
+    """The shape and color our own export wrote into this placemark, if it did.
+
+    Read in preference to the icon href below, for the reason the pins have
+    their own ExtendedData: it is what the app meant, where the href and the
+    style are only how that was drawn.
+    """
+    for data in placemark.iter():
+        if _local(data.tag) != "Data" or data.attrib.get("name") != ICON_MARKER:
+            continue
+        try:
+            values = json.loads(_first_child_text(data, "value") or "")
+        except json.JSONDecodeError:
+            return DEFAULT_ICON_SHAPE, DEFAULT_ICON_COLOR
+        if not isinstance(values, dict):
+            return DEFAULT_ICON_SHAPE, DEFAULT_ICON_COLOR
+        shape = values.get("shape")
+        color = values.get("color")
+        return (
+            shape if shape in ICON_SHAPE_PATHS else DEFAULT_ICON_SHAPE,
+            color if color in KML_ICON_COLORS else DEFAULT_ICON_COLOR,
+        )
+    return None
 
 
 def _metadata_pin(
@@ -384,14 +486,19 @@ def _read_placemark(
     placemark: Any,
     *,
     folder: list[str],
-    icons: dict[str, str],
+    icon_hrefs: dict[str, str],
+    icon_colors: dict[str, str],
     line_colors: dict[str, str],
     pins: list[Pin],
     polygons: list[MapPolygon],
     paths: list[MapPath],
     cameras: list[MapCamera],
+    icons: list[MapIcon],
 ) -> int:
-    """Append this placemark's pin, camera, polygons and paths. Returns skipped."""
+    """Append this placemark's pin, camera, icon, polygons and paths.
+
+    Returns how many placemarks it had to skip.
+    """
     raw_name = (_direct_child_text(placemark, "name") or "").strip()
     polygons.extend(_polygon_rings(placemark, raw_name))
     paths.extend(
@@ -415,14 +522,41 @@ def _read_placemark(
     if not (-180 <= lon <= 180 and -90 <= lat <= 90):
         return 1
 
+    href = _placemark_icon_href(placemark, icon_hrefs)
+
     # A camera is not a study location, so it never reaches the pin path — it
     # would otherwise arrive as an unclassified pin waiting to be given a type.
-    if _is_camera(placemark, _placemark_icon_href(placemark, icons)):
+    # Read before the icons below, because the movie-camera shape is one of
+    # Google Earth's own and a camera is the more specific thing to be.
+    if _is_camera(placemark, href):
         cameras.append(
             MapCamera(
                 name=raw_name or "Camera",
                 lat=lat,
                 lon=lon,
+                source_folder=list(folder),
+            )
+        )
+        return 0
+
+    # Nor is an icon. What the app wrote is read first, and a file that never
+    # came from here is judged by the icon it draws with — a client who picked
+    # a car out of Google Earth's own Icon picker has already said what that
+    # point is, and reading it back as a pushpin would throw that away.
+    marked = _marked_icon(placemark)
+    shape = marked[0] if marked else _icon_shape_key(href)
+    if shape:
+        icons.append(
+            MapIcon(
+                name=raw_name or "Icon",
+                lat=lat,
+                lon=lon,
+                shape=shape,
+                color=(
+                    marked[1]
+                    if marked
+                    else _icon_color_from_kml(_placemark_icon_color(placemark, icon_colors))
+                ),
                 source_folder=list(folder),
             )
         )
@@ -449,7 +583,7 @@ def _read_placemark(
             orig_name=name,
             type="SOURCE",
             source_name=name,
-            source_color_key=_icon_color_key(_placemark_icon_href(placemark, icons)),
+            source_color_key=_icon_color_key(href),
             source_folder=list(folder),
             description=(_direct_child_text(placemark, "description") or "").strip(),
         )
@@ -461,17 +595,29 @@ def _collect(
     container: Any,
     *,
     folder: list[str],
-    icons: dict[str, str],
+    icon_hrefs: dict[str, str],
+    icon_colors: dict[str, str],
     line_colors: dict[str, str],
     pins: list[Pin],
     polygons: list[MapPolygon],
     paths: list[MapPath],
     cameras: list[MapCamera],
+    icons: list[MapIcon],
 ) -> int:
     """Walk direct children in document order, carrying the folder path down."""
     skipped = 0
-    styles = {"icons": icons, "line_colors": line_colors}
-    collected = {"pins": pins, "polygons": polygons, "paths": paths, "cameras": cameras}
+    styles = {
+        "icon_hrefs": icon_hrefs,
+        "icon_colors": icon_colors,
+        "line_colors": line_colors,
+    }
+    collected = {
+        "pins": pins,
+        "polygons": polygons,
+        "paths": paths,
+        "cameras": cameras,
+        "icons": icons,
+    }
     for child in container:
         tag = _local(child.tag)
         if tag == "Placemark":
@@ -489,11 +635,25 @@ def _collect(
     return skipped
 
 
-ParsedFile = tuple[list[Pin], list[MapPolygon], list[MapPath], list[MapCamera], int]
+class ParsedFile(NamedTuple):
+    """Everything one uploaded KMZ/KML turned out to hold.
+
+    A NamedTuple rather than a plain tuple so the next kind of thing the map
+    learns to carry can be added without every caller having to count commas —
+    the ones already written go on unpacking it positionally.
+    """
+
+    pins: list[Pin]
+    polygons: list[MapPolygon]
+    paths: list[MapPath]
+    cameras: list[MapCamera]
+    icons: list[MapIcon]
+    skipped: int
 
 
 def parse_kml_text(text: str) -> ParsedFile:
-    """Parse Point placemarks (restoring app state), Polygons, paths and cameras."""
+    """Parse Point placemarks (restoring app state), Polygons, paths, cameras
+    and icons."""
     try:
         root = fromstring(text)
     except XmlParseError as exc:
@@ -503,18 +663,21 @@ def parse_kml_text(text: str) -> ParsedFile:
     polygons: list[MapPolygon] = []
     paths: list[MapPath] = []
     cameras: list[MapCamera] = []
-    icons, line_colors = _styles(root)
+    icons: list[MapIcon] = []
+    icon_hrefs, icon_colors, line_colors = _styles(root)
     skipped = _collect(
         root,
         folder=[],
-        icons=icons,
+        icon_hrefs=icon_hrefs,
+        icon_colors=icon_colors,
         line_colors=line_colors,
         pins=pins,
         polygons=polygons,
         paths=paths,
         cameras=cameras,
+        icons=icons,
     )
-    return pins, polygons, paths, cameras, skipped
+    return ParsedFile(pins, polygons, paths, cameras, icons, skipped)
 
 
 def parse_kmz_bytes(data: bytes) -> ParsedFile:

@@ -1,14 +1,17 @@
 """Pydantic models. JSON uses camelCase (frontend), Python uses snake_case."""
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 from .constants import (
     DEFAULT_FILENAME_TEMPLATE,
+    DEFAULT_ICON_COLOR,
+    DEFAULT_ICON_SHAPE,
     DEFAULT_OTHER_KEY,
     DEFAULT_PATH_COLOR,
     DEFAULT_REGION,
+    ICON_SHAPE_PATHS,
 )
 
 # SOURCE is the "not classified yet" state: a pin that came in from a client's
@@ -21,6 +24,16 @@ OtherColorKey = Literal["ylw", "blue", "grn", "red", "purple", "pink", "ltblu", 
 # line and the pin it belongs to can be given the one color. Keys KML_PATH_COLORS
 # in constants.py, which is what each becomes in the exported file.
 PathColor = OtherColorKey
+# Which of Google Earth's stock icons a placed marker wears, by ICON_SHAPES key.
+# A plain str rather than a Literal of every key in that catalogue: the
+# catalogue is data, it will grow, and spelling it out twice is a rename waiting
+# to go wrong. MapIcon validates the value against it instead — see below, and
+# note the key reaches the exported file as part of a style id, so an unknown
+# one has to be turned away rather than written out.
+IconShape = str
+# And what Google Earth multiplies into that icon's artwork: the same palette an
+# OTHER pin and a path pick from, keying KML_ICON_COLORS in constants.py.
+IconColor = OtherColorKey
 
 
 class CamelModel(BaseModel):
@@ -128,11 +141,54 @@ class MapCamera(CamelModel):
     source_folder: list[str] = Field(default_factory=list)
 
 
+class MapIcon(CamelModel):
+    """A Google Earth stock icon placed on the map.
+
+    Not a Pin and not a camera: an icon says what is at a spot — a pedestrian, a
+    car park, a school — rather than being a study location or a piece of our
+    equipment, so it carries none of the type/duration/numbering machinery and
+    never appears in the pin list. It exports as a point placemark pointing at
+    one of Google Earth's own stock icons, tinted with the color it was placed
+    in, which is what makes it draw in Google Earth Pro as it draws here.
+    """
+    name: str = ""
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+    # Which stock icon, by ICON_SHAPES key. Defaulted rather than required so a
+    # file carrying a shape from a future catalogue still comes back as an icon
+    # instead of failing the whole upload.
+    shape: IconShape = DEFAULT_ICON_SHAPE
+    # What Google Earth multiplies into that icon's artwork, from the same
+    # palette an OTHER pin and a path pick from. White leaves the artwork as its
+    # designer drew it, which is Google Earth's own default.
+    color: IconColor = DEFAULT_ICON_COLOR
+    # Folder path the icon sat in when it arrived, one element per level — the
+    # same field a SOURCE pin and a camera carry, and for the same reason: a
+    # client's own tree survives the round trip. Empty for icons placed here.
+    source_folder: list[str] = Field(default_factory=list)
+
+    @field_validator("shape")
+    @classmethod
+    def _known_shape(cls, value: str) -> str:
+        """An unrecognized shape becomes the default rather than being refused.
+
+        Two jobs in one line. The catalogue can gain and lose entries, and a
+        project saved against a key we have since dropped should still open —
+        as the default marker, which is a placemark in the right place, rather
+        than as an upload that failed. And the key is written into the export as
+        part of a style id, so anything not in the catalogue must never reach
+        the XML: this is where that is guaranteed, at the edge, instead of being
+        remembered at each of the places that build one.
+        """
+        return value if value in ICON_SHAPE_PATHS else DEFAULT_ICON_SHAPE
+
+
 class ParseResponse(CamelModel):
     pins: list[Pin]
     polygons: list[MapPolygon] = Field(default_factory=list)
     paths: list[MapPath] = Field(default_factory=list)
     cameras: list[MapCamera] = Field(default_factory=list)
+    icons: list[MapIcon] = Field(default_factory=list)
     file_name: str
     skipped: int = 0  # placemarks without a usable Point/coordinates
 
@@ -186,9 +242,10 @@ class GenerateRequest(CamelModel):
     # Study-area polygons to preserve verbatim in the export — whether drawn by
     # the user on the map or carried in from a prior upload.
     polygons: list[MapPolygon] = Field(default_factory=list)
-    # Paths and camera markers, likewise carried through verbatim.
+    # Paths, camera markers and icons, likewise carried through verbatim.
     paths: list[MapPath] = Field(default_factory=list)
     cameras: list[MapCamera] = Field(default_factory=list)
+    icons: list[MapIcon] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE
 

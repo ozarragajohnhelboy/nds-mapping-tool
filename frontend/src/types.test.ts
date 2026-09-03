@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   CAMERA_ICON_URL,
+  ICON_TINT_NONE,
   TYPE_ACCENTS,
+  iconShapeUrl,
+  iconTintHex,
   newCamera,
+  newIcon,
   newPath,
   newPin,
   pathLineHex,
@@ -12,6 +16,7 @@ import {
   pushpinUrl,
   retypePin,
   withCameraClientId,
+  withIconClientId,
   withClientId,
   withPathClientId,
 } from "./types";
@@ -376,5 +381,68 @@ describe("cameras", () => {
   // feature failing quietly.
   it("draws with Google Earth's own stock camera shape", () => {
     expect(CAMERA_ICON_URL).toBe("https://maps.google.com/mapfiles/kml/shapes/movies.png");
+  });
+});
+
+
+/**
+ * A placed icon is a Google Earth shape plus a colour, and the two only mean
+ * anything together — these are about that pair surviving the trip.
+ */
+describe("icons", () => {
+  const PRESETS: OtherPreset[] = [
+    { key: "red", label: "Red", hex: "#E74C3C" },
+    { key: "wht", label: "White", hex: "#F2F2F2" },
+  ];
+
+  it("places an icon in the shape and colour armed", () => {
+    const icon = newIcon(40.5, -73.5, "Car 1", "car", "red");
+    expect(icon.id).toBeTruthy();
+    expect(icon).toMatchObject({
+      name: "Car 1",
+      lat: 40.5,
+      lon: -73.5,
+      shape: "car",
+      color: "red",
+      sourceFolder: [],
+    });
+  });
+
+  it("attaches a client id to an icon parsed from an upload", () => {
+    const icon = withIconClientId({
+      name: "Flagger",
+      lat: 1,
+      lon: 2,
+      shape: "man",
+      color: "grn",
+      sourceFolder: ["Field notes"],
+    });
+    expect(icon.id).toBeTruthy();
+    expect(icon).toMatchObject({ name: "Flagger", shape: "man", sourceFolder: ["Field notes"] });
+  });
+
+  it("fills in a missing folder rather than carrying undefined into the export", () => {
+    const icon = withIconClientId({ name: "X", lat: 1, lon: 2, shape: "man", color: "red" } as never);
+    expect(icon.sourceFolder).toEqual([]);
+  });
+
+  // The browser has to fetch over https or the image is refused as mixed
+  // content; the export writes the http form of the same file, which is what
+  // Google Earth writes for its own stock styles.
+  it("loads the artwork over https, whatever the export writes", () => {
+    expect(iconShapeUrl("shapes/man.png")).toBe(
+      "https://maps.google.com/mapfiles/kml/shapes/man.png",
+    );
+  });
+
+  it("tints an icon with the palette's own hex, as everything else in the app is", () => {
+    expect(iconTintHex("red", PRESETS)).toBe("#E74C3C");
+  });
+
+  // Google Earth multiplies the colour into the artwork, so a colour that is
+  // none of ours has to come back as the one value that changes nothing —
+  // anything else would hide the icon rather than fail to colour it.
+  it("falls back to a tint that leaves the artwork alone", () => {
+    expect(iconTintHex("chartreuse", PRESETS)).toBe(ICON_TINT_NONE);
   });
 });

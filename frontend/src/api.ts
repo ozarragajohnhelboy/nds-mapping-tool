@@ -4,12 +4,14 @@ import type {
   CsvRow,
   CurrentUser,
   MapCamera,
+  MapIcon,
   MapPath,
   MapPolygon,
   Pin,
   ReferenceLayer,
   RoutePair,
   ServerCamera,
+  ServerIcon,
   ServerPath,
   ServerPin,
   ServerPolygon,
@@ -54,6 +56,7 @@ export async function parseFile(file: File): Promise<{
   polygons: ServerPolygon[];
   paths: ServerPath[];
   cameras: ServerCamera[];
+  icons: ServerIcon[];
   fileName: string;
   skipped: number;
 }> {
@@ -86,6 +89,7 @@ export async function generateKmz(
   polygons: MapPolygon[],
   paths: MapPath[],
   cameras: MapCamera[],
+  icons: MapIcon[],
   region: string,
   fileName: string,
 ): Promise<Blob> {
@@ -106,6 +110,16 @@ export async function generateKmz(
     lon,
     sourceFolder,
   }));
+  // An icon's shape and colour both go with it: together they are which
+  // IconStyle the exported placemark points at.
+  const wireIcons = icons.map(({ name, lat, lon, shape, color, sourceFolder }) => ({
+    name,
+    lat,
+    lon,
+    shape,
+    color,
+    sourceFolder,
+  }));
   // A measurement is a note an analyst took, not part of the map, and the
   // backend has never had a field for it — so it was already being sent only to
   // be dropped on arrival. It is dropped here instead now that it carries a
@@ -121,6 +135,7 @@ export async function generateKmz(
       polygons: wirePolygons,
       paths: wirePaths,
       cameras: wireCameras,
+      icons: wireIcons,
       region,
       fileName,
     }),
