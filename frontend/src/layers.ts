@@ -1,0 +1,178 @@
+/**
+ * Which parts of Google's basemap are showing, as a tree you can switch.
+ *
+ * The panel this feeds is Google Earth's Layers panel: a nested list where
+ * every row carries a checkbox, a folder turns its whole branch on or off in
+ * one click, and a folder whose children disagree shows neither ticked nor
+ * empty but a third, in-between state. That third state is the whole reason
+ * this is a module and not a handful of booleans — it is *derived*, never
+ * stored, and deriving it in one place is what stops a branch and its rows from
+ * ever disagreeing.
+ *
+ * Only leaves are stored. A folder has no state of its own: "Roads" is on
+ * because Highways, Arterial, Local and Road names are, and asking it directly
+ * would mean keeping that answer in step with four others by hand. See
+ * `layerCheck`.
+ *
+ * None of this is content. Every row here is Google's map data, not the
+ * analyst's work — the pins, areas, paths and cameras are untouched by any of
+ * it, and so is the export. What a row actually does to the map lives in
+ * basemap.ts; this is only the shape of the panel and the arithmetic behind its
+ * checkboxes.
+ */
+import type { JSX } from "react";
+
+/**
+ * A row's checkbox, as it is drawn.
+ *
+ * "mixed" is only ever a folder's answer — a leaf is on or it is off — and it
+ * is what a native checkbox calls `indeterminate`.
+ */
+export type LayerCheck = "on" | "off" | "mixed";
+
+/**
+ * One row of the tree.
+ *
+ * A node with children is a folder and stores nothing; a node without them is a
+ * leaf and is the only thing `LayerState` has an entry for. Nothing here says
+ * *what* the layer draws — that lives in basemap.ts, keyed by `id` — so this
+ * stays a description of the panel and never of the map.
+ */
+export interface LayerNode {
+  /** Stable key. Shared with basemap.ts, which is why they are constants below. */
+  id: string;
+  /** What the row reads, and the checkbox's accessible name. */
+  label: string;
+  /** The glyph at the head of the row. Never read by the functions here. */
+  icon?: JSX.Element;
+  /** Greyed and unclickable — the layer exists but cannot be switched right now. */
+  disabled?: boolean;
+  /** The row's tooltip: why it is greyed, or what the layer is for. */
+  hint?: string;
+  children?: LayerNode[];
+}
+
+/** Which leaves are showing. Absent means showing — see `isLayerOn`. */
+export type LayerState = Record<string, boolean>;
+
+/**
+ * The basemap's leaves, in one place because two files depend on them: the
+ * panel builds rows from them and basemap.ts decides what each one does to the
+ * map. A string typed out twice in two files is a bug waiting for a rename.
+ *
+ * These are Google Earth's Layers panel proper: Borders and Labels, Places,
+ * Roads, the More folder, Terrain. What Earth streams and what the Maps
+ * JavaScript API will draw are not the same catalogue, so four of Earth's rows
+ * have no counterpart here and are not pretended into one — Photos, 3D
+ * Buildings, Weather and Gallery are Earth-client datasets with no API to
+ * switch, and a checkbox that could never do anything would be worse than no
+ * row at all.
+ */
+export const BASE_LAYER = {
+  borders: "base.borders",
+  placeNames: "base.place-names",
+  poiBusiness: "base.poi.business",
+  poiPark: "base.poi.park",
+  poiSchool: "base.poi.school",
+  poiMedical: "base.poi.medical",
+  roadHighway: "base.road.highway",
+  roadArterial: "base.road.arterial",
+  roadLocal: "base.road.local",
+  roadNames: "base.road.names",
+  traffic: "base.traffic",
+  transit: "base.transit",
+  bicycling: "base.bicycling",
+  terrain: "base.terrain",
+} as const;
+
+/** The folder ids — only the panel needs these, to remember what is shut. */
+export const LAYER_GROUP = {
+  basemap: "basemap",
+  borders: "base.borders-and-labels",
+  places: "base.places",
+  roads: "base.roads",
+  more: "base.more",
+} as const;
+
+/**
+ * How a session starts: the map exactly as it looks without the panel.
+ *
+ * Traffic, transit and bicycle routes are overlays Google draws on top and
+ * Earth keeps in its More folder, switched off; Terrain swaps the whole base
+ * tile set for a shaded-relief one. A panel that arrived and quietly restyled
+ * the map it was added to would be a panel nobody trusted, so all four start
+ * off and every layer already on the map starts on.
+ *
+ * Nothing is remembered across reloads, and deliberately. A layer switched off
+ * in a forgotten session would look exactly like a map that had gone wrong, and
+ * that is a far worse first minute than clicking a checkbox again.
+ */
+export const DEFAULT_LAYERS: LayerState = {
+  [BASE_LAYER.traffic]: false,
+  [BASE_LAYER.transit]: false,
+  [BASE_LAYER.bicycling]: false,
+  [BASE_LAYER.terrain]: false,
+};
+
+/**
+ * Whether a leaf is showing.
+ *
+ * Unknown ids answer true, which is what lets `DEFAULT_LAYERS` be short and
+ * what makes adding a layer later a one-line change: a row nobody has touched
+ * is a row that has never been switched off.
+ */
+export function isLayerOn(state: LayerState, id: string): boolean {
+  return state[id] !== false;
+}
+
+/** A node's leaves, depth first — the rows a click on it actually writes. */
+export function leafIds(node: LayerNode): string[] {
+  if (!node.children?.length) return [node.id];
+  return node.children.flatMap(leafIds);
+}
+
+/**
+ * How a row's checkbox is drawn: ticked when every leaf beneath it is showing,
+ * empty when none is, and mixed for anything in between. A leaf answers for
+ * itself, which is the base case that makes a folder's answer fall out.
+ */
+export function layerCheck(node: LayerNode, state: LayerState): LayerCheck {
+  const leaves = leafIds(node);
+  const on = leaves.filter((id) => isLayerOn(state, id)).length;
+  if (on === 0) return "off";
+  if (on === leaves.length) return "on";
+  return "mixed";
+}
+
+/**
+ * The click.
+ *
+ * A fully-on row goes off; anything else — off, or mixed — goes on. So a folder
+ * with a couple of children hidden takes one click to bring the whole branch
+ * back and a second to clear it, which is the order Google Earth answers in and
+ * the useful one: the half-lit state is the one you want resolved, and the
+ * resolution people reach for is "show me all of it".
+ */
+export function toggleLayer(node: LayerNode, state: LayerState): LayerState {
+  const on = layerCheck(node, state) !== "on";
+  const next = { ...state };
+  for (const id of leafIds(node)) next[id] = on;
+  return next;
+}
+
+/**
+ * How much of the basemap is being kept off it — the number the panel's header
+ * carries, and the only thing left saying so once the panel is rolled up.
+ *
+ * Counts only layers that *start* showing. Traffic and the rest of the More
+ * folder are off until they are asked for and off again once they have been put
+ * away, and a panel that opened by announcing "4 hidden" about overlays nobody
+ * had switched on would have spent its warning before the session began. The
+ * case worth a badge is the other one: a basemap with something missing from it
+ * that an analyst has forgotten they switched.
+ */
+export function hiddenCount(tree: LayerNode[], state: LayerState): number {
+  return tree
+    .flatMap(leafIds)
+    .filter((id) => !isLayerOn(state, id) && isLayerOn(DEFAULT_LAYERS, id)).length;
+}
