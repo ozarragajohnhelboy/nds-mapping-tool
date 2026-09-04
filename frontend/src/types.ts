@@ -556,6 +556,50 @@ export interface CurrentUser {
   memberOf: string[];
 }
 
+/**
+ * My Places on the wire — the analyst's own work as the server keeps it.
+ *
+ * The map document minus the routes, which are working drawings for a pair of
+ * uploaded lists that nothing stored could rebuild. Mirrors MyPlacesDocument in
+ * backend/app/models.py; the two are one shape, and the column stores it in
+ * exactly this form so there is no second format to keep in step.
+ */
+export interface MyPlacesDocument {
+  pins: Pin[];
+  polygons: MapPolygon[];
+  paths: MapPath[];
+  cameras: MapCamera[];
+  icons: MapIcon[];
+  /** Uploaded routes. Kept now, unlike the first cut of this: a route list is a
+   *  file in the panel like any other, and keeping the row while losing the
+   *  routes under it would leave a folder over nothing. */
+  routes: MapRoute[];
+  region: string;
+  /**
+   * The file rows kept under My Places — name, and the client ids each one
+   * brought. Folders over the items above, not copies of them, so restoring
+   * puts the same items back under the same names.
+   */
+  files: MyPlacesFile[];
+}
+
+/** One kept file row, as the server stores it. Mirrors places.PlaceFile minus
+ *  `home`, which is implied: everything in this document is under My Places. */
+export interface MyPlacesFile {
+  id: string;
+  name: string;
+  openedAt: number;
+  items: string[];
+}
+
+/** What GET /api/my-places answers. See `saved` — it is not the same question
+ *  as "is the document empty", and confusing the two would put back work
+ *  somebody deliberately cleared. */
+export interface MyPlaces {
+  saved: boolean;
+  document: MyPlacesDocument | null;
+}
+
 export const TYPE_ACCENTS: Record<PinType, string> = {
   TMC: "#FFD700",
   ATR: "#e05555",
@@ -576,7 +620,10 @@ export const TYPE_LABELS: Record<PinType, string> = {
   SOURCE: "unassigned",
 };
 
-const newId = (): string =>
+/** The app's id factory. Exported because a document restored from the server
+ *  may carry rows written before ids were stored, and those need one to be
+ *  drawn or keyed at all. */
+export const newId = (): string =>
   typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
     : `pin-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -864,6 +911,10 @@ export const ROUTE_DOT_COLORS: Record<RouteEndRole, string> = {
  */
 export const routeDotId = (routeId: string, role: RouteEndRole): string =>
   `${routeId}:${role}`;
+
+/** The route back out of one of its dot ids — what lets a pass keyed by dot
+ *  answer a question asked about the route, such as whether it is hidden. */
+export const routeIdOfDot = (dotId: string): string => dotId.split(":")[0];
 
 /** A route's own line. Blue where a path drawn by hand defaults to green: a
  *  path is drawn by hand and is exported, a route is scaffolding and is not, and

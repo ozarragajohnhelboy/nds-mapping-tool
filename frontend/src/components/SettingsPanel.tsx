@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { AppConfig, PinType } from "../types";
+import type { ExportScope } from "../places";
 import {
   IconCheck,
   IconDownload,
@@ -22,6 +23,11 @@ interface Props {
   onResetFileName: () => void;
   onBulkApply: (type: PinType, otherColorKey: string, otherLabel: string) => void;
   onGenerate: () => void;
+  /** What can be exported — see places.exportScopes. */
+  scopes: ExportScope[];
+  /** Which of them is chosen, and the picker that changes it. */
+  scopeId: string;
+  onScopeChange: (id: string) => void;
 }
 
 export function SettingsPanel({
@@ -37,6 +43,9 @@ export function SettingsPanel({
   onResetFileName,
   onBulkApply,
   onGenerate,
+  scopes,
+  scopeId,
+  onScopeChange,
 }: Props) {
   const [bulkType, setBulkType] = useState<"" | PinType>("");
   const [bulkColor, setBulkColor] = useState(config.defaultOtherKey);
@@ -129,6 +138,33 @@ export function SettingsPanel({
                 selectedCount !== 1 ? "s" : ""
               }. Tick pins in the list (or use “Select all”) to change the selection. You can still change individual pins afterward.`
             : "Tick pins in the Location details list (or use “Select all”) to choose which pins this applies to."}
+        </p>
+      </div>
+
+      {/* Google Earth's "Save Place As" writes the node selected in the Places
+          panel and everything beneath it — one file, one heading, or the whole
+          of My Places. This is that choice, made here rather than by clicking a
+          row: a row's label already belongs to its checkbox, and one that meant
+          two things depending on where you clicked would be worse than a
+          control that says plainly what it is about to write. */}
+      <div className="field-group">
+        <label htmlFor="exportScope">What to export</label>
+        <select
+          id="exportScope"
+          value={scopeId}
+          disabled={locked || scopes.length === 0}
+          onChange={(event) => onScopeChange(event.target.value)}
+        >
+          {scopes.map((scope) => (
+            <option key={scope.id} value={scope.id}>
+              {scope.label} — {scope.summary}
+            </option>
+          ))}
+        </select>
+        <p className="hint">
+          The whole of a heading, or one uploaded file on its own. Hidden rows
+          are still exported — a checkbox changes what you can see, never what
+          the file holds.
         </p>
       </div>
 

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { basemapOverlays, basemapStyles, basemapType } from "../basemap";
 import type { LayerState } from "../layers";
+
 import { buildNames } from "../naming";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type {
@@ -28,6 +29,7 @@ import {
   ROUTE_DOT_COLORS,
   ROUTE_LINE_COLOR,
   routeDotId,
+  routeIdOfDot,
 } from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
 
@@ -187,6 +189,26 @@ interface Props {
   onStreetViewPoint: (point: LatLon) => void;
   /** Surface a transient message (e.g. a click that missed the ground). */
   onNotice: (text: string) => void;
+  /**
+   * Client ids the Places panel is hiding — see places.hiddenItemIds.
+   *
+   * Visibility only. Nothing here removes an item, renumbers one or keeps one
+   * out of the export: a hidden pin is still in the list, still counted, still
+   * written to the KMZ. The effect that applies it does no more than setVisible
+   * on overlays the sync passes have already built.
+   */
+  hiddenIds: ReadonlySet<string>;
+  /**
+   * Frame a newly uploaded file: the client ids to fit, and a counter that
+   * changes every time a fit is asked for.
+   *
+   * A signal rather than the ids alone because uploading the same file twice
+   * has to frame it twice, and a value compared against its previous one cannot
+   * tell the second upload from a re-render. The same trick focusPinSignal
+   * plays.
+   */
+  fitItemIds: string[];
+  fitItemsSignal: number;
 }
 
 const US_CENTER = { lat: 39.8283, lng: -98.5795 };
@@ -837,6 +859,9 @@ export function MapCanvas({
   streetViewDraft,
   onStreetViewPoint,
   onNotice,
+  hiddenIds,
+  fitItemIds,
+  fitItemsSignal,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
@@ -2018,6 +2043,94 @@ export function MapCanvas({
     syncIcons();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [icons, iconShapes, selectedIconId, highlightTick, mapTheme, mapView, mapsStatus]);
+
+  /**
+   * Apply the Places panel's checkboxes.
+   *
+   * A pass of its own, run over what the sync passes above have already built,
+   * rather than a filter on what they are handed. Filtering would mean a
+   * checkbox *destroyed* overlays and re-created them — which would re-frame
+   * the map on every tick (syncMarkers fits the camera to a batch of new pins),
+   * replay the reveal animation on rows that were only unhidden, and throw away
+   * the traced highlight on whatever was picked. Hiding is meant to be the
+   * cheapest thing in the panel and the easiest to take back, so it is one
+   * setVisible per overlay and nothing else changes at all.
+   *
+   * Declared after every sync effect above so it runs after them on the ticks
+   * where both fire — an overlay created this tick is hidden in the same tick,
+   * never a frame later.
+   */
+  useEffect(() => {
+    if (mapsStatus !== "ready") return;
+    const hide = (id: string) => hiddenIds.has(id);
+    markersRef.current.forEach((marker, id) => marker.setVisible(!hide(id)));
+    cameraMarkersRef.current.forEach((marker, id) => marker.setVisible(!hide(id)));
+    iconMarkersRef.current.forEach((marker, id) => marker.setVisible(!hide(id)));
+    polygonOverlaysRef.current.forEach((overlay, id) => overlay.setVisible(!hide(id)));
+    pathOverlaysRef.current.forEach((overlay, id) => overlay.setVisible(!hide(id)));
+    // A route is its line and its two dots — one row in the panel, so all three
+    // go together. The ATR pin standing at its middle is a pin and follows the
+    // Pins row instead: it is a study location that will be exported, and the
+    // route under it is a working drawing that will not.
+    routeLinesRef.current.forEach((line, id) => line.setVisible(!hide(id)));
+    routeDotsRef.current.forEach((dot, key) => dot.setVisible(!hide(routeIdOfDot(key))));
+  }, [
+    hiddenIds,
+    mapsStatus,
+    // The overlays themselves are not state, so this has to re-run whenever a
+    // sync pass may have added one — a pin dropped while its row is unticked
+    // must not appear.
+    pins,
+    polygons,
+    paths,
+    cameras,
+    icons,
+    routes,
+    highlightTick,
+  ]);
+
+  /**
+   * Fly to a file that has just been uploaded.
+   *
+   * Without this a file is drawn perfectly and left off-screen, which from
+   * where the analyst is sitting is indistinguishable from an upload that did
+   * nothing. Bounded to that file's own overlays rather than the whole map, so
+   * it does not pull the camera off the work in front of them any further than
+   * it has to.
+   */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || fitItemsSignal === 0 || fitItemIds.length === 0) return;
+    const bounds = new google.maps.LatLngBounds();
+    let found = false;
+    const extend = (position: google.maps.LatLng | null | undefined) => {
+      if (!position) return;
+      bounds.extend(position);
+      found = true;
+    };
+    for (const id of fitItemIds) {
+      const marker =
+        markersRef.current.get(id) ??
+        cameraMarkersRef.current.get(id) ??
+        iconMarkersRef.current.get(id);
+      if (marker) extend(marker.getPosition());
+      polygonOverlaysRef.current.get(id)?.getPath().forEach(extend);
+      pathOverlaysRef.current.get(id)?.getPath().forEach(extend);
+      routeLinesRef.current.get(id)?.getPath().forEach(extend);
+    }
+    if (!found) return;
+    const north = bounds.getNorthEast();
+    const south = bounds.getSouthWest();
+    // A file holding one point has no extent to fit — fitBounds on it would
+    // zoom to the tightest level the tiles go to, which is a rooftop.
+    if (north.equals(south)) {
+      map.setCenter(north);
+      map.setZoom(PIN_FOCUS_ZOOM);
+      return;
+    }
+    map.fitBounds(bounds, 64);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fitItemsSignal]);
 
   // Baking the tints the icons on the map are wearing. Asked for here rather
   // than in the sync above, which has to stay synchronous: the pass runs with

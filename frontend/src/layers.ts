@@ -49,6 +49,23 @@ export interface LayerNode {
   disabled?: boolean;
   /** The row's tooltip: why it is greyed, or what the layer is for. */
   hint?: string;
+  /**
+   * The row can be taken out of the tree, and carries a × that says so.
+   *
+   * Never true for a basemap layer: Google's map data is a fixed catalogue that
+   * can only be switched off, and a control offering to *delete* Roads would be
+   * promising something the panel cannot do. It is the opened files in the
+   * Places panel that come and go — see places.ts.
+   */
+  removable?: boolean;
+  /**
+   * The row can be picked up and dropped on another — how an opened file is
+   * moved out of Temporary Places and into My Places, which is the gesture
+   * Google Earth uses for "keep this".
+   */
+  draggable?: boolean;
+  /** The row accepts a dropped one. Only My Places does. */
+  dropTarget?: boolean;
   children?: LayerNode[];
 }
 

@@ -82,6 +82,7 @@ def test_migration_runner_uses_only_idempotent_sql(monkeypatch):
         "001_create_file_activity.sql",
         "002_add_file_base64.sql",
         "003_create_app_users.sql",
+        "004_create_my_places.sql",
     ]
     assert "CREATE TABLE IF NOT EXISTS file_activity" in engine.connection.driver_sql[0]
     assert "file_base64 TEXT" in engine.connection.driver_sql[0]
@@ -89,6 +90,7 @@ def test_migration_runner_uses_only_idempotent_sql(monkeypatch):
     # The one-time column reorder must be guarded so re-runs are no-ops.
     assert "IF base64_position = 4 THEN" in engine.connection.driver_sql[1]
     assert "CREATE TABLE IF NOT EXISTS app_users" in engine.connection.driver_sql[2]
+    assert "CREATE TABLE IF NOT EXISTS my_places" in engine.connection.driver_sql[3]
     # pgcrypto is a convenience for hand-written INSERTs, not a hard requirement:
     # a server that forbids CREATE EXTENSION must still get the table.
     assert "EXCEPTION" in engine.connection.driver_sql[2]

@@ -16,6 +16,7 @@ import type {
   MapCamera,
   MapIcon,
   MapRoute,
+  MyPlacesDocument,
   Pin,
   ServerPin,
 } from "./types";
@@ -29,6 +30,11 @@ vi.mock("./api", () => ({
   parseRouteFile: vi.fn(),
   generateKmz: vi.fn(),
   postUsage: vi.fn(),
+  // My Places is read once on the way in and written back after edits. Answering
+  // "nothing saved" keeps every test below starting on the empty map they were
+  // written against; the tests that care about it override these.
+  fetchMyPlaces: vi.fn(async () => ({ saved: false, document: null })),
+  saveMyPlaces: vi.fn(async () => {}),
 }));
 
 // The map itself needs the live Google Maps API, which these tests do not have.
@@ -42,11 +48,13 @@ vi.mock("./maps", () => ({
 
 import {
   fetchConfig,
+  fetchMyPlaces,
   fetchReferenceLayer,
   generateKmz,
   parseCsvFile,
   parseFile,
   parseRouteFile,
+  saveMyPlaces,
 } from "./api";
 
 const CONFIG: AppConfig = {
@@ -101,9 +109,33 @@ const pinDrawer = () => screen.getByRole("complementary", { name: "Pin list" });
 const pinNames = () =>
   Array.from(pinDrawer().querySelectorAll(".pin-name")).map((el) => el.textContent);
 
-/** Load two pins in through the upload panel, the one route into the app that
- *  works without a live map. */
-async function importTwoPins(): Promise<void> {
+/** A dataTransfer good enough for the Places panel's drag handlers. */
+function dragData() {
+  const store = new Map<string, string>();
+  return {
+    types: [] as string[],
+    effectAllowed: "",
+    dropEffect: "",
+    setData(type: string, value: string) {
+      store.set(type, value);
+      this.types = [...store.keys()];
+    },
+    getData: (type: string) => store.get(type) ?? "",
+  };
+}
+
+const placesRow = (label: string) =>
+  screen.getByRole("checkbox", { name: label }).closest(".layer-row") as HTMLElement;
+
+/**
+ * Upload a KMZ, which opens it into Temporary Places.
+ *
+ * Its contents are on the map at once. Temporary Places is not a reference
+ * layer — in Google Earth its contents are as editable and exportable as My
+ * Places', and the two headings differ only in what is *kept*. Dragging the row
+ * into My Places is what keeps it; that is `keepInMyPlaces` below.
+ */
+async function openStudyFile(): Promise<void> {
   vi.mocked(parseFile).mockResolvedValue({
     pins: [serverPin("First Street"), serverPin("Second Street")],
     polygons: [],
@@ -118,7 +150,43 @@ async function importTwoPins(): Promise<void> {
     target: { files: [new File(["<kml/>"], "study.kmz", { type: "application/vnd.google-earth.kmz" })] },
   });
   // The upload panel's status line and the toast both say so.
-  await screen.findAllByText(/Loaded 2 pins from study.kmz/);
+  await screen.findAllByText(/Opened study\.kmz/);
+}
+
+/** Unroll the Places panel, if it is not already. Its rows are not rendered
+ *  until it is, and clicking again would roll it back up. */
+function openPlacesPanel(): void {
+  if (!screen.queryByRole("checkbox", { name: "My Places" })) {
+    fireEvent.click(screen.getByRole("button", { name: "Places" }));
+  }
+}
+
+/** Drag a file's row onto a heading. */
+async function dragFileTo(fileName: string, heading: string, settled: RegExp): Promise<void> {
+  openPlacesPanel();
+  const data = dragData();
+  fireEvent.dragStart(placesRow(fileName), { dataTransfer: data });
+  fireEvent.drop(placesRow(heading), { dataTransfer: data });
+  await screen.findAllByText(settled);
+}
+
+const escaped = (name: string) => name.replace(/\./g, "\\.");
+
+/** Keep a file: drag its row onto My Places. */
+const keepInMyPlaces = (fileName: string) =>
+  dragFileTo(fileName, "My Places", new RegExp(`${escaped(fileName)} kept`));
+
+/** Let go of one again: drag it back onto Temporary Places. */
+const returnToTemporary = (fileName: string) =>
+  dragFileTo(fileName, "Temporary Places", new RegExp(`${escaped(fileName)} moved to Temporary`));
+
+/**
+ * Two pins on the map. Uploading is enough — the file lands in Temporary Places
+ * and its contents are on the map at once. The one route into the app that
+ * works without a live map.
+ */
+async function importTwoPins(): Promise<void> {
+  await openStudyFile();
 }
 
 beforeAll(() => {
@@ -159,7 +227,7 @@ describe("undo and redo", () => {
 
   it("names the step it would reverse", async () => {
     await importTwoPins();
-    expect(undoButton()).toHaveAccessibleName("Undo importing study.kmz");
+    expect(undoButton()).toHaveAccessibleName("Undo opening study.kmz");
   });
 
   it("brings back a deleted pin", async () => {
@@ -200,7 +268,7 @@ describe("undo and redo", () => {
     await user.click(undoButton());
     await waitFor(() => expect(screen.queryByRole("complementary", { name: "Pin list" })).toBeNull());
     expect(undoButton()).toBeDisabled();
-    expect(redoButton()).toHaveAccessibleName("Redo importing study.kmz");
+    expect(redoButton()).toHaveAccessibleName("Redo opening study.kmz");
   });
 
   // A name field has an undo stack of its own; taking Ctrl+Z away from it to
@@ -236,6 +304,13 @@ describe("importing a file's shapes", () => {
     });
   };
 
+  /** Upload it, then drag it onto My Places — the two steps that now stand
+   *  where a single replacing import used to. */
+  const uploadAndSee = async (name: string, opened: RegExp) => {
+    upload(name);
+    await screen.findAllByText(opened);
+  };
+
   it("brings a client's paths and cameras in alongside the pins", async () => {
     vi.mocked(parseFile).mockResolvedValue({
       pins: [serverPin("First Street")],
@@ -256,9 +331,8 @@ describe("importing a file's shapes", () => {
       fileName: "client.kmz",
       skipped: 0,
     });
-    upload("client.kmz");
+    await uploadAndSee("client.kmz", /Opened client\.kmz — 1 pin, 1 path, 1 camera/);
 
-    await screen.findAllByText(/Loaded 1 pin, 1 path, 1 camera from client.kmz/);
     expect(legend()).toContain("Paths");
     expect(legend()).toContain("Cameras");
   });
@@ -285,9 +359,8 @@ describe("importing a file's shapes", () => {
       fileName: "routes.kmz",
       skipped: 0,
     });
-    upload("routes.kmz");
+    await uploadAndSee("routes.kmz", /Opened routes\.kmz — 1 path/);
 
-    await screen.findAllByText(/Loaded 1 path from routes.kmz/);
     expect(screen.queryByText(/Nothing we can map/)).toBeNull();
     expect(legend()).toContain("Paths");
   });
@@ -688,7 +761,7 @@ describe("the national pricing map", () => {
     // there is no argument it could ride out on.
     expect(pinNames()).toEqual(namesBefore);
     // Still the import — the toggle added no step of its own on top of it.
-    expect(undoButton()).toHaveAccessibleName("Undo importing study.kmz");
+    expect(undoButton()).toHaveAccessibleName("Undo opening study.kmz");
   });
 });
 
@@ -978,7 +1051,9 @@ describe("camera labels", () => {
         files: [new File(["<kml/>"], "study.kmz", { type: "application/vnd.google-earth.kmz" })],
       },
     });
-    await screen.findAllByText(/Loaded .* from study.kmz/);
+    // Uploading is enough: the file lands in Temporary Places and its contents
+    // are on the map at once.
+    await screen.findAllByText(/Opened study.kmz/);
   }
 
   const label = (name: string) => within(pinDrawer()).getByLabelText(`Label for ${name}`);
@@ -1258,7 +1333,7 @@ describe("the Layers panel", () => {
     await roll();
     await userEvent.click(layerBox("Roads"));
 
-    expect(undoButton()).toHaveAccessibleName(/Undo importing study\.kmz/);
+    expect(undoButton()).toHaveAccessibleName(/Undo opening study.kmz/);
   });
 
   it("says from the header how much of the basemap is switched off", async () => {
@@ -1358,7 +1433,9 @@ describe("placed icons", () => {
         files: [new File(["<kml/>"], "study.kmz", { type: "application/vnd.google-earth.kmz" })],
       },
     });
-    await screen.findAllByText(/Loaded .* from study.kmz/);
+    // Uploading is enough: the file lands in Temporary Places and its contents
+    // are on the map at once.
+    await screen.findAllByText(/Opened study.kmz/);
   }
 
   it("reports the icons a file brought in alongside everything else", async () => {
@@ -1408,5 +1485,178 @@ describe("placed icons", () => {
     expect(icons).toEqual([
       expect.objectContaining({ name: "Car 1", shape: "car", color: "red" }),
     ]);
+  });
+});
+
+/**
+ * Places, as Google Earth arranges them: a file you upload lands in Temporary
+ * Places to be looked at, and becomes your own work only when you drag it onto
+ * My Places — which is also what saves it against your login.
+ *
+ * The distinction is the whole point. Uploading used to replace the map and ask
+ * "Replace what's on the map?" first; now it takes nothing away, so opening a
+ * second file is a second row rather than a decision about the first.
+ */
+describe("places", () => {
+  const savedDoc = (over: Partial<MyPlacesDocument> = {}): MyPlacesDocument => ({
+    pins: [],
+    polygons: [],
+    paths: [],
+    cameras: [],
+    icons: [],
+    routes: [],
+    files: [],
+    region: "",
+    ...over,
+  });
+
+  it("draws an uploaded file at once — Temporary Places is not a waiting room", async () => {
+    await renderApp();
+    await openStudyFile();
+
+    expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+    // And the sidebar says what the file still needs if it is to be kept.
+    await screen.findByText(/Drag it onto My Places to keep it/);
+  });
+
+  it("lists the opened file under Temporary Places", async () => {
+    await renderApp();
+    await openStudyFile();
+    fireEvent.click(screen.getByRole("button", { name: "Places" }));
+
+    expect(screen.getByRole("checkbox", { name: "study.kmz" })).toBeInTheDocument();
+  });
+
+  it("keeps a second file alongside the first instead of replacing it", async () => {
+    await renderApp();
+    await openStudyFile();
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: [serverPin("Third Street")],
+      polygons: [],
+      paths: [],
+      cameras: [],
+      icons: [],
+      fileName: "second.kmz",
+      skipped: 0,
+    });
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: { files: [new File(["<kml/>"], "second.kmz", { type: "application/vnd.google-earth.kmz" })] },
+    });
+    await screen.findAllByText(/Opened second\.kmz/);
+    fireEvent.click(screen.getByRole("button", { name: "Places" }));
+
+    expect(screen.getByRole("checkbox", { name: "study.kmz" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "second.kmz" })).toBeInTheDocument();
+  });
+
+  it("never asks to replace what is on the map", async () => {
+    await renderApp();
+    await importTwoPins();
+    await openStudyFile();
+
+    expect(screen.queryByText(/Replace what's on the map/)).toBeNull();
+  });
+
+  it("keeps the file's name as its own row once it is dragged onto My Places", async () => {
+    await renderApp();
+    await openStudyFile();
+    await keepInMyPlaces("study.kmz");
+
+    // Still one row, still named after the file — it has moved headings, not
+    // dissolved into a count.
+    const mine = screen.getByRole("checkbox", { name: "My Places" }).closest(".layer-item")!;
+    expect(mine.textContent).toContain("study.kmz");
+    expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+  });
+
+  it("sends a kept file back to Temporary Places when it is dragged back", async () => {
+    await renderApp();
+    await openStudyFile();
+    await keepInMyPlaces("study.kmz");
+    await returnToTemporary("study.kmz");
+
+    const temporary = screen
+      .getByRole("checkbox", { name: "Temporary Places" })
+      .closest(".layer-item")!;
+    expect(temporary.textContent).toContain("study.kmz");
+    // Its pins never moved: a heading says what is kept, not what is drawn.
+    expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+  });
+
+  it("numbers a second file's pins onto the end of the run rather than over it", async () => {
+    await renderApp();
+    await importTwoPins();
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: [serverPin("Third Street")],
+      polygons: [],
+      paths: [],
+      cameras: [],
+      icons: [],
+      fileName: "second.kmz",
+      skipped: 0,
+    });
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: { files: [new File(["<kml/>"], "second.kmz", { type: "application/vnd.google-earth.kmz" })] },
+    });
+    await screen.findAllByText(/Opened second\.kmz/);
+
+    expect(pinNames()).toEqual(["TMC-001", "TMC-002", "TMC-003"]);
+  });
+
+  it("brings My Places back at sign-in", async () => {
+    vi.mocked(fetchMyPlaces).mockResolvedValueOnce({
+      saved: true,
+      document: savedDoc({
+        pins: [{ ...serverPin("Saved Street"), id: "kept-1", seq: 1 } as Pin],
+      }),
+    });
+    await renderApp();
+
+    await waitFor(() => expect(pinNames()).toEqual(["TMC-001"]));
+  });
+
+  it("leaves a map somebody cleared cleared", async () => {
+    vi.mocked(fetchMyPlaces).mockResolvedValueOnce({ saved: true, document: savedDoc() });
+    await renderApp();
+
+    expect(screen.queryByText("TMC-001")).toBeNull();
+  });
+
+  it("saves a file once it has been kept", async () => {
+    vi.mocked(saveMyPlaces).mockClear();
+    await renderApp();
+    await openStudyFile();
+    await keepInMyPlaces("study.kmz");
+
+    await waitFor(() => expect(vi.mocked(saveMyPlaces)).toHaveBeenCalled(), { timeout: 4000 });
+    const sent = vi.mocked(saveMyPlaces).mock.calls.at(-1)![0];
+    expect(sent.pins.map((pin) => pin.origName)).toEqual(["First Street", "Second Street"]);
+    expect(sent.files.map((file) => file.name)).toEqual(["study.kmz"]);
+  });
+
+  it("does not save a file left in Temporary Places — that is the whole difference", async () => {
+    vi.mocked(saveMyPlaces).mockClear();
+    await renderApp();
+    await openStudyFile();
+
+    await waitFor(() => expect(vi.mocked(saveMyPlaces)).toHaveBeenCalled(), { timeout: 4000 });
+    const sent = vi.mocked(saveMyPlaces).mock.calls.at(-1)![0];
+    expect(sent.pins).toEqual([]);
+    expect(sent.files).toEqual([]);
+  });
+
+  it("never writes over work it could not read", async () => {
+    // A restore that failed leaves the map empty. Saving that empty map would
+    // destroy the work the failed read could not reach.
+    vi.mocked(saveMyPlaces).mockClear();
+    vi.mocked(fetchMyPlaces).mockRejectedValueOnce(new Error("database is down"));
+    await renderApp();
+    await screen.findAllByText(/Your saved places could not be loaded/);
+    await importTwoPins();
+
+    await new Promise((resolve) => setTimeout(resolve, 2600));
+    expect(vi.mocked(saveMyPlaces)).not.toHaveBeenCalled();
   });
 });
