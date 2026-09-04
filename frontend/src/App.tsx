@@ -98,20 +98,22 @@ import {
 import { BASE_LAYER, DEFAULT_LAYERS, LAYER_GROUP, toggleLayer } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
 import {
-  describeContents,
-  isPlaceEmpty,
-  loadPlaces,
-  mineVisibility,
-  placeDrawing,
+  clearTemporary,
+  describeFile,
+  exportScopes,
+  hiddenItemIds,
+  isPlaceKeyOf,
+  loadTemporary,
+  moveFileHome,
+  newPlaceId,
   placeFileId,
   placesTree,
-  savePlaces,
-  clearPlaces,
-  isPlaceKeyOf,
-  newPlaceId,
+  PLACE_KINDS,
   PLACE_ROOT,
+  saveTemporary,
+  scopeContents,
 } from "./places";
-import type { PlaceContents, PlaceFile } from "./places";
+import type { PlaceDoc, PlaceFile, PlaceHome } from "./places";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { DirectionsPanel } from "./components/DirectionsPanel";
 import { LayersPanel } from "./components/LayersPanel";
@@ -238,6 +240,14 @@ interface RoutedPair {
  * between one edit and deciding on the next.
  */
 const MY_PLACES_SAVE_DEBOUNCE_MS = 2000;
+
+/** "8 pins, 1 area" — what an upload brought, in the words the panel uses for
+ *  it, so the sidebar's line and the row it produced read as one event. */
+const describeItems = (doc: PlaceDoc): string =>
+  PLACE_KINDS.map(({ kind, one, many }) => ({ n: doc[kind].length, one, many }))
+    .filter(({ n }) => n > 0)
+    .map(({ n, one, many }) => `${n} ${(n === 1 ? one : many).toLowerCase()}`)
+    .join(", ");
 
 /** A restored row, guaranteed an id. Rows written before ids were stored have
  *  none, and a marker with no id can be neither keyed nor picked. */
@@ -806,22 +816,22 @@ export default function App() {
   // whole of "the panel remembers what you opened": the files and the state of
   // their checkboxes come back together, so a row that was unticked comes back
   // unticked rather than springing onto the map. See places.ts.
-  // `useState(loadPlaces)` rather than `useState(loadPlaces())`: passed as the
-  // initializer it is called once, on mount. Called inline it would re-read
-  // storage and re-parse every file on every render of the app, for a value
-  // React would throw away each time.
-  const [restoredPlaces] = useState(loadPlaces);
-  const [placeFiles, setPlaceFiles] = useState<PlaceFile[]>(restoredPlaces.files);
-  const [placeVis, setPlaceVis] = useState<LayerState>(restoredPlaces.visibility);
+  // `useState(loadTemporary)` rather than `useState(loadTemporary())`: passed
+  // as the initializer it is called once, on mount. Called inline it would
+  // re-read storage and re-parse every file on every render of the app, for a
+  // value React would throw away each time.
+  const [restoredTemporary] = useState(loadTemporary);
+  const [placeFiles, setPlaceFiles] = useState<PlaceFile[]>(restoredTemporary.files);
+  const [placeVis, setPlaceVis] = useState<LayerState>(restoredTemporary.visibility);
   // Rolled up to start, for the reason the Layers panel is: it opens as a strip
-  // along the map's edge rather than as a column standing over the work. The
-  // "Open" button lives in that strip, so nothing has to be unrolled to use it.
+  // along the map's edge rather than a column standing over the work.
   const [placesOpen, setPlacesOpen] = useState(false);
-  // Temporary Places starts open and My Places shut. An analyst who has just
-  // opened four files came to this panel to see those four files; their own
-  // pins are already in front of them on the map and in the list.
+  // Both headings open. There are only ever two of them and a handful of rows
+  // beneath, so nothing is gained by hiding either — and My Places shut would
+  // hide the one thing somebody unrolls this panel to check: whether the file
+  // they dragged there actually landed. Earth opens both too.
   const [collapsedPlaces, setCollapsedPlaces] = useState<ReadonlySet<string>>(
-    () => new Set([PLACE_ROOT.mine]),
+    () => new Set<string>(),
   );
   const [placesBusy, setPlacesBusy] = useState(false);
   // The last set of files reported as too large to cache, so the warning is
@@ -837,10 +847,39 @@ export default function App() {
    * over something is not.
    */
   const myPlacesArmedRef = useRef(false);
-  // Which opened file to frame, and a counter so opening the same file twice
-  // frames it twice. Mirrors focusPinId/focusPinSignal.
-  const [fitPlaceId, setFitPlaceId] = useState<string | null>(null);
-  const [fitPlaceSignal, setFitPlaceSignal] = useState(0);
+  // Which items to frame, and a counter so uploading the same file twice frames
+  // it twice. Mirrors focusPinId/focusPinSignal.
+  const [fitItemIds, setFitItemIds] = useState<string[]>([]);
+  const [fitItemsSignal, setFitItemsSignal] = useState(0);
+  /**
+   * What the export writes — Google Earth's "Save Place As", which acts on the
+   * selected node and everything beneath it.
+   *
+   * My Places by default: it is the analyst's own work, it is what they came to
+   * export, and it is the node Earth's own docs tell you to pick to get all of
+   * it. A scope that no longer exists falls back to it — see exportScope below.
+   */
+  const [exportScopeId, setExportScopeId] = useState<string>(PLACE_ROOT.mine);
+
+  /**
+   * The document as the Places panel sees it, and what the panel is hiding.
+   *
+   * Up here with the other hooks rather than beside the tree they belong to,
+   * which is built below the boot-screen return — a hook after a conditional
+   * return is a hook that stops being called the moment the branch is taken.
+   *
+   * Memoized because `hiddenIds` is an effect dependency in MapCanvas: rebuilt
+   * every render, it would re-run the visibility pass over every overlay on the
+   * map on every keystroke in the pin list.
+   */
+  const placeDoc: PlaceDoc = useMemo(
+    () => ({ pins, polygons, paths, cameras, icons, routes }),
+    [pins, polygons, paths, cameras, icons, routes],
+  );
+  const hiddenIds = useMemo(
+    () => hiddenItemIds(placeFiles, placeDoc, placeVis),
+    [placeFiles, placeDoc, placeVis],
+  );
   const collapsePlaceGroup = (id: string) =>
     setCollapsedPlaces((was) => {
       const next = new Set(was);
@@ -1025,12 +1064,12 @@ export default function App() {
    * a session that opened nothing leaves nothing behind.
    */
   useEffect(() => {
-    if (placeFiles.length === 0) {
-      clearPlaces();
+    if (!placeFiles.some((file) => file.home === "temporary")) {
+      clearTemporary();
       warnedTooLargeRef.current = "";
       return;
     }
-    const { dropped } = savePlaces(placeFiles, placeVis);
+    const { dropped } = saveTemporary(placeFiles, placeDoc, placeVis);
     // Said once per set of casualties, not once per checkbox: this effect also
     // runs when a box is ticked, and the same warning on every click would be
     // its own kind of failure.
@@ -1040,9 +1079,9 @@ export default function App() {
     if (dropped.length === 0) return;
     toast(
       "info",
-      `${dropped.map((file) => file.name).join(", ")} — too large to remember. Still on the map now, but not after a reload.`,
+      `${dropped.map((file) => file.name).join(", ")} — too large for this browser to remember. Still on the map now; drag them onto My Places to keep them properly.`,
     );
-  }, [placeFiles, placeVis, toast]);
+  }, [placeFiles, placeDoc, placeVis, toast]);
 
   /**
    * Bring My Places back at sign-in.
@@ -1063,17 +1102,25 @@ export default function App() {
         if (stale) return;
         if (mine.saved && mine.document) {
           const restored = mine.document;
+          // Added to what Temporary Places has already restored from this
+          // browser, not put in its place: the two headings hold different work
+          // and a sign-in must not throw away the files sitting in the other.
           updateQuietly((d) => ({
             ...d,
             // Ids are stored, but a row written before they were will have
             // none — and a marker with no id can be neither keyed nor picked.
-            pins: restored.pins.map(withRestoredId),
-            polygons: restored.polygons.map(withRestoredId),
-            paths: restored.paths.map(withRestoredId),
-            cameras: restored.cameras.map(withRestoredId),
-            icons: restored.icons.map(withRestoredId),
+            pins: [...d.pins, ...restored.pins.map(withRestoredId)],
+            polygons: [...d.polygons, ...restored.polygons.map(withRestoredId)],
+            paths: [...d.paths, ...restored.paths.map(withRestoredId)],
+            cameras: [...d.cameras, ...restored.cameras.map(withRestoredId)],
+            icons: [...d.icons, ...restored.icons.map(withRestoredId)],
+            routes: [...d.routes, ...restored.routes.map(withRestoredId)],
             region: restored.region || d.region,
           }));
+          setPlaceFiles((was) => [
+            ...was,
+            ...restored.files.map((file) => ({ ...file, home: "mine" as const })),
+          ]);
           setPanelOpen(restored.pins.length > 0);
         }
         myPlacesArmedRef.current = true;
@@ -1102,14 +1149,23 @@ export default function App() {
   useEffect(() => {
     if (!myPlacesArmedRef.current) return;
     const timer = window.setTimeout(() => {
-      void saveMyPlaces({ pins, polygons, paths, cameras, icons, region }).catch((err) => {
+      // Only what is actually under My Places: its own loose work, and the
+      // files kept there. Temporary Places is excluded on purpose — that is the
+      // entire difference between the two headings, and it is Earth's own rule
+      // for what "Save My Places" writes.
+      const kept = scopeContents(PLACE_ROOT.mine, placeFiles, placeDoc);
+      void saveMyPlaces({
+        ...kept,
+        region,
+        files: placeFiles.filter((file) => file.home === "mine"),
+      }).catch((err) => {
         // Said, not swallowed: an analyst who thinks their work is saved and is
         // wrong finds out at the next sign-in, which is far too late.
         toast("error", `Could not save your places — ${errText(err)}`);
       });
     }, MY_PLACES_SAVE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [pins, polygons, paths, cameras, icons, region, toast]);
+  }, [placeDoc, placeFiles, region, toast]);
 
   // Fetch the pricing map the first time it is switched on, and keep it after
   // that — it is a few hundred KB that changes a few times a year, so switching
@@ -1488,18 +1544,6 @@ export default function App() {
   useEffect(() => {
     setSelectedIconId((prev) => (prev && !icons.some((i) => i.id === prev) ? null : prev));
   }, [icons]);
-
-  // What the Places panel has the map drawing, and which parts of the analyst's
-  // own work it is showing. Both memoized because both are effect dependencies
-  // in MapCanvas: rebuilt every render, they would re-run the Places sync and
-  // the visibility pass on every keystroke in the pin list.
-  //
-  // Up here with the other hooks rather than beside the tree they belong to,
-  // which is built below the boot-screen return — a hook after a conditional
-  // return is a hook that stops being called the moment the branch is taken.
-  const placeOverlays = useMemo(() => placeDrawing(placeFiles, placeVis), [placeFiles, placeVis]);
-  const mineVisible = useMemo(() => mineVisibility(placeVis), [placeVis]);
-
   if (!config) {
     return (
       <div className="boot-screen">
@@ -1643,14 +1687,7 @@ export default function App() {
   // dozen objects, not a computation.
   const placesRows: LayerNode[] = placesTree(
     placeFiles,
-    {
-      pins: pins.length,
-      polygons: polygons.length,
-      paths: paths.length,
-      cameras: cameras.length,
-      icons: icons.length,
-      routes: routes.length,
-    },
+    placeDoc,
     {
       folder: () => <IconFolder size={13} />,
       file: () => <IconLayers size={13} />,
@@ -1662,6 +1699,17 @@ export default function App() {
       routes: () => <IconPath size={13} />,
     },
   );
+
+  /**
+   * What can be exported, and which of those is chosen.
+   *
+   * The scope falls back to the first available whenever the chosen one is
+   * gone: closing the file you were about to export must not leave the button
+   * pointed at a node that no longer exists.
+   */
+  const scopeChoices = exportScopes(placeFiles, placeDoc);
+  const exportScope =
+    scopeChoices.find((scope) => scope.id === exportScopeId) ?? scopeChoices[0] ?? null;
 
   // Whether there is anything to export. Pins are the usual content, but a map
   // carrying only cameras — a job that is nothing but equipment placements — is
@@ -2890,24 +2938,43 @@ export default function App() {
     );
   };
 
-  // ── Places: opening and closing files ───────────────────────────────
+  // ── Places: uploading, keeping, and letting go ──────────────────────
 
   /**
-   * Open files into Temporary Places.
+   * The incoming pins, numbered onto the end of the run their type already has.
    *
-   * The counterpart of the sidebar's own upload, and deliberately not the same
-   * thing. That one builds the working document — the pins that get numbered,
-   * retyped and exported — so it replaces what is on the map, because there can
-   * only be one document. This one *adds*: every file opened here becomes a row
-   * of its own that draws on the map and belongs to no export, which is exactly
-   * the division Google Earth draws between My Places and Temporary Places.
+   * Not `seedSeqs`, which reads a number out of each pin's name: two files that
+   * both begin at TMC-001 would arrive claiming the same slots. Each pin takes
+   * the next free number in its group instead, so a second file's pins queue up
+   * behind the first's rather than landing on top of them.
+   */
+  const numberOnto = (existing: Pin[], incoming: Pin[]): Pin[] => {
+    const running = new Map<PinType, number>();
+    return incoming.map((pin) => {
+      const seq = running.get(pin.type) ?? nextSeq(existing, pin.type);
+      running.set(pin.type, seq + 1);
+      return { ...pin, seq };
+    });
+  };
+
+  /**
+   * Upload files into Temporary Places.
+   *
+   * Their contents go into the document like anything else — Temporary Places
+   * is not a reference layer, and in Google Earth its contents are as editable
+   * and as exportable as My Places'. What the file gets is a *row*: a folder
+   * over the ids it brought, so the panel can group them, hide them, export
+   * them, and follow them into My Places when the row is dragged there.
+   *
+   * Nothing is replaced. That is what retires the old "Replace what's on the
+   * map?" question: a second file is a second row, not a decision about the
+   * first.
    *
    * Files are read one at a time. The picker takes several at once, and a KMZ
    * of any size is a real parse on the backend — firing five at it in parallel
    * to save a second or two would be five times the load for a wait nobody is
-   * sitting through anyway. One failing file does not stop the rest: each is
-   * reported on its own, since "three of your four files opened" is a far more
-   * useful thing to be told than "something went wrong".
+   * sitting through anyway. One failing file does not stop the rest: "three of
+   * your four files opened" is far more useful than "something went wrong".
    */
   const openPlaceFiles = async (picked: File[]) => {
     if (placesBusy) return;
@@ -2916,9 +2983,6 @@ export default function App() {
       for (const file of picked) {
         const lower = file.name.toLowerCase();
         if (!lower.endsWith(".kmz") && !lower.endsWith(".kml")) {
-          // CSV and XLSX are location *lists* — rows to geocode into the working
-          // document — not drawings to lay behind it. There is nothing for this
-          // panel to do with one.
           toast("error", `${file.name}: only .kmz and .kml files can be opened here.`);
           continue;
         }
@@ -2933,24 +2997,30 @@ export default function App() {
         });
         try {
           const result = await parseFile(file);
-          const contents: PlaceContents = {
-            pins: result.pins.map(withClientId),
-            polygons: (result.polygons ?? []).map(withPolygonClientId),
-            paths: (result.paths ?? []).map(withPathClientId),
-            cameras: (result.cameras ?? []).map(withCameraClientId),
-            icons: (result.icons ?? []).map(withIconClientId),
-          };
+          const newPins = result.pins.map(withClientId);
+          const newPolygons = (result.polygons ?? []).map(withPolygonClientId);
+          const newPaths = (result.paths ?? []).map(withPathClientId);
+          const newCameras = (result.cameras ?? []).map(withCameraClientId);
+          const newIcons = (result.icons ?? []).map(withIconClientId);
+          const items = [
+            ...newPins.map((item) => item.id),
+            ...newPolygons.map((item) => item.id),
+            ...newPaths.map((item) => item.id),
+            ...newCameras.map((item) => item.id),
+            ...newIcons.map((item) => item.id),
+          ];
           const opened: PlaceFile = {
             id: newPlaceId(),
             name: file.name,
             openedAt: Date.now(),
-            contents,
+            home: "temporary",
+            items,
           };
           setPlaceFiles((was) => [...was, opened]);
-          if (isPlaceEmpty(contents)) {
-            // Still a row: the file opened, it simply holds nothing this map can
-            // draw. Dropping it silently would look exactly like an open that
-            // failed, and leaves nothing to close.
+          if (items.length === 0) {
+            // Still a row: the file opened, it simply holds nothing this map
+            // can draw. Dropping it silently would look exactly like an upload
+            // that failed, and would leave nothing to close.
             setUploadState({
               loaded: false,
               busy: false,
@@ -2960,9 +3030,25 @@ export default function App() {
             toast("info", `Opened ${file.name} — nothing in it this map can draw.`);
             continue;
           }
-          setFitPlaceId(opened.id);
-          setFitPlaceSignal((n) => n + 1);
-          const held = describeContents(contents);
+          commit(`opening ${file.name}`, (d) => ({
+            ...d,
+            pins: [...d.pins, ...numberOnto(d.pins, newPins)],
+            polygons: [...d.polygons, ...newPolygons],
+            paths: [...d.paths, ...newPaths],
+            cameras: [...d.cameras, ...newCameras],
+            icons: [...d.icons, ...newIcons],
+          }));
+          setFitItemIds(items);
+          setFitItemsSignal((n) => n + 1);
+          if (newPins.length > 0) setPanelOpen(true);
+          const held = describeItems({
+            pins: newPins,
+            polygons: newPolygons,
+            paths: newPaths,
+            cameras: newCameras,
+            icons: newIcons,
+            routes: [],
+          });
           setUploadState({
             loaded: true,
             busy: false,
@@ -2995,73 +3081,71 @@ export default function App() {
   };
 
   /**
-   * The incoming pins, numbered onto the end of the run their type already has.
+   * A file's row dragged onto a heading — Google Earth's own gesture, and the
+   * only way a file crosses between them.
    *
-   * Not `seedSeqs`, which reads a number out of each pin's name: two files that
-   * both begin at TMC-001 would arrive claiming the same slots. Each pin takes
-   * the next free number in its group instead, so a second file's pins queue up
-   * behind the first's rather than landing on top of them.
+   * Onto My Places it is kept: saved against the login and back on the map at
+   * the next sign-in. Back onto Temporary Places it stops being kept — the file
+   * is still on the map, still editable, still exportable, and simply will not
+   * be there next session. That is the entire difference between the two
+   * headings, so this is the entire gesture: one field changes.
+   *
+   * Nothing about the contents moves, because nothing about the contents lives
+   * in a heading. A file is a folder over the document, and dragging a folder
+   * does not disturb what is inside it.
    */
-  const numberOnto = (existing: Pin[], incoming: Pin[]): Pin[] => {
-    const running = new Map<PinType, number>();
-    return incoming.map((pin) => {
-      const seq = running.get(pin.type) ?? nextSeq(existing, pin.type);
-      running.set(pin.type, seq + 1);
-      return { ...pin, seq };
-    });
+  const movePlaceFile = (draggedId: string, targetId: string) => {
+    const home: PlaceHome | null =
+      targetId === PLACE_ROOT.mine
+        ? "mine"
+        : targetId === PLACE_ROOT.temporary
+          ? "temporary"
+          : null;
+    if (!home) return;
+    const file = placeFiles.find((entry) => placeFileId(entry.id) === draggedId);
+    if (!file || file.home === home) return;
+    setPlaceFiles((was) => moveFileHome(was, file.id, home));
+    toast(
+      "success",
+      home === "mine"
+        ? `${file.name} kept — it will be here when you sign in again.`
+        : `${file.name} moved to Temporary Places — it won't be kept.`,
+    );
   };
 
   /**
-   * A file dragged from Temporary Places onto My Places — Google Earth's own
-   * gesture for "keep this".
+   * Close a file: its row and everything it brought, off the map.
    *
-   * The file stops being something opened to look at and becomes the analyst's
-   * own work: its contents join the document, so they are numbered, editable
-   * and carried into the export, and the document is what gets saved against
-   * their login. The row leaves Temporary Places because it has *moved*, which
-   * is what a drag means and what stops the same pins being drawn twice.
-   *
-   * One undo step for the whole thing, so a file dropped on the wrong heading
-   * is one Ctrl+Z away from where it was.
+   * Earth's own word, and the honest one — the file on disk is untouched, and
+   * uploading it again brings the row straight back. Undoable, because the
+   * contents really are being deleted and somebody will drop the wrong one.
    */
-  const keepPlaceFile = (draggedId: string, targetId: string) => {
-    if (targetId !== PLACE_ROOT.mine) return;
-    const file = placeFiles.find((entry) => placeFileId(entry.id) === draggedId);
-    if (!file) return;
-    if (isPlaceEmpty(file.contents)) {
-      toast("info", `${file.name} holds nothing this map can keep.`);
-      return;
-    }
-    const { pins: filePins, polygons: fileAreas, paths: filePaths } = file.contents;
-    commit(`keeping ${file.name}`, (d) => ({
-      ...d,
-      pins: [...d.pins, ...numberOnto(d.pins, filePins)],
-      polygons: [...d.polygons, ...fileAreas],
-      paths: [...d.paths, ...filePaths],
-      cameras: [...d.cameras, ...file.contents.cameras],
-      icons: [...d.icons, ...file.contents.icons],
-    }));
-    setPlaceFiles((was) => was.filter((entry) => entry.id !== file.id));
-    setPlaceVis((was) =>
-      Object.fromEntries(Object.entries(was).filter(([key]) => !isPlaceKeyOf(file.id, key))),
-    );
-    if (filePins.length > 0) setPanelOpen(true);
-    toast("success", `${file.name} is yours now — saved to My Places.`);
-  };
-
-  /** Close one opened file: off the map, out of the panel, out of the cache. */
   const closePlaceFile = (node: LayerNode) => {
     const file = placeFiles.find((entry) => placeFileId(entry.id) === node.id);
     if (!file) return;
+    const held = describeFile(placeDoc, file);
     setConfirm({
       title: "Close this file?",
-      message: `Close “${file.name}”? It comes off the map and won't be reopened next session. Your own pins, areas and paths are untouched.`,
+      message:
+        held === ""
+          ? `Close “${file.name}”? Nothing of it is left on the map.`
+          : `Close “${file.name}”? Its ${held} come off the map. Undo will bring them back.`,
       confirmLabel: "Close file",
       danger: true,
       onConfirm: () => {
+        const going = new Set(file.items);
+        commit(`closing ${file.name}`, (d) => ({
+          ...d,
+          pins: d.pins.filter((item) => !going.has(item.id)),
+          polygons: d.polygons.filter((item) => !going.has(item.id)),
+          paths: d.paths.filter((item) => !going.has(item.id)),
+          cameras: d.cameras.filter((item) => !going.has(item.id)),
+          icons: d.icons.filter((item) => !going.has(item.id)),
+          routes: d.routes.filter((item) => !going.has(item.id)),
+        }));
         setPlaceFiles((was) => was.filter((entry) => entry.id !== file.id));
         // Its checkboxes go with it, so a closed file leaves nothing of itself
-        // in the cache to be restored against a row that no longer exists.
+        // behind to be restored against a row that no longer exists.
         setPlaceVis((was) =>
           Object.fromEntries(
             Object.entries(was).filter(([key]) => !isPlaceKeyOf(file.id, key)),
@@ -3323,6 +3407,23 @@ export default function App() {
       });
 
       if (addedRoutes.length > 0) {
+        // The route list gets a row in Temporary Places, exactly as a KMZ does.
+        // It is a file somebody uploaded, and the panel is where uploaded files
+        // are listed, kept and let go — a route list being a spreadsheet rather
+        // than a drawing is not a reason for it to be the one upload with
+        // nowhere to appear. The row groups the routes it produced *and* the
+        // ATR pin standing at each one's middle, so keeping it keeps the whole
+        // job and closing it takes the whole job away.
+        setPlaceFiles((was) => [
+          ...was,
+          {
+            id: newPlaceId(),
+            name: file.name,
+            openedAt: Date.now(),
+            home: "temporary",
+            items: [...addedRoutes.map((r) => r.id), ...addedPins.map((p) => p.id)],
+          },
+        ]);
         commit(`adding ${addedRoutes.length} route${addedRoutes.length !== 1 ? "s" : ""}`, (d) => {
           // The ATR run continues from wherever it already stands, so importing
           // routes onto a map that already has ATR pins numbers these after
@@ -3378,24 +3479,42 @@ export default function App() {
   }
 
   // ── Generate ────────────────────────────────────────────────────────
+  /**
+   * Export what is selected — Google Earth's "Save Place As".
+   *
+   * Earth exports the node picked in the Places panel and everything beneath
+   * it: one file, one heading, or the whole of My Places. So does this. The
+   * scope is chosen in the export step rather than by clicking a row, because a
+   * row's label here already belongs to its checkbox — clicking "Pins (12)"
+   * toggles the pins, which is what the row looks like it should do — and a
+   * label that meant two things depending on where you clicked it would be
+   * worse than a control that says plainly what it will write.
+   */
   async function handleGenerate() {
     if (!mapHasContent || !region) return;
     setSuccessMessage("");
     setGenerating(true);
     try {
       const outName = fileName.trim() || "Output";
+      const scoped = scopeContents(exportScope.id, placeFiles, placeDoc);
       // Freeze each pin's previewed name into name_override so the exported KMZ
       // matches the list exactly — the backend numbers positionally and can't
       // reproduce sticky numbers or gaps on its own.
+      //
+      // Named from the *whole* document, then narrowed to the scope: a pin's
+      // number is its place in its type group across the map, not within
+      // whatever subset is being written, so numbering the subset would export
+      // TMC-001 for a pin the list calls TMC-004.
       const finalNames = buildNames(pins);
-      const named = pins.map((p, i) => ({ ...p, nameOverride: finalNames[i] }));
+      const nameById = new Map(pins.map((pin, i) => [pin.id, finalNames[i]]));
+      const named = scoped.pins.map((p) => ({ ...p, nameOverride: nameById.get(p.id) ?? "" }));
       // Areas, paths, cameras and icons are all preserved verbatim in the export.
       const blob = await generateKmz(
         named,
-        polygons,
-        paths,
-        cameras,
-        icons,
+        scoped.polygons,
+        scoped.paths,
+        scoped.cameras,
+        scoped.icons,
         region,
         outName,
       );
@@ -3403,19 +3522,22 @@ export default function App() {
       // What went into the file. The study counts are the headline, but a map
       // exported with no pins at all would otherwise report "0 TMC, 0 ATR" and
       // read as a failure, so the tally names whatever is actually in there.
+      const written = countByType(scoped.pins);
       const tally = [
-        pins.length > 0 && `${counts.TMC} TMC`,
-        pins.length > 0 && `${counts.ATR} ATR`,
-        counts.OTHER > 0 && `${counts.OTHER} Other`,
-        paths.length > 0 && `${paths.length} path${paths.length !== 1 ? "s" : ""}`,
-        cameras.length > 0 &&
-          `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`,
-        icons.length > 0 && `${icons.length} icon${icons.length !== 1 ? "s" : ""}`,
+        scoped.pins.length > 0 && `${written.TMC} TMC`,
+        scoped.pins.length > 0 && `${written.ATR} ATR`,
+        written.OTHER > 0 && `${written.OTHER} Other`,
+        scoped.paths.length > 0 &&
+          `${scoped.paths.length} path${scoped.paths.length !== 1 ? "s" : ""}`,
+        scoped.cameras.length > 0 &&
+          `${scoped.cameras.length} camera${scoped.cameras.length !== 1 ? "s" : ""}`,
+        scoped.icons.length > 0 &&
+          `${scoped.icons.length} icon${scoped.icons.length !== 1 ? "s" : ""}`,
       ].filter((part): part is string => Boolean(part));
       // Areas are not normally worth naming — they accompany the pins rather
       // than being the point — but a file of nothing else needs saying.
       if (tally.length === 0) {
-        tally.push(`${polygons.length} area${polygons.length !== 1 ? "s" : ""}`);
+        tally.push(`${scoped.polygons.length} area${scoped.polygons.length !== 1 ? "s" : ""}`);
       }
       setSuccessMessage(`✓ Saved as ${outName}.kmz — ${tally.join(", ")}`);
       toast("success", "KMZ generated and downloaded.");
@@ -3723,6 +3845,9 @@ export default function App() {
                   }
                   onBulkApply={bulkApply}
                   onGenerate={() => void handleGenerate()}
+                  scopes={scopeChoices}
+                  scopeId={exportScope?.id ?? PLACE_ROOT.mine}
+                  onScopeChange={setExportScopeId}
                 />
               </div>
               {!mapHasContent && (
@@ -3937,10 +4062,10 @@ export default function App() {
               referenceLayer={pricingMap}
               showReferenceLayer={pricingMapOn}
               layers={layers}
-              places={placeOverlays}
-              mineVisible={mineVisible}
-              fitPlaceId={fitPlaceId}
-              fitPlaceSignal={fitPlaceSignal}
+              hiddenIds={hiddenIds}
+              fitItemIds={fitItemIds}
+              fitItemsSignal={fitItemsSignal}
+
               onReferencePointContextMenu={(point, at) =>
                 setDirectionsMenu({ at, point })
               }
@@ -4327,7 +4452,7 @@ export default function App() {
                 onToggle={(node) => setPlaceVis((state) => toggleLayer(node, state))}
                 onCollapse={collapsePlaceGroup}
                 onRemove={closePlaceFile}
-                onDropNode={keepPlaceFile}
+                onDropNode={movePlaceFile}
                 busy={placesBusy}
               />
 

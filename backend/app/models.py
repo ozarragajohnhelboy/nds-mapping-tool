@@ -295,14 +295,63 @@ class SavedIcon(MapIcon):
     id: str = ""
 
 
-class MyPlacesDocument(CamelModel):
-    """One person's My Places — their own work, kept between sessions.
+class SavedRouteEnd(CamelModel):
+    at: LatLon
+    label: str = ""
+    address: str = ""
 
-    The same five kinds the export is built from, plus the region that governs
-    how the pins are numbered. Routes are deliberately absent: they are working
-    drawings for a pair of uploaded lists, the KMZ carries nothing that could
-    rebuild them, and a restore that produced half a route would be worse than
-    one that produced none.
+
+class SavedRouteStop(CamelModel):
+    pin_id: str = ""
+    moved: bool = False
+
+
+class SavedRoute(CamelModel):
+    """An uploaded route: its two ends, the drive between them, and the ATR pins
+    standing on it.
+
+    Kept, unlike the first cut of this. A route list is a file in the Places
+    panel like any other, and keeping its row while losing the routes under it
+    would leave a folder over nothing — the analyst would sign in to a named
+    file holding none of what it brought.
+
+    Never exported: the KMZ is handed pins, areas, paths and cameras, and the
+    ATR pin standing at a route's middle reaches it in `pins` like any other.
+    This is the working drawing behind that pin, which is exactly why it has to
+    survive a sign-out — nothing stored anywhere else could rebuild it.
+    """
+
+    id: str = ""
+    name: str = ""
+    beginning: SavedRouteEnd
+    ending: SavedRouteEnd
+    points: list[LatLon] = Field(default_factory=list)
+    stops: list[SavedRouteStop] = Field(default_factory=list)
+
+
+class MyPlacesFile(CamelModel):
+    """One kept file row.
+
+    A folder *over* the items above, not a copy of them: `items` holds the
+    client ids the file brought, and the things themselves are in the lists on
+    the document. One item lives in one place, so nothing can drift out of step
+    with anything.
+    """
+
+    id: str
+    name: str = ""
+    opened_at: int = 0
+    items: list[str] = Field(default_factory=list)
+
+
+class MyPlacesDocument(CamelModel):
+    """One person's My Places — what they keep, between sessions.
+
+    Everything under that heading: its own loose work, the files kept there,
+    and the region that governs how the pins are numbered. Temporary Places is
+    deliberately absent — that is the entire difference between the two
+    headings, and it is Google Earth's own rule for what "Save My Places"
+    writes.
 
     Validated on the way in rather than stored as free JSON. The column is
     JSONB and could take anything, but this is content the browser will draw on
@@ -315,7 +364,9 @@ class MyPlacesDocument(CamelModel):
     paths: list[SavedPath] = Field(default_factory=list)
     cameras: list[SavedCamera] = Field(default_factory=list)
     icons: list[SavedIcon] = Field(default_factory=list)
+    routes: list[SavedRoute] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
+    files: list[MyPlacesFile] = Field(default_factory=list)
 
 
 class MyPlacesResponse(CamelModel):

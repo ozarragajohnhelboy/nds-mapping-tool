@@ -1,73 +1,109 @@
 /**
- * Opened files, as the Places panel holds them — Google Earth Pro's Places
- * panel, over this map.
+ * The Places panel — Google Earth Pro's, over this map.
  *
- * Earth splits that panel in two, and so does this. **My Places** is the
- * analyst's own work: the pins, areas, paths, cameras and icons they are
- * editing and will export. **Temporary Places** is everything they have merely
- * *opened* — a client's KMZ, last quarter's map, a colleague's file — drawn on
- * the map to work against and belonging to nobody's export. Opening a second
- * file adds a second row rather than replacing the first, which is the whole
- * behaviour Earth's panel is asked for and the one this module exists to give.
+ * Earth splits it in two, and so does this. **My Places** is what you keep;
+ * **Temporary Places** is what you have merely opened. An uploaded file lands
+ * in Temporary Places, and dragging its row into My Places is what keeps it —
+ * which is Earth's own gesture, and the reason the two headings are worth
+ * having rather than one flat list.
  *
- * Every row is a checkbox and nothing else. Unticking one hides what it covers
- * and changes not a byte of it: the working document is untouched by anything
- * here, an opened file keeps its contents whether it is drawn or not, and the
- * export is handed the same pins either way. Hiding is a way of *looking* at
- * the map, never a way of editing it — which is what makes the panel safe to
- * click about in.
+ * ## The two headings differ in one thing only: persistence
  *
- * The tree, the checkbox arithmetic and the mixed state are all layers.ts's:
- * this builds `LayerNode`s and reads a `LayerState`, so a Places row and a
- * Layers row are the same row obeying the same rules. What is here that is not
- * there is the storage — Places rows outlive the tab, and Layers rows
- * deliberately do not.
+ * This is worth stating plainly because the obvious guess is wrong. Temporary
+ * Places is *not* a read-only reference layer. In Earth its contents are
+ * ordinary content — drawn, editable, and exportable through Save Place As
+ * exactly like anything in My Places. What Temporary Places does not get is a
+ * place on disk: Earth discards it on quit, and offers to move it into My
+ * Places on the way out.
  *
- * ## What persists, and how this differs from Earth
+ * So here: everything in either heading is document content. A file is a
+ * *folder over* that content, not a container holding a copy of it — which is
+ * why a `PlaceFile` stores the ids of what it brought rather than the things
+ * themselves. One pin lives in one place, the document, and the panel is a view
+ * of it. Nothing can drift out of step with anything, because there is only one
+ * copy of everything.
  *
- * Earth throws Temporary Places away when it quits, and asks on the way out
- * whether you would like them saved into My Places first. That prompt exists
- * because Earth is a desktop program with a file on disk to write to; a browser
- * tab closed by a stray Ctrl+W has no such moment to ask in, and an analyst who
- * has opened four reference files does not want them gone because the laptop
- * slept. So opened files are cached and come straight back — the panel keeps
- * what it was given until somebody removes a row, which is the promise the ×
- * on each row makes.
+ * What each heading persists:
+ *   - My Places  → the server, against the Windows login, so it follows the
+ *                  person rather than the machine.
+ *   - Temporary  → this browser's localStorage. Earth keeps nothing at all, but
+ *                  a tab closed by a stray Ctrl+W is not the deliberate quit
+ *                  Earth gets to ask a question during.
+ *
+ * ## Export
+ *
+ * Earth's Save Place As exports *the selected node and everything beneath it* —
+ * one file, one heading, or the whole of My Places. `exportScopes` and
+ * `scopeContents` are that: the list of nodes worth exporting, and what each
+ * one covers. See scopeContents.
+ *
+ * The tree, the checkbox arithmetic and the mixed state are all layers.ts's, so
+ * a Places row and a Layers row are the same row obeying the same rules.
  */
 import { isLayerOn } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
-import type { MapCamera, MapIcon, MapPath, MapPolygon, Pin } from "./types";
+import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
+
+/** Which heading a file sits under — and so whether it is kept. */
+export type PlaceHome = "mine" | "temporary";
 
 /**
- * What one opened file turned out to hold — the same five things the parser
- * hands back for the working document, because an opened file is a file of
- * exactly the same kind. It is what is *done* with them that differs.
+ * One uploaded file, as a row in the panel.
+ *
+ * A folder over the document, not a copy of part of it: `items` holds the
+ * client ids of everything the file brought, and the things themselves stay in
+ * the document where they can be edited, renumbered and exported like anything
+ * else. A file whose items have all been deleted is still a row — an empty
+ * folder is a perfectly ordinary thing to have, and one that vanished the
+ * moment you emptied it would take its name with it.
  */
-export interface PlaceContents {
+export interface PlaceFile {
+  /** Stable key for the row and its checkboxes. Not the file name — two files
+   *  can share one, and a row has to survive that. */
+  id: string;
+  /** The file's name, which is what the row reads. */
+  name: string;
+  /** When it was uploaded. The panel stacks oldest-first, so a new file joins
+   *  the bottom of its heading rather than displacing the one above it. */
+  openedAt: number;
+  home: PlaceHome;
+  /** Client ids of the document items this file brought. */
+  items: string[];
+}
+
+/** Anything in the document that a file can have brought. */
+interface Identified {
+  id: string;
+}
+
+/**
+ * The document, as the panel needs to see it.
+ *
+ * Structurally the map document minus the fields the panel has no rows for.
+ * Typed on ids alone because that is genuinely all the grouping needs, and a
+ * narrower type is one fewer reason for this module to be edited when a pin
+ * grows a field.
+ */
+export interface PlaceDoc {
   pins: Pin[];
   polygons: MapPolygon[];
   paths: MapPath[];
   cameras: MapCamera[];
   icons: MapIcon[];
+  routes: MapRoute[];
 }
 
-/** One row under Temporary Places: a file somebody opened, and what was in it. */
-export interface PlaceFile {
-  /** Stable key for the row, its overlays and its cache entry. Not the file
-   *  name — two files can share one, and a row has to survive that. */
-  id: string;
-  /** The file's name, which is what the row reads. Earth names the row after
-   *  the KML document inside where there is one; this names it after the file
-   *  the analyst picked, which is the name they will be looking for. */
-  name: string;
-  /** When it was opened. The panel stacks oldest-first, so a new file joins the
-   *  bottom of the list rather than displacing the one above it. */
-  openedAt: number;
-  contents: PlaceContents;
-}
+export const EMPTY_PLACE_DOC: PlaceDoc = {
+  pins: [],
+  polygons: [],
+  paths: [],
+  cameras: [],
+  icons: [],
+  routes: [],
+};
 
-/** The five kinds a file can bring, as the rows beneath it are drawn. */
-export type PlaceKind = "pins" | "polygons" | "paths" | "cameras" | "icons";
+/** The six kinds a row can count. */
+export type PlaceKind = keyof PlaceDoc;
 
 /**
  * The kinds in the order their rows appear, with what each row is called.
@@ -81,20 +117,22 @@ export const PLACE_KINDS: readonly { kind: PlaceKind; one: string; many: string 
   { kind: "paths", one: "Path", many: "Paths" },
   { kind: "cameras", one: "Camera", many: "Cameras" },
   { kind: "icons", one: "Icon", many: "Icons" },
+  { kind: "routes", one: "Route", many: "Routes" },
 ];
 
-/** The two roots. Only the panel needs these, to remember which is rolled up. */
+/** The two headings. */
 export const PLACE_ROOT = {
   mine: "places.mine",
   temporary: "places.temporary",
 } as const;
 
 /**
- * The working document's own leaves — the checkboxes under My Places.
+ * The loose rows under My Places — everything the analyst made here rather than
+ * uploaded: a pin dropped on the map, an area drawn, a camera placed.
  *
  * Per kind rather than per item. A hundred pins do not want a hundred rows, and
- * the thing an analyst reaches this panel to do is get a whole category out of
- * the way so they can see the file underneath it.
+ * what an analyst reaches this panel to do is get a whole category out of the
+ * way so they can see what is underneath it.
  */
 export const MINE_LAYER = {
   pins: "places.mine.pins",
@@ -106,10 +144,10 @@ export const MINE_LAYER = {
 } as const;
 
 /**
- * A fresh id for an opened file.
+ * A fresh id for an uploaded file.
  *
- * Its own, not the file's name: opening the same KMZ twice is two rows, and two
- * rows sharing an id would share their overlays and their checkbox as well.
+ * Its own, not the file's name: uploading the same KMZ twice is two rows, and
+ * two rows sharing an id would share their checkboxes as well.
  */
 export const newPlaceId = (): string =>
   typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -119,32 +157,70 @@ export const newPlaceId = (): string =>
 /** A file's own row id. */
 export const placeFileId = (fileId: string): string => `places.file.${fileId}`;
 
-/** Every checkbox belonging to one file — what a close has to forget, so a
- *  removed row leaves nothing of itself behind in the cache. */
-export const isPlaceKeyOf = (fileId: string, key: string): boolean =>
-  key === placeFileId(fileId) || key.startsWith(`${placeFileId(fileId)}.`);
-
 /** One kind's row within a file. */
 export const placeKindId = (fileId: string, kind: PlaceKind): string =>
   `places.file.${fileId}.${kind}`;
 
-/** Nothing this app can draw came out of the file. */
-export function isPlaceEmpty(contents: PlaceContents): boolean {
-  return PLACE_KINDS.every(({ kind }) => contents[kind].length === 0);
+/** The file id back out of a row id, or "" when the row is not a file's. */
+export function fileIdFromNode(nodeId: string): string {
+  const rest = nodeId.startsWith("places.file.") ? nodeId.slice("places.file.".length) : "";
+  // A kind row carries a suffix; a file row does not.
+  return rest.includes(".") ? rest.slice(0, rest.indexOf(".")) : rest;
 }
 
-/** How many of each kind a file brought — what its rows count, and what the
- *  toast after an open reports. */
-export function placeCounts(contents: PlaceContents): { kind: PlaceKind; n: number }[] {
-  return PLACE_KINDS.map(({ kind }) => ({ kind, n: contents[kind].length })).filter(
-    ({ n }) => n > 0,
-  );
+/** Every checkbox belonging to one file — what closing it has to forget. */
+export const isPlaceKeyOf = (fileId: string, key: string): boolean =>
+  key === placeFileId(fileId) || key.startsWith(`${placeFileId(fileId)}.`);
+
+// ── Grouping the document by file ────────────────────────────────────
+
+/** Which file each item belongs to, by item id. Absent means loose. */
+export function fileByItem(files: PlaceFile[]): Map<string, PlaceFile> {
+  const owner = new Map<string, PlaceFile>();
+  for (const file of files) {
+    for (const id of file.items) owner.set(id, file);
+  }
+  return owner;
 }
 
-/** "8 pins, 1 area" — a file's contents in words, for the toast and the row's
- *  tooltip. Empty string when the file brought nothing we can draw. */
-export function describeContents(contents: PlaceContents): string {
-  return placeCounts(contents)
+/**
+ * Everything no file claims — the analyst's own loose work.
+ *
+ * Derived rather than stored, which is what stops the two from ever disagreeing:
+ * an item is loose exactly when no file lists it, so closing a file's row makes
+ * its items loose in the same breath, with nothing left over belonging to
+ * nothing.
+ */
+export function looseItems<K extends PlaceKind>(
+  doc: PlaceDoc,
+  kind: K,
+  files: PlaceFile[],
+): PlaceDoc[K] {
+  const claimed = new Set(files.flatMap((file) => file.items));
+  return (doc[kind] as Identified[]).filter((item) => !claimed.has(item.id)) as PlaceDoc[K];
+}
+
+/** One file's items of a kind. */
+export function fileItems<K extends PlaceKind>(
+  doc: PlaceDoc,
+  kind: K,
+  file: PlaceFile,
+): PlaceDoc[K] {
+  const held = new Set(file.items);
+  return (doc[kind] as Identified[]).filter((item) => held.has(item.id)) as PlaceDoc[K];
+}
+
+/** How many of each kind, for the row labels. */
+function countsFor(pick: (kind: PlaceKind) => Identified[]) {
+  return PLACE_KINDS.map(({ kind, one, many }) => {
+    const n = pick(kind).length;
+    return { kind, n, label: `${n === 1 ? one : many} (${n})` };
+  }).filter(({ n }) => n > 0);
+}
+
+/** "8 pins, 1 area" — what a file brought, in words. */
+export function describeFile(doc: PlaceDoc, file: PlaceFile): string {
+  return countsFor((kind) => fileItems(doc, kind, file) as Identified[])
     .map(({ kind, n }) => {
       const label = PLACE_KINDS.find((entry) => entry.kind === kind)!;
       return `${n} ${(n === 1 ? label.one : label.many).toLowerCase()}`;
@@ -152,216 +228,220 @@ export function describeContents(contents: PlaceContents): string {
     .join(", ");
 }
 
-/**
- * One overlay to draw, and the key it is reconciled under.
- *
- * Keyed by file *and* item, because an item's own id is only unique within the
- * file it came from — two opened copies of the same KMZ are two rows that must
- * draw two sets of markers, not one set fought over by both.
- */
-export interface PlaceOverlay<T> {
-  key: string;
-  item: T;
-}
-
-/** Everything the map should be drawing on the Places layer right now. */
-export interface PlaceDrawing {
-  pins: PlaceOverlay<Pin>[];
-  polygons: PlaceOverlay<MapPolygon>[];
-  paths: PlaceOverlay<MapPath>[];
-  cameras: PlaceOverlay<MapCamera>[];
-  icons: PlaceOverlay<MapIcon>[];
-}
-
-export const EMPTY_DRAWING: PlaceDrawing = {
-  pins: [],
-  polygons: [],
-  paths: [],
-  cameras: [],
-  icons: [],
-};
-
-/**
- * The opened files' contents, filtered down to the rows that are ticked and
- * flattened into one set of overlays per kind.
- *
- * Flattened because the map does not care which file a marker came from — only
- * the panel does — and a single list per kind is what the reconcile passes in
- * MapCanvas already know how to walk. The file each one came from survives in
- * its key, which is what lets removing a row take its markers with it.
- */
-export function placeDrawing(files: PlaceFile[], state: LayerState): PlaceDrawing {
-  const drawing: PlaceDrawing = { pins: [], polygons: [], paths: [], cameras: [], icons: [] };
-
-  // Spelled out per kind rather than looped over PLACE_KINDS: the five arrays
-  // hold five different types, and a loop over them can only be written by
-  // casting the type system's knowledge of that away — on the one path in this
-  // module whose output is handed straight to the map.
-  const take = <T extends { id: string }>(
-    file: PlaceFile,
-    kind: PlaceKind,
-    items: T[],
-    into: PlaceOverlay<T>[],
-  ) => {
-    if (!isLayerOn(state, placeKindId(file.id, kind))) return;
-    for (const item of items) into.push({ key: `${file.id}/${item.id}`, item });
-  };
-
-  for (const file of files) {
-    take(file, "pins", file.contents.pins, drawing.pins);
-    take(file, "polygons", file.contents.polygons, drawing.polygons);
-    take(file, "paths", file.contents.paths, drawing.paths);
-    take(file, "cameras", file.contents.cameras, drawing.cameras);
-    take(file, "icons", file.contents.icons, drawing.icons);
-  }
-  return drawing;
-}
-
-/** Which parts of the analyst's own work are showing. */
-export interface MineVisibility {
-  pins: boolean;
-  polygons: boolean;
-  paths: boolean;
-  cameras: boolean;
-  icons: boolean;
-  routes: boolean;
-}
-
-export const ALL_MINE_VISIBLE: MineVisibility = {
-  pins: true,
-  polygons: true,
-  paths: true,
-  cameras: true,
-  icons: true,
-  routes: true,
-};
-
-/** The My Places checkboxes, read off the same state the tree is drawn from. */
-export function mineVisibility(state: LayerState): MineVisibility {
-  return {
-    pins: isLayerOn(state, MINE_LAYER.pins),
-    polygons: isLayerOn(state, MINE_LAYER.polygons),
-    paths: isLayerOn(state, MINE_LAYER.paths),
-    cameras: isLayerOn(state, MINE_LAYER.cameras),
-    icons: isLayerOn(state, MINE_LAYER.icons),
-    routes: isLayerOn(state, MINE_LAYER.routes),
-  };
-}
-
-/** What the working document currently holds, for the My Places row counts. */
-export interface MineCounts {
-  pins: number;
-  polygons: number;
-  paths: number;
-  cameras: number;
-  icons: number;
-  routes: number;
+/** Nothing of this file is left on the map. */
+export function isFileEmpty(doc: PlaceDoc, file: PlaceFile): boolean {
+  return PLACE_KINDS.every(({ kind }) => fileItems(doc, kind, file).length === 0);
 }
 
 interface TreeIcons {
   folder: () => LayerNode["icon"];
+  file: () => LayerNode["icon"];
   pins: () => LayerNode["icon"];
   polygons: () => LayerNode["icon"];
   paths: () => LayerNode["icon"];
   cameras: () => LayerNode["icon"];
   icons: () => LayerNode["icon"];
   routes: () => LayerNode["icon"];
-  file: () => LayerNode["icon"];
 }
 
 /**
  * The panel's rows.
  *
- * Both roots are always drawn, empty or not, because they are the panel's
- * structure rather than its contents: an analyst who has opened nothing needs
- * to see *where* an opened file would land, and Earth shows both headings on a
- * blank map for the same reason.
+ * Both headings are always drawn, empty or not, because they are the panel's
+ * structure rather than its contents: somebody who has uploaded nothing still
+ * needs to see *where* a file would land, and where to drag it to keep it.
  *
- * A kind with nothing in it gets no row. A checkbox that governs zero pins is a
- * control with nothing on the other end of it, and five of those under every
- * file would bury the two rows that do mean something.
+ * Every file row is draggable and both headings take a drop, so a file moves
+ * either way — into My Places to keep it, back out to Temporary to stop.
  *
- * Artwork is passed in rather than imported. This module is plain data and
- * arithmetic — testable without a renderer — and the glyphs belong to the
- * component tree that draws them.
+ * A kind with nothing in it gets no row. A checkbox governing zero pins is a
+ * control with nothing on the other end of it.
  */
-export function placesTree(
-  files: PlaceFile[],
-  mine: MineCounts,
-  icons: TreeIcons,
-): LayerNode[] {
+export function placesTree(files: PlaceFile[], doc: PlaceDoc, icons: TreeIcons): LayerNode[] {
   const kindIcon = (kind: PlaceKind) => icons[kind]();
 
-  const mineRows: LayerNode[] = (
-    [
-      { id: MINE_LAYER.pins, name: "Pins", count: mine.pins, icon: icons.pins() },
-      { id: MINE_LAYER.polygons, name: "Areas", count: mine.polygons, icon: icons.polygons() },
-      { id: MINE_LAYER.paths, name: "Paths", count: mine.paths, icon: icons.paths() },
-      { id: MINE_LAYER.cameras, name: "Cameras", count: mine.cameras, icon: icons.cameras() },
-      { id: MINE_LAYER.icons, name: "Icons", count: mine.icons, icon: icons.icons() },
-      {
-        id: MINE_LAYER.routes,
-        name: "Routes",
-        count: mine.routes,
-        icon: icons.routes(),
-        hint: "Uploaded routes — working drawings, never exported",
-      },
-    ] as { id: string; name: string; count: number; icon: LayerNode["icon"]; hint?: string }[]
-  )
-    .filter((row) => row.count > 0)
-    .map((row) => ({
-      id: row.id,
-      label: `${row.name} (${row.count})`,
-      icon: row.icon,
-      hint: row.hint,
-    }));
-
-  const fileRows: LayerNode[] = files.map((file) => {
-    const kinds = placeCounts(file.contents);
-    const summary = describeContents(file.contents);
+  const fileRow = (file: PlaceFile): LayerNode => {
+    const summary = describeFile(doc, file);
     return {
       id: placeFileId(file.id),
       label: file.name,
       icon: icons.file(),
       removable: true,
-      // Picked up and dropped on My Places to keep it — Earth's own gesture,
-      // and the only way a file crosses from one heading to the other.
+      // Picked up and dropped on the other heading — Earth's own gesture, and
+      // the only way a file crosses between them.
       draggable: true,
-      hint: summary === "" ? `${file.name} — nothing this map can draw` : `${file.name} — ${summary}`,
-      children: kinds.map(({ kind, n }) => {
-        const label = PLACE_KINDS.find((entry) => entry.kind === kind)!;
-        return {
-          id: placeKindId(file.id, kind),
-          label: `${n === 1 ? label.one : label.many} (${n})`,
-          icon: kindIcon(kind),
-        };
-      }),
+      hint: summary === "" ? `${file.name} — nothing left on the map` : `${file.name} — ${summary}`,
+      children: countsFor((kind) => fileItems(doc, kind, file) as Identified[]).map(
+        ({ kind, label }) => ({ id: placeKindId(file.id, kind), label, icon: kindIcon(kind) }),
+      ),
     };
-  });
+  };
+
+  const looseRows: LayerNode[] = countsFor((kind) => looseItems(doc, kind, files) as Identified[]).map(({ kind, label }) => ({
+    id: MINE_LAYER[kind],
+    label,
+    icon: kindIcon(kind),
+    hint:
+      kind === "routes"
+        ? "Uploaded routes — working drawings, never exported"
+        : undefined,
+  }));
+
+  const under = (home: PlaceHome) => files.filter((file) => file.home === home).map(fileRow);
 
   return [
     {
       id: PLACE_ROOT.mine,
       label: "My Places",
       icon: icons.folder(),
-      hint: "Your own work — saved against your login, and what the export is built from. Drag a file here to keep it.",
-      // The one place a dragged file can land. Dropping one here is what turns
-      // "a file I opened" into "my work": it joins the document, and the
-      // document is what is saved against the login.
+      hint: "What you keep — saved against your login, and back on the map next time you sign in. Drag a file here to keep it.",
       dropTarget: true,
-      children: mineRows,
+      children: [...looseRows, ...under("mine")],
     },
     {
       id: PLACE_ROOT.temporary,
       label: "Temporary Places",
       icon: icons.folder(),
-      hint: "Files you have opened to work against — never exported",
-      children: fileRows,
+      hint: "Files you have opened but not kept. Still yours to edit and export — they simply will not be here next session.",
+      dropTarget: true,
+      children: under("temporary"),
     },
   ];
 }
 
-// ── Storage ──────────────────────────────────────────────────────────
+/**
+ * Which items the panel is currently hiding, by client id.
+ *
+ * Visibility only. Nothing here deletes an item, renumbers one, or keeps one
+ * out of an export: a hidden pin is still in the list, still counted, and still
+ * written to the KMZ. It is a way of *looking* at the map, never a way of
+ * editing it — which is what makes the panel safe to click about in.
+ */
+export function hiddenItemIds(
+  files: PlaceFile[],
+  doc: PlaceDoc,
+  state: LayerState,
+): Set<string> {
+  const hidden = new Set<string>();
+  const owner = fileByItem(files);
+  for (const { kind } of PLACE_KINDS) {
+    for (const item of doc[kind] as Identified[]) {
+      const file = owner.get(item.id);
+      const leaf = file ? placeKindId(file.id, kind) : MINE_LAYER[kind];
+      if (!isLayerOn(state, leaf)) hidden.add(item.id);
+    }
+  }
+  return hidden;
+}
+
+/** Move a file between the headings — the drag, applied. */
+export function moveFileHome(
+  files: PlaceFile[],
+  fileId: string,
+  home: PlaceHome,
+): PlaceFile[] {
+  let changed = false;
+  const next = files.map((file) => {
+    if (file.id !== fileId || file.home === home) return file;
+    changed = true;
+    return { ...file, home };
+  });
+  // The same array back when nothing moved, so a drop on the heading a file is
+  // already under records no step and provokes no save.
+  return changed ? next : files;
+}
+
+// ── Export scopes: Earth's "Save Place As" ───────────────────────────
+
+/** One thing that can be exported: a heading, or a single file. */
+export interface ExportScope {
+  id: string;
+  label: string;
+  /** Roughly how much is in it, for the picker's second line. */
+  summary: string;
+}
+
+/**
+ * What can be exported, in the order the panel lists it.
+ *
+ * Earth's Save Place As acts on the selected node and everything beneath it, so
+ * the things worth offering are exactly the nodes that have something beneath
+ * them: each heading, and each file. A heading with nothing under it is left
+ * out — an export of nothing is not a choice anybody wants to be offered.
+ */
+export function exportScopes(files: PlaceFile[], doc: PlaceDoc): ExportScope[] {
+  const scopes: ExportScope[] = [];
+  const describe = (contents: PlaceDoc) =>
+    countsFor((kind) => contents[kind] as Identified[])
+      .filter(({ kind }) => kind !== "routes")
+      .map(({ kind, n }) => {
+        const label = PLACE_KINDS.find((entry) => entry.kind === kind)!;
+        return `${n} ${(n === 1 ? label.one : label.many).toLowerCase()}`;
+      })
+      .join(", ");
+
+  for (const root of [PLACE_ROOT.mine, PLACE_ROOT.temporary] as const) {
+    const contents = scopeContents(root, files, doc);
+    const summary = describe(contents);
+    if (summary === "") continue;
+    scopes.push({
+      id: root,
+      label: root === PLACE_ROOT.mine ? "My Places" : "Temporary Places",
+      summary,
+    });
+    for (const file of files.filter((entry) => entry.home === (root === PLACE_ROOT.mine ? "mine" : "temporary"))) {
+      const held = describe(scopeContents(placeFileId(file.id), files, doc));
+      if (held === "") continue;
+      scopes.push({ id: placeFileId(file.id), label: file.name, summary: held });
+    }
+  }
+  return scopes;
+}
+
+/**
+ * What one scope covers — the node, and everything beneath it.
+ *
+ * A heading takes its own loose rows and every file under it; a file takes what
+ * it brought. Routes come along so callers can count them, but the export drops
+ * them: they are working drawings for a pair of uploaded lists, and the ATR pin
+ * standing at each one's middle is the part that is exported, arriving in
+ * `pins` like any other.
+ */
+export function scopeContents(
+  scopeId: string,
+  files: PlaceFile[],
+  doc: PlaceDoc,
+): PlaceDoc {
+  const take = (keep: (id: string) => boolean): PlaceDoc => ({
+    pins: doc.pins.filter((item) => keep(item.id)),
+    polygons: doc.polygons.filter((item) => keep(item.id)),
+    paths: doc.paths.filter((item) => keep(item.id)),
+    cameras: doc.cameras.filter((item) => keep(item.id)),
+    icons: doc.icons.filter((item) => keep(item.id)),
+    routes: doc.routes.filter((item) => keep(item.id)),
+  });
+
+  if (scopeId === PLACE_ROOT.mine || scopeId === PLACE_ROOT.temporary) {
+    const home: PlaceHome = scopeId === PLACE_ROOT.mine ? "mine" : "temporary";
+    const under = new Set(
+      files.filter((file) => file.home === home).flatMap((file) => file.items),
+    );
+    const claimed = new Set(files.flatMap((file) => file.items));
+    // My Places also carries the loose work — everything made here rather than
+    // uploaded. Temporary Places has no loose work of its own: nothing is ever
+    // created there, only opened into it.
+    return home === "mine"
+      ? take((id) => under.has(id) || !claimed.has(id))
+      : take((id) => under.has(id));
+  }
+
+  const file = files.find((entry) => placeFileId(entry.id) === scopeId);
+  if (!file) return EMPTY_PLACE_DOC;
+  const held = new Set(file.items);
+  return take((id) => held.has(id));
+}
+
+// ── Storage: Temporary Places, in this browser ───────────────────────
 
 const PLACES_KEY = "mappingTool_places";
 
@@ -370,100 +450,132 @@ const PLACES_KEY = "mappingTool_places";
  *
  * Browsers allow about 5 MB per origin and count UTF-16 code units, so a 4 M
  * character budget leaves headroom for the handful of small keys the rest of
- * the app keeps (the theme, the sidebar, the auth token) — one of which is the
- * token, and an eviction that took *that* out would sign the analyst out for
- * the sake of a reference file.
+ * the app keeps — one of which is the auth token, and an eviction that took
+ * *that* out would sign the analyst out for the sake of an unopened file.
  */
 const PLACES_BUDGET = 4_000_000;
 
-const STORE_VERSION = 1;
-
-interface StoredPlaces {
-  version: number;
-  files: PlaceFile[];
-  /** The checkboxes, so a file that was unticked comes back unticked rather
-   *  than springing onto the map at the start of the next session. */
-  visibility: LayerState;
-}
-
-/** What was read back, and what a fresh session starts with. */
-export interface RestoredPlaces {
-  files: PlaceFile[];
-  visibility: LayerState;
-}
-
-export const NO_PLACES: RestoredPlaces = { files: [], visibility: {} };
+const STORE_VERSION = 2;
 
 /**
- * The opened files from last time.
+ * What this browser remembers of Temporary Places.
  *
- * Every failure answers "nothing was cached" rather than throwing. A corrupt or
- * half-written entry, a build whose shape has since changed, a browser with
- * storage switched off — none of those are worth an app that will not start, so
- * the panel opens empty and the analyst opens their files again.
+ * The files *and* what they brought, because unlike My Places there is no
+ * server row to restore the document from — the contents have nowhere else to
+ * come back from.
  */
-export function loadPlaces(): RestoredPlaces {
+export interface TemporaryStore {
+  files: PlaceFile[];
+  contents: PlaceDoc;
+  visibility: LayerState;
+}
+
+export const NO_TEMPORARY: TemporaryStore = {
+  files: [],
+  contents: EMPTY_PLACE_DOC,
+  visibility: {},
+};
+
+interface StoredTemporary extends TemporaryStore {
+  version: number;
+}
+
+/**
+ * Temporary Places from last time.
+ *
+ * Every failure answers "nothing cached" rather than throwing. A corrupt entry,
+ * a build whose shape has changed, a browser with storage switched off — none
+ * of those are worth an app that will not start.
+ *
+ * Earth keeps nothing here at all, and asks on the way out whether you would
+ * like it moved into My Places. A browser tab closed by a stray Ctrl+W has no
+ * such moment to ask in, so this remembers rather than losing the work; My
+ * Places is still what makes it permanent, and still what follows the person to
+ * another machine.
+ */
+export function loadTemporary(): TemporaryStore {
   let raw: string | null = null;
   try {
     raw = localStorage.getItem(PLACES_KEY);
   } catch {
-    return NO_PLACES; // storage disabled (private mode, policy)
+    return NO_TEMPORARY; // storage disabled (private mode, policy)
   }
-  if (!raw) return NO_PLACES;
+  if (!raw) return NO_TEMPORARY;
   try {
-    const parsed = JSON.parse(raw) as StoredPlaces;
-    if (parsed?.version !== STORE_VERSION || !Array.isArray(parsed.files)) return NO_PLACES;
-    const files = parsed.files.filter(isPlaceFile);
-    const visibility =
-      parsed.visibility && typeof parsed.visibility === "object" ? parsed.visibility : {};
-    return { files, visibility };
+    const parsed = JSON.parse(raw) as StoredTemporary;
+    if (parsed?.version !== STORE_VERSION || !Array.isArray(parsed.files)) return NO_TEMPORARY;
+    const files = parsed.files.filter(isPlaceFile).map((file) => ({ ...file, home: "temporary" as const }));
+    const contents = { ...EMPTY_PLACE_DOC, ...(parsed.contents ?? {}) };
+    for (const { kind } of PLACE_KINDS) {
+      if (!Array.isArray(contents[kind])) return NO_TEMPORARY;
+    }
+    return {
+      files,
+      contents,
+      visibility:
+        parsed.visibility && typeof parsed.visibility === "object" ? parsed.visibility : {},
+    };
   } catch {
-    return NO_PLACES;
+    return NO_TEMPORARY;
   }
 }
 
 /** A cache entry we can actually draw — anything else is dropped rather than
- *  trusted, since it reaches the map as overlays. */
+ *  trusted, since it reaches the map. */
 function isPlaceFile(value: unknown): value is PlaceFile {
   if (!value || typeof value !== "object") return false;
   const file = value as PlaceFile;
-  if (typeof file.id !== "string" || typeof file.name !== "string") return false;
-  if (!file.contents || typeof file.contents !== "object") return false;
-  return PLACE_KINDS.every(({ kind }) => Array.isArray(file.contents[kind]));
+  return (
+    typeof file.id === "string" && typeof file.name === "string" && Array.isArray(file.items)
+  );
 }
 
-/** What a save actually managed to keep. */
+/** What a save managed to keep. */
 export interface SaveResult {
-  /** Files that will come back next session. */
   cached: PlaceFile[];
-  /** Files too large to keep, in the order they were opened — which is the
-   *  order the panel lists them in, so a caller naming them names them in the
-   *  order the analyst is looking at. They stay on the map for this session;
-   *  they simply will not be remembered, and the caller says so. */
+  /** Files too large to keep, in the order they were opened. They stay on the
+   *  map for this session; they will simply not be here next time. */
   dropped: PlaceFile[];
 }
 
 /**
- * Remember the opened files.
+ * Remember Temporary Places.
  *
- * Over budget, the *oldest* rows are dropped first. An analyst who has just
- * opened a file is working with that file; one they opened an hour ago is the
- * one they are least likely to miss, and dropping the newest would mean the
- * file they are looking at right now is the one that fails to come back.
+ * Over budget, the *oldest* files are shed first: somebody who has just
+ * uploaded a file is working with that file, and dropping the newest would mean
+ * the one they are looking at right now is the one that fails to come back.
  *
- * A drop is never silent — the result names what could not be kept, so the
- * caller can say so — because a file that quietly failed to persist looks
- * exactly like one that was removed on purpose, a session later.
+ * A drop is never silent — the result names what could not be kept — because a
+ * file that quietly failed to persist looks exactly like one closed on purpose,
+ * a session later.
  */
-export function savePlaces(files: PlaceFile[], visibility: LayerState): SaveResult {
+export function saveTemporary(
+  files: PlaceFile[],
+  doc: PlaceDoc,
+  visibility: LayerState,
+): SaveResult {
   const dropped: PlaceFile[] = [];
-  let cached = [...files];
+  let cached = files.filter((file) => file.home === "temporary");
 
-  // Shrink until it fits, then write. Measuring the serialized form rather than
-  // guessing from item counts: a path of two vertices and one of two thousand
-  // are both "a path", and only the string knows the difference.
   for (;;) {
-    const payload: StoredPlaces = { version: STORE_VERSION, files: cached, visibility };
+    const held = new Set(cached.flatMap((file) => file.items));
+    const contents: PlaceDoc = {
+      pins: doc.pins.filter((item) => held.has(item.id)),
+      polygons: doc.polygons.filter((item) => held.has(item.id)),
+      paths: doc.paths.filter((item) => held.has(item.id)),
+      cameras: doc.cameras.filter((item) => held.has(item.id)),
+      icons: doc.icons.filter((item) => held.has(item.id)),
+      routes: doc.routes.filter((item) => held.has(item.id)),
+    };
+    const payload: StoredTemporary = {
+      version: STORE_VERSION,
+      files: cached,
+      contents,
+      visibility,
+    };
+    // Measuring the serialized form rather than guessing from item counts: a
+    // path of two vertices and one of two thousand are both "a path", and only
+    // the string knows the difference.
     const raw = JSON.stringify(payload);
     if (raw.length <= PLACES_BUDGET) {
       try {
@@ -478,19 +590,18 @@ export function savePlaces(files: PlaceFile[], visibility: LayerState): SaveResu
       // Nothing left to shed and it still will not write. Leave whatever was
       // cached before rather than clearing it: a stale entry that still opens
       // is worth more than an empty one.
-      return { cached: [], dropped: [...files] };
+      return { cached: [], dropped: files.filter((file) => file.home === "temporary") };
     }
     // Appended, not prepended: shedding runs oldest-first, so pushing keeps the
-    // casualties in the order they were opened — the order the panel lists them
-    // in, and so the order a message about them should name them in.
+    // casualties in the order they were opened — the order the panel lists them.
     dropped.push(cached[0]);
     cached = cached.slice(1);
   }
 }
 
-/** Forget everything — the last row removed takes the cache entry with it,
- *  rather than leaving an empty record behind. */
-export function clearPlaces(): void {
+/** Forget Temporary Places — the last file kept or closed takes the record with
+ *  it, rather than leaving an empty one behind. */
+export function clearTemporary(): void {
   try {
     localStorage.removeItem(PLACES_KEY);
   } catch {

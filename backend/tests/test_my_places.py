@@ -153,14 +153,6 @@ def test_the_region_travels_with_the_pins(client):
     assert client.get("/api/my-places").json()["document"]["region"] == "SOCAL"
 
 
-def test_routes_are_not_saved(client):
-    """Working drawings for a pair of uploaded lists — a half-restored route
-    would be worse than none, so the model has no room for one."""
-    client.put("/api/my-places", json={"pins": [], "routes": [{"nonsense": True}]})
-
-    assert "routes" not in client.get("/api/my-places").json()["document"]
-
-
 def test_a_row_written_by_an_older_build_does_not_break_sign_in(client, store):
     """It opens empty and the next save rewrites it — far better than a 500
     that leaves somebody unable to start the app at all."""
@@ -230,3 +222,46 @@ def test_a_stale_mileage_reading_is_not_restored(client):
     )
 
     assert "pricingDistance" not in client.get("/api/my-places").json()["document"]["pins"][0]
+
+
+def test_kept_file_rows_survive_a_sign_out(client):
+    """The filename is a row in My Places, not a count it dissolves into — so
+    the row has to come back named, holding the same items."""
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [a_pin(id="p1")],
+            "files": [
+                {"id": "f1", "name": "client.kmz", "openedAt": 17, "items": ["p1"]}
+            ],
+        },
+    )
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["files"] == [
+        {"id": "f1", "name": "client.kmz", "openedAt": 17, "items": ["p1"]}
+    ]
+
+
+def test_routes_are_kept_now(client):
+    """A route list is a file in the panel like any other. Keeping its row while
+    losing the routes under it would leave a folder over nothing."""
+    client.put(
+        "/api/my-places",
+        json={
+            "routes": [
+                {
+                    "id": "r1",
+                    "name": "Route 001",
+                    "beginning": {"at": {"lat": 40.0, "lon": -75.0}, "label": "A"},
+                    "ending": {"at": {"lat": 40.1, "lon": -75.1}, "label": "B"},
+                    "points": [{"lat": 40.0, "lon": -75.0}],
+                    "stops": [{"pinId": "p1", "moved": False}],
+                }
+            ]
+        },
+    )
+
+    routes = client.get("/api/my-places").json()["document"]["routes"]
+    assert [route["name"] for route in routes] == ["Route 001"]
+    assert routes[0]["stops"][0]["pinId"] == "p1"

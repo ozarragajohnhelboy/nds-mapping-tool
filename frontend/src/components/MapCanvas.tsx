@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { basemapOverlays, basemapStyles, basemapType } from "../basemap";
 import type { LayerState } from "../layers";
-import type { MineVisibility, PlaceDrawing } from "../places";
+
 import { buildNames } from "../naming";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type {
@@ -29,6 +29,7 @@ import {
   ROUTE_DOT_COLORS,
   ROUTE_LINE_COLOR,
   routeDotId,
+  routeIdOfDot,
 } from "../types";
 import { IconAlert, IconPin, IconSpinner } from "./icons";
 
@@ -189,35 +190,25 @@ interface Props {
   /** Surface a transient message (e.g. a click that missed the ground). */
   onNotice: (text: string) => void;
   /**
-   * The opened files' contents — Temporary Places, already filtered down to the
-   * rows that are ticked. See places.ts.
+   * Client ids the Places panel is hiding — see places.hiddenItemIds.
    *
-   * Read only, in every sense that matters here: every overlay it produces is
-   * unclickable and undraggable, sits below the user's own work, and is kept in
-   * its own refs, so no sync, selection, focus or export path can reach it. It
-   * is the pricing map's bargain over again — a backdrop to work against — with
-   * the difference that an analyst chose this backdrop and can take it away.
+   * Visibility only. Nothing here removes an item, renumbers one or keeps one
+   * out of the export: a hidden pin is still in the list, still counted, still
+   * written to the KMZ. The effect that applies it does no more than setVisible
+   * on overlays the sync passes have already built.
    */
-  places: PlaceDrawing;
+  hiddenIds: ReadonlySet<string>;
   /**
-   * Which parts of the user's own work are showing — the My Places checkboxes.
+   * Frame a newly uploaded file: the client ids to fit, and a counter that
+   * changes every time a fit is asked for.
    *
-   * Visibility only. Nothing here removes a pin, renumbers one or keeps one out
-   * of the export: a hidden pin is still in the list, still counted, still
-   * written to the KMZ. See the effect that applies it, which does no more than
-   * setVisible on markers the sync passes have already built.
+   * A signal rather than the ids alone because uploading the same file twice
+   * has to frame it twice, and a value compared against its previous one cannot
+   * tell the second upload from a re-render. The same trick focusPinSignal
+   * plays.
    */
-  mineVisible: MineVisibility;
-  /**
-   * Frame a newly opened file: the key of the file to fly to, and a counter that
-   * changes every time one is asked for.
-   *
-   * A signal rather than a plain id because opening the same file twice has to
-   * frame it twice, and an id compared against its previous value cannot tell
-   * the second open from a re-render. The same trick focusPinSignal plays.
-   */
-  fitPlaceId: string | null;
-  fitPlaceSignal: number;
+  fitItemIds: string[];
+  fitItemsSignal: number;
 }
 
 const US_CENTER = { lat: 39.8283, lng: -98.5795 };
@@ -688,39 +679,6 @@ const REFERENCE_LABEL_FONT_SIZE = "11px";
 // are clickable now and need to look like a target.
 const REFERENCE_ICON_PX = 28;
 
-/**
- * Where an opened file sits in the stack: above the pricing map, below the
- * analyst's own work.
- *
- * That ordering is the panel's whole promise in one number. Temporary Places is
- * something to work *against* — last quarter's map, the client's own file — and
- * the moment one of its markers draws over the pin somebody is placing, it has
- * stopped being a backdrop and started being in the way. The user's own markers
- * take Google's default ordering (positive, by latitude), so anything negative
- * clears them; -500 leaves the pricing map at -1000 still underneath.
- */
-const PLACES_Z = -500;
-// One colour for every area and every line an opened file brings, rather than
-// the palette the user's own shapes are drawn from. A reference file is read as
-// a single thing — "what was in that KMZ" — and giving its shapes the same
-// colours as the analyst's would invite exactly the confusion the z-order above
-// is there to prevent. Slate: visible over imagery, quiet under the work.
-const PLACES_SHAPE_STROKE = "#7c8b98";
-
-/** A name from an opened file. Lighter and smaller than a pin's own chip, the
- *  same distinction the pricing map's labels draw for the same reason. */
-function placeLabel(name: string, onDark: boolean): google.maps.MarkerLabel {
-  return {
-    text: name,
-    color: onDark ? "#dfe7ec" : "#41525e",
-    fontSize: "11px",
-    fontWeight: "600",
-    className: onDark
-      ? "reference-map-label reference-map-label--dark"
-      : "reference-map-label",
-  };
-}
-
 function referenceLabel(name: string, onDark: boolean): google.maps.MarkerLabel {
   return {
     text: name,
@@ -901,10 +859,9 @@ export function MapCanvas({
   streetViewDraft,
   onStreetViewPoint,
   onNotice,
-  places,
-  mineVisible,
-  fitPlaceId,
-  fitPlaceSignal,
+  hiddenIds,
+  fitItemIds,
+  fitItemsSignal,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
@@ -946,18 +903,6 @@ export function MapCanvas({
     bicycling?: google.maps.BicyclingLayer;
   }>({});
   const referenceOverlaysRef = useRef<ReferenceOverlay[]>([]);
-  // The opened files' overlays, keyed by "<file id>/<item id>" — which is what
-  // keeps two opened copies of one KMZ from fighting over a single set of
-  // markers, and what lets closing a row take exactly its own overlays away.
-  //
-  // Four maps rather than one, because the reconcile is per kind: a marker is
-  // repositioned, a polygon has its paths swapped, and knowing which is which
-  // without asking is the point of keeping them apart. Kept clear of every ref
-  // above for the reason the pricing map is — nothing in here is the user's
-  // content, and no selection, drag or export path may reach it.
-  const placeMarkersRef = useRef(new Map<string, google.maps.Marker>());
-  const placePolygonsRef = useRef(new Map<string, google.maps.Polygon>());
-  const placePolylinesRef = useRef(new Map<string, google.maps.Polyline>());
   const referenceKeyRef = useRef<string>("");
   // Just the layer's named points, out of the overlays above — the only part of
   // the backdrop that is ever made clickable, and then only to be measured
@@ -2100,196 +2045,41 @@ export function MapCanvas({
   }, [icons, iconShapes, selectedIconId, highlightTick, mapTheme, mapView, mapsStatus]);
 
   /**
-   * Draw the opened files — Temporary Places.
-   *
-   * The same reconcile the passes above make, with every interactive edge filed
-   * off: nothing here is draggable, clickable or editable, and everything is
-   * pinned below the user's own work by z-index. That is the whole contract an
-   * opened file is drawn under. It is a reference somebody chose to lay behind
-   * what they are doing, and a click meant for their own pin must never be
-   * caught by a marker out of last quarter's KMZ sitting on top of it.
-   *
-   * Keyed by "<file id>/<item id>", so re-opening a file that is already open
-   * draws a second, independent set rather than silently colliding with the
-   * first — two rows in the panel, two sets of markers, and closing either takes
-   * only its own away.
-   */
-  function syncPlaces() {
-    const map = mapRef.current;
-    if (!map) return;
-    const onDark = labelOnDark(mapTheme, mapView);
-
-    const markers = placeMarkersRef.current;
-    const seenMarkers = new Set<string>();
-    // Pins, cameras and icons are all a marker with a picture on it; only where
-    // the picture comes from differs, so the three are drawn by one loop over
-    // the artwork each one asks for.
-    const markerSpecs: { key: string; lat: number; lon: number; name: string; icon: google.maps.Icon }[] = [];
-
-    for (const { key, item } of places.pins) {
-      markerSpecs.push({
-        key,
-        lat: item.lat,
-        lon: item.lon,
-        // The name the file gave it. None of this app's numbering applies —
-        // these pins are not in the list, so there is no sequence to compose a
-        // name from and nothing to renumber.
-        name: item.sourceName || item.origName,
-        icon: {
-          url: pinIconUrl(item, defaultOtherKey),
-          labelOrigin: new google.maps.Point(LABEL_ORIGIN.x, LABEL_ORIGIN.y),
-        },
-      });
-    }
-    for (const { key, item } of places.cameras) {
-      markerSpecs.push({ key, lat: item.lat, lon: item.lon, name: item.name, icon: cameraMarkerIcon(false) });
-    }
-    for (const { key, item } of places.icons) {
-      const shape = iconShapes.find((entry) => entry.key === item.shape);
-      if (!shape) continue; // a shape the catalogue has since dropped
-      markerSpecs.push({
-        key,
-        lat: item.lat,
-        lon: item.lon,
-        name: item.name,
-        icon: iconMarkerIcon(iconShapeUrl(shape.path), iconTintHex(item.color, otherPinPresets), false),
-      });
-    }
-
-    for (const spec of markerSpecs) {
-      seenMarkers.add(spec.key);
-      const existing = markers.get(spec.key);
-      if (!existing) {
-        markers.set(
-          spec.key,
-          new google.maps.Marker({
-            position: { lat: spec.lat, lng: spec.lon },
-            map,
-            draggable: false,
-            clickable: false,
-            icon: spec.icon,
-            label: placeLabel(spec.name, onDark),
-            title: spec.name,
-            zIndex: PLACES_Z,
-          }),
-        );
-      } else {
-        // Only the theming can change under a marker that is already up: an
-        // opened file is immutable here, so its position and artwork are what
-        // they were when it was read.
-        existing.setIcon(spec.icon);
-        existing.setLabel(placeLabel(spec.name, onDark));
-      }
-    }
-
-    for (const [key, marker] of markers) {
-      if (!seenMarkers.has(key)) {
-        marker.setMap(null);
-        markers.delete(key);
-      }
-    }
-
-    const polygons = placePolygonsRef.current;
-    const seenPolygons = new Set<string>();
-    for (const { key, item } of places.polygons) {
-      seenPolygons.add(key);
-      if (polygons.has(key)) continue;
-      polygons.set(
-        key,
-        new google.maps.Polygon({
-          map,
-          paths: item.ring.map((pt) => ({ lat: pt.lat, lng: pt.lon })),
-          strokeColor: PLACES_SHAPE_STROKE,
-          strokeOpacity: 0.9,
-          strokeWeight: 2,
-          fillColor: PLACES_SHAPE_STROKE,
-          fillOpacity: 0.12,
-          clickable: false,
-          editable: false,
-          draggable: false,
-          zIndex: PLACES_Z,
-        }),
-      );
-    }
-    for (const [key, overlay] of polygons) {
-      if (!seenPolygons.has(key)) {
-        overlay.setMap(null);
-        polygons.delete(key);
-      }
-    }
-
-    const polylines = placePolylinesRef.current;
-    const seenPolylines = new Set<string>();
-    for (const { key, item } of places.paths) {
-      seenPolylines.add(key);
-      if (polylines.has(key)) continue;
-      polylines.set(
-        key,
-        new google.maps.Polyline({
-          map,
-          path: item.points.map((pt) => ({ lat: pt.lat, lng: pt.lon })),
-          strokeColor: pathStroke(item.color, otherPinPresets),
-          strokeOpacity: 0.9,
-          strokeWeight: 3,
-          clickable: false,
-          editable: false,
-          draggable: false,
-          zIndex: PLACES_Z,
-        }),
-      );
-    }
-    for (const [key, overlay] of polylines) {
-      if (!seenPolylines.has(key)) {
-        overlay.setMap(null);
-        polylines.delete(key);
-      }
-    }
-  }
-
-  // Theme and view are in here for the reason they are in the camera pass: the
-  // name chips are drawn against the basemap, and switching it has to repaint
-  // them. iconShapes because an icon with no shape in the catalogue draws
-  // nothing until the catalogue arrives.
-  useEffect(() => {
-    syncPlaces();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [places, iconShapes, otherPinPresets, mapTheme, mapView, mapsStatus]);
-
-  /**
-   * Apply the My Places checkboxes to the user's own overlays.
+   * Apply the Places panel's checkboxes.
    *
    * A pass of its own, run over what the sync passes above have already built,
    * rather than a filter on what they are handed. Filtering would mean a
-   * checkbox *destroyed* markers and re-created them — which would re-frame the
-   * map on every tick (syncMarkers fits the camera to a batch of new pins),
-   * drop the reveal animation onto rows that were only unhidden, and throw away
+   * checkbox *destroyed* overlays and re-created them — which would re-frame
+   * the map on every tick (syncMarkers fits the camera to a batch of new pins),
+   * replay the reveal animation on rows that were only unhidden, and throw away
    * the traced highlight on whatever was picked. Hiding is meant to be the
    * cheapest thing in the panel and the easiest to take back, so it is one
    * setVisible per overlay and nothing else changes at all.
    *
    * Declared after every sync effect above so it runs after them on the ticks
-   * where both fire — a marker created this tick is hidden in the same tick,
+   * where both fire — an overlay created this tick is hidden in the same tick,
    * never a frame later.
    */
   useEffect(() => {
     if (mapsStatus !== "ready") return;
-    markersRef.current.forEach((marker) => marker.setVisible(mineVisible.pins));
-    cameraMarkersRef.current.forEach((marker) => marker.setVisible(mineVisible.cameras));
-    iconMarkersRef.current.forEach((marker) => marker.setVisible(mineVisible.icons));
-    polygonOverlaysRef.current.forEach((overlay) => overlay.setVisible(mineVisible.polygons));
-    pathOverlaysRef.current.forEach((overlay) => overlay.setVisible(mineVisible.paths));
+    const hide = (id: string) => hiddenIds.has(id);
+    markersRef.current.forEach((marker, id) => marker.setVisible(!hide(id)));
+    cameraMarkersRef.current.forEach((marker, id) => marker.setVisible(!hide(id)));
+    iconMarkersRef.current.forEach((marker, id) => marker.setVisible(!hide(id)));
+    polygonOverlaysRef.current.forEach((overlay, id) => overlay.setVisible(!hide(id)));
+    pathOverlaysRef.current.forEach((overlay, id) => overlay.setVisible(!hide(id)));
     // A route is its line and its two dots — one row in the panel, so all three
-    // go together. The ATR pin standing at its middle is a pin, and follows the
+    // go together. The ATR pin standing at its middle is a pin and follows the
     // Pins row instead: it is a study location that will be exported, and the
     // route under it is a working drawing that will not.
-    routeLinesRef.current.forEach((line) => line.setVisible(mineVisible.routes));
-    routeDotsRef.current.forEach((dot) => dot.setVisible(mineVisible.routes));
+    routeLinesRef.current.forEach((line, id) => line.setVisible(!hide(id)));
+    routeDotsRef.current.forEach((dot, key) => dot.setVisible(!hide(routeIdOfDot(key))));
   }, [
-    mineVisible,
+    hiddenIds,
     mapsStatus,
     // The overlays themselves are not state, so this has to re-run whenever a
-    // sync pass may have added one — a pin dropped while Pins is unticked must
-    // not appear.
+    // sync pass may have added one — a pin dropped while its row is unticked
+    // must not appear.
     pins,
     polygons,
     paths,
@@ -2300,39 +2090,39 @@ export function MapCanvas({
   ]);
 
   /**
-   * Fly to a file that has just been opened.
+   * Fly to a file that has just been uploaded.
    *
-   * Without this an opened file is drawn perfectly and left off-screen, which
-   * from where the analyst is sitting is indistinguishable from an open that did
-   * nothing. Bounded to that one file's own overlays rather than the whole map,
-   * so opening a reference file does not pull the camera off the work in front
-   * of them any further than it has to.
+   * Without this a file is drawn perfectly and left off-screen, which from
+   * where the analyst is sitting is indistinguishable from an upload that did
+   * nothing. Bounded to that file's own overlays rather than the whole map, so
+   * it does not pull the camera off the work in front of them any further than
+   * it has to.
    */
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !fitPlaceId || fitPlaceSignal === 0) return;
+    if (!map || fitItemsSignal === 0 || fitItemIds.length === 0) return;
     const bounds = new google.maps.LatLngBounds();
     let found = false;
-    const prefix = `${fitPlaceId}/`;
     const extend = (position: google.maps.LatLng | null | undefined) => {
       if (!position) return;
       bounds.extend(position);
       found = true;
     };
-    placeMarkersRef.current.forEach((marker, key) => {
-      if (key.startsWith(prefix)) extend(marker.getPosition());
-    });
-    placePolygonsRef.current.forEach((overlay, key) => {
-      if (key.startsWith(prefix)) overlay.getPath().forEach(extend);
-    });
-    placePolylinesRef.current.forEach((overlay, key) => {
-      if (key.startsWith(prefix)) overlay.getPath().forEach(extend);
-    });
+    for (const id of fitItemIds) {
+      const marker =
+        markersRef.current.get(id) ??
+        cameraMarkersRef.current.get(id) ??
+        iconMarkersRef.current.get(id);
+      if (marker) extend(marker.getPosition());
+      polygonOverlaysRef.current.get(id)?.getPath().forEach(extend);
+      pathOverlaysRef.current.get(id)?.getPath().forEach(extend);
+      routeLinesRef.current.get(id)?.getPath().forEach(extend);
+    }
     if (!found) return;
     const north = bounds.getNorthEast();
     const south = bounds.getSouthWest();
-    // A file holding one point has no extent to fit — fitBounds on it would zoom
-    // to the tightest level the tiles go to, which is a rooftop.
+    // A file holding one point has no extent to fit — fitBounds on it would
+    // zoom to the tightest level the tiles go to, which is a rooftop.
     if (north.equals(south)) {
       map.setCenter(north);
       map.setZoom(PIN_FOCUS_ZOOM);
@@ -2340,7 +2130,7 @@ export function MapCanvas({
     }
     map.fitBounds(bounds, 64);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitPlaceId, fitPlaceSignal]);
+  }, [fitItemsSignal]);
 
   // Baking the tints the icons on the map are wearing. Asked for here rather
   // than in the sync above, which has to stay synchronous: the pass runs with
@@ -2923,12 +2713,6 @@ export function MapCanvas({
       overlay.setMap(null);
     });
     referencePointsRef.current = [];
-    // The opened files' overlays carry no listeners at all — they are built
-    // unclickable and undraggable — so taking them off the map is the whole of
-    // the cleanup they need.
-    placeMarkersRef.current.forEach((marker) => marker.setMap(null));
-    placePolygonsRef.current.forEach((overlay) => overlay.setMap(null));
-    placePolylinesRef.current.forEach((overlay) => overlay.setMap(null));
     draftLineRef.current?.setMap(null);
     draftDotsRef.current.forEach((dot) => dot.setMap(null));
     streetViewDotsRef.current.forEach((dot) => dot.setMap(null));

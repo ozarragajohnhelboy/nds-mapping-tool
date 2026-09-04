@@ -570,7 +570,26 @@ export interface MyPlacesDocument {
   paths: MapPath[];
   cameras: MapCamera[];
   icons: MapIcon[];
+  /** Uploaded routes. Kept now, unlike the first cut of this: a route list is a
+   *  file in the panel like any other, and keeping the row while losing the
+   *  routes under it would leave a folder over nothing. */
+  routes: MapRoute[];
   region: string;
+  /**
+   * The file rows kept under My Places — name, and the client ids each one
+   * brought. Folders over the items above, not copies of them, so restoring
+   * puts the same items back under the same names.
+   */
+  files: MyPlacesFile[];
+}
+
+/** One kept file row, as the server stores it. Mirrors places.PlaceFile minus
+ *  `home`, which is implied: everything in this document is under My Places. */
+export interface MyPlacesFile {
+  id: string;
+  name: string;
+  openedAt: number;
+  items: string[];
 }
 
 /** What GET /api/my-places answers. See `saved` — it is not the same question
@@ -892,6 +911,10 @@ export const ROUTE_DOT_COLORS: Record<RouteEndRole, string> = {
  */
 export const routeDotId = (routeId: string, role: RouteEndRole): string =>
   `${routeId}:${role}`;
+
+/** The route back out of one of its dot ids — what lets a pass keyed by dot
+ *  answer a question asked about the route, such as whether it is hidden. */
+export const routeIdOfDot = (dotId: string): string => dotId.split(":")[0];
 
 /** A route's own line. Blue where a path drawn by hand defaults to green: a
  *  path is drawn by hand and is exported, a route is scaffolding and is not, and
