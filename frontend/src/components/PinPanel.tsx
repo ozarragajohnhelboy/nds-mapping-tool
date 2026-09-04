@@ -3,7 +3,9 @@ import { createPortal } from "react-dom";
 import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from "react";
 import type {
   AppConfig,
+  IconShape,
   MapCamera,
+  MapIcon,
   MapRoute,
   OtherPreset,
   Pin,
@@ -12,9 +14,17 @@ import type {
   RouteEnd,
   RouteEndRole,
 } from "../types";
-import { pinAccentHex, ROUTE_DOT_COLORS, ROUTE_LINE_COLOR, routeDotId, TYPE_LABELS } from "../types";
+import {
+  iconTintHex,
+  pinAccentHex,
+  ROUTE_DOT_COLORS,
+  ROUTE_LINE_COLOR,
+  routeDotId,
+  TYPE_LABELS,
+} from "../types";
 import { buildAppNames, buildNames } from "../naming";
 import { panelEntries, type PanelEntry } from "../panelOrder";
+import { IconArt } from "./IconPicker";
 import { PinCard } from "./PinCard";
 import { PinDetails } from "./PinDetails";
 import { PricingDistanceRow } from "./PricingDistanceRow";
@@ -25,6 +35,7 @@ import {
   IconPath,
   IconPin,
   IconPlus,
+  IconSticker,
   IconTrash,
   IconX,
 } from "./icons";
@@ -36,6 +47,12 @@ interface Props {
    *  listed below it, for the one thing about them that is worth editing from a
    *  panel rather than the map: the label they export under. */
   cameras: MapCamera[];
+  /** Google Earth icons placed on the map. Listed beside the cameras and on the
+   *  same terms: not pins, never in the pin list, and here for the one thing
+   *  about them worth editing from a panel — the label they export under. */
+  icons: MapIcon[];
+  /** The icon catalogue, for drawing each placed icon's own artwork on its card. */
+  iconShapes: IconShape[];
   /** Uploaded routes, listed among the pins as the cards they are. A route's
    *  card carries every ATR pin standing on it — the only part of a route that
    *  reaches the export — so those pins have no card of their own: they are
@@ -66,6 +83,9 @@ interface Props {
   onRenameCamera: (id: string, name: string) => void;
   onDeleteCamera: (id: string) => void;
   onCameraFocus: (id: string) => void;
+  onRenameIcon: (id: string, name: string) => void;
+  onDeleteIcon: (id: string) => void;
+  onIconFocus: (id: string) => void;
   /** A card dropped in a new slot, in list positions: a route card carries
    *  every pin standing on it, so this moves cards rather than pins. */
   onMoveEntry: (fromIndex: number, toIndex: number) => void;
@@ -788,10 +808,85 @@ function CameraCard({
   );
 }
 
+/**
+ * One placed icon in the list: the picture it wears, the label it exports
+ * under, and where it stands.
+ *
+ * The label is the only thing here that needs typing. Unlike a camera's it
+ * files the icon under nothing — an icon pairs with no pin — so it is a name
+ * and only a name, which is what somebody reading the file in Google Earth
+ * sees beside the picture.
+ */
+function IconCard({
+  icon,
+  shape,
+  presets,
+  onRename,
+  onDelete,
+  onFocus,
+}: {
+  icon: MapIcon;
+  shape: IconShape | undefined;
+  presets: OtherPreset[];
+  onRename: (name: string) => void;
+  onDelete: () => void;
+  onFocus: () => void;
+}) {
+  return (
+    <div
+      className="camera-card icon-card"
+      data-icon-id={icon.id}
+      title="Click to focus this icon on the map"
+      onClick={(event) => {
+        const target = event.target as HTMLElement;
+        if (!target.closest("button, input, label")) onFocus();
+      }}
+    >
+      <span className="camera-card-icon icon-card-icon">
+        {/* The icon as it is drawn on the map, colour and all — a card showing
+            a generic glyph would leave the list unable to say which of five
+            icons a row is about. A shape the catalogue has since dropped falls
+            back to the tool's own mark rather than a broken image. */}
+        {shape ? (
+          <IconArt path={shape.path} tint={iconTintHex(icon.color, presets)} size={22} />
+        ) : (
+          <IconSticker size={15} />
+        )}
+      </span>
+      <div className="camera-card-body">
+        <input
+          className="camera-name-input"
+          type="text"
+          value={icon.name}
+          aria-label={`Label for ${icon.name}`}
+          title="What this icon is called in the exported file"
+          onChange={(event) => onRename(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+          }}
+        />
+        <small>
+          {icon.lat.toFixed(6)}, {icon.lon.toFixed(6)}
+        </small>
+      </div>
+      <button
+        className="icon-btn icon-btn-danger"
+        title="Remove this icon"
+        aria-label={`Remove ${icon.name}`}
+        onClick={onDelete}
+      >
+        <IconX size={13} />
+      </button>
+    </div>
+  );
+}
+
 export function PinPanel({
   open,
   pins,
   cameras,
+  icons,
+  iconShapes,
   routes,
   region,
   config,
@@ -813,6 +908,9 @@ export function PinPanel({
   onRenameCamera,
   onDeleteCamera,
   onCameraFocus,
+  onRenameIcon,
+  onDeleteIcon,
+  onIconFocus,
   onMoveEntry,
   onMoveRoutePin,
   onCommitNumbers,
@@ -1171,6 +1269,7 @@ export function PinPanel({
               cameras.length > 0
                 ? `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`
                 : null,
+              icons.length > 0 ? `${icons.length} icon${icons.length !== 1 ? "s" : ""}` : null,
               "drag to reorder · click to focus",
             ]
               .filter(Boolean)
@@ -1293,6 +1392,23 @@ export function PinPanel({
             onRename={(name) => onRenameCamera(camera.id, name)}
             onDelete={() => onDeleteCamera(camera.id)}
             onFocus={() => onCameraFocus(camera.id)}
+          />
+        ))}
+        {/* And the icons under those, on the same terms. */}
+        {icons.length > 0 && (
+          <div className="panel-section-label">
+            <IconSticker size={12} /> Icons
+          </div>
+        )}
+        {icons.map((icon) => (
+          <IconCard
+            key={icon.id}
+            icon={icon}
+            shape={iconShapes.find((entry) => entry.key === icon.shape)}
+            presets={config.otherPinPresets}
+            onRename={(name) => onRenameIcon(icon.id, name)}
+            onDelete={() => onDeleteIcon(icon.id)}
+            onFocus={() => onIconFocus(icon.id)}
           />
         ))}
       </div>

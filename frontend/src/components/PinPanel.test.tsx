@@ -12,6 +12,9 @@ const config: AppConfig = {
   defaultFilenameTemplate: "MAP",
   defaultOtherKey: "purple",
   otherPinPresets: [{ key: "purple", label: "Purple", hex: "#8E44AD" }],
+  iconShapes: [],
+  defaultIconShape: "marker-dot",
+  defaultIconColor: "red",
   regions: [],
 };
 
@@ -63,6 +66,8 @@ function panel(overrides: (map: Fixture) => Partial<PanelProps> = () => ({})) {
     open: true,
     pins: [map.first, map.second, map.loose],
     cameras: [],
+    icons: [],
+    iconShapes: [],
     routes: [map.route],
     region,
     config,
@@ -84,6 +89,9 @@ function panel(overrides: (map: Fixture) => Partial<PanelProps> = () => ({})) {
     onRenameCamera: vi.fn(),
     onDeleteCamera: vi.fn(),
     onCameraFocus: vi.fn(),
+    onRenameIcon: vi.fn(),
+    onDeleteIcon: vi.fn(),
+    onIconFocus: vi.fn(),
     onMoveEntry: vi.fn(),
     onMoveRoutePin: vi.fn(),
     onCommitNumbers: vi.fn(),

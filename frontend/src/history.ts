@@ -28,7 +28,7 @@
  * own.
  */
 import { useCallback, useReducer } from "react";
-import type { MapCamera, MapPath, MapPolygon, MapRoute, Pin } from "./types";
+import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
 /** Everything an undoable edit can touch. */
 export interface MapDoc {
@@ -36,6 +36,10 @@ export interface MapDoc {
   polygons: MapPolygon[];
   paths: MapPath[];
   cameras: MapCamera[];
+  /** Google Earth icons placed on the map. In the document, and so in the undo
+   *  history, for the same reason the cameras are: placing, dragging and
+   *  deleting one is an edit somebody will want to take back. */
+  icons: MapIcon[];
   /** Uploaded routes: the dots, the driven line, and which pin stands at the
    *  middle of each. In the document because dragging a dot re-drives a route
    *  and moves that pin, and one undo has to put all three back together — but
@@ -56,6 +60,7 @@ export const EMPTY_DOC: MapDoc = {
   polygons: [],
   paths: [],
   cameras: [],
+  icons: [],
   routes: [],
   region: "",
 };
@@ -175,6 +180,9 @@ export const withPaths = (doc: MapDoc, paths: MapPath[]): MapDoc =>
 
 export const withCameras = (doc: MapDoc, cameras: MapCamera[]): MapDoc =>
   cameras === doc.cameras ? doc : { ...doc, cameras };
+
+export const withIcons = (doc: MapDoc, icons: MapIcon[]): MapDoc =>
+  icons === doc.icons ? doc : { ...doc, icons };
 
 export const withRoutes = (doc: MapDoc, routes: MapRoute[]): MapDoc =>
   routes === doc.routes ? doc : { ...doc, routes };

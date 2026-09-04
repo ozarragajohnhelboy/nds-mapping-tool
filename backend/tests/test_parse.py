@@ -25,7 +25,7 @@ def test_parse_sample_kmz_yields_11_source_pins_and_2_cameras(sample_input_kmz):
     what they are, so they come in as cameras rather than as pins for an analyst
     to classify.
     """
-    pins, _polygons, _paths, cameras, skipped = parse_upload("sample_input.kmz", sample_input_kmz)
+    pins, _polygons, _paths, cameras, _icons, skipped = parse_upload("sample_input.kmz", sample_input_kmz)
     assert len(pins) == 11
     assert skipped == 0
     assert all(p.type == "SOURCE" for p in pins)
@@ -46,7 +46,7 @@ def test_polygon_placemarks_become_display_overlays_not_pins():
         "<coordinates>-73.9,40.6,0 -73.8,40.6,0 -73.8,40.5,0 -73.9,40.6,0</coordinates>"
         "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
     )
-    pins, polygons, _paths, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, polygons, _paths, _cameras, _icons, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert [p.orig_name for p in pins] == ["Pin A"]  # polygon is not a pin
     assert skipped == 0
     assert len(polygons) == 1
@@ -61,7 +61,7 @@ def test_polygon_with_too_few_points_is_dropped():
         "<coordinates>-73.9,40.6,0 -73.8,40.6,0</coordinates>"
         "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
     )
-    _pins, polygons, _paths, _cameras, _skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    _pins, polygons, _paths, _cameras, _icons, _skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert polygons == []
 
 
@@ -79,14 +79,14 @@ def test_a_line_drawn_in_yellow_comes_back_a_yellow_path():
     body = '<Style id="mapPath-ylw"><LineStyle><color>ff00ffff</color></LineStyle></Style>' + (
         LINE_BODY.format(style="<styleUrl>#mapPath-ylw</styleUrl>")
     )
-    _pins, _polygons, paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    _pins, _polygons, paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert [p.color for p in paths] == ["ylw"]
 
 
 def test_an_inline_line_style_is_read_the_same_as_a_shared_one():
     style = "<Style><LineStyle><color>7fad448e</color></LineStyle></Style>"
     body = LINE_BODY.format(style=style)
-    _pins, _polygons, paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    _pins, _polygons, paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     # Alpha is ignored: a half-transparent purple is still purple.
     assert [p.color for p in paths] == ["purple"]
 
@@ -97,18 +97,18 @@ def test_a_style_map_carries_a_line_color_the_way_it_carries_an_icon():
         '<StyleMap id="lineMap"><Pair><key>normal</key><styleUrl>#normalLine</styleUrl></Pair>'
         "</StyleMap>" + LINE_BODY.format(style="<styleUrl>#lineMap</styleUrl>")
     )
-    _pins, _polygons, paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    _pins, _polygons, paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert [p.color for p in paths] == ["red"]
 
 
 def test_a_line_in_a_color_the_palette_has_no_name_for_arrives_green():
     body = LINE_BODY.format(style="<Style><LineStyle><color>ffe07f3f</color></LineStyle></Style>")
-    _pins, _polygons, paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    _pins, _polygons, paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert [p.color for p in paths] == ["grn"]
 
 
 def test_a_line_with_no_style_at_all_arrives_green():
-    _pins, _polygons, paths, _cameras, _ = parse_kml_text(
+    _pins, _polygons, paths, _cameras, _icons, _ = parse_kml_text(
         KML_TEMPLATE.format(body=LINE_BODY.format(style=""))
     )
     assert [p.color for p in paths] == ["grn"]
@@ -116,7 +116,7 @@ def test_a_line_with_no_style_at_all_arrives_green():
 
 def test_nameless_placemark_defaults_to_pin():
     body = "<Placemark><Point><coordinates>-73.9,40.6</coordinates></Point></Placemark>"
-    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].orig_name == "Pin"
     assert (pins[0].lon, pins[0].lat) == (-73.9, 40.6)
 
@@ -134,7 +134,7 @@ def test_older_app_export_recovers_types_names_fields_and_color():
         '</Point></Placemark>'
     )
 
-    pins, _polygons, _paths, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _icons, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
 
     assert skipped == 0
     assert [pin.type for pin in pins] == ["TMC", "ATR", "OTHER"]
@@ -152,7 +152,7 @@ def test_unrecognized_external_kml_arrives_unclassified():
         '<Placemark><name>ATR-999</name><styleUrl>#some-red-style</styleUrl>'
         '<Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark>'
     )
-    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].type == "SOURCE"
     assert pins[0].orig_name == "ATR-999"
 
@@ -179,7 +179,7 @@ CLIENT_KML = """<?xml version="1.0" encoding="UTF-8"?>
 
 
 def test_client_kml_keeps_names_colors_folders_and_descriptions():
-    pins, _polygons, _paths, _cameras, skipped = parse_kml_text(CLIENT_KML)
+    pins, _polygons, _paths, _cameras, _icons, skipped = parse_kml_text(CLIENT_KML)
 
     assert skipped == 0
     assert [p.type for p in pins] == ["SOURCE", "SOURCE"]
@@ -203,7 +203,7 @@ def test_folder_name_containing_a_slash_stays_one_level():
         "<Placemark><name>A</name><Point><coordinates>-73.9,40.6,0</coordinates>"
         "</Point></Placemark></Folder>"
     )
-    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].source_folder == ["Counts due 7/9/26"]
 
 
@@ -212,7 +212,7 @@ def test_unnamed_folder_does_not_borrow_a_placemark_name():
         "<Folder><Placemark><name>A</name>"
         "<Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark></Folder>"
     )
-    pins, _polygons, _paths, _cameras, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert pins[0].source_folder == []
 
 
@@ -221,7 +221,7 @@ def test_malformed_coordinates_are_skipped_and_counted():
         "<Placemark><Point><coordinates>not,numbers</coordinates></Point></Placemark>"
         "<Placemark><Point><coordinates>-73.9,40.6,0</coordinates></Point></Placemark>"
     )
-    pins, _polygons, _paths, _cameras, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
+    pins, _polygons, _paths, _cameras, _icons, skipped = parse_kml_text(KML_TEMPLATE.format(body=body))
     assert len(pins) == 1
     assert skipped == 1
 
@@ -756,3 +756,104 @@ def test_parse_route_file_routes_both_spreadsheet_kinds_by_extension():
     assert parse_route_file("routes.xlsx", make_route_xlsx())[0].beginning.city == "Hyde Park"
     with pytest.raises(ParseError, match="route file type"):
         parse_route_file("routes.txt", ROUTE_CSV)
+
+
+# ── Icons placed in Google Earth Pro ────────────────────────────────────────
+# None of the files below came from the app: they are what Google Earth writes
+# when somebody picks an icon out of its own Icon picker. Reading them back as
+# icons is what stops a client's annotated map arriving here as a field of
+# unclassified pushpins.
+
+ICON_STYLE = (
+    '<Style id="s"><IconStyle><color>{color}</color><scale>1.1</scale>'
+    "<Icon><href>{href}</href></Icon></IconStyle></Style>"
+)
+ICON_PLACEMARK = (
+    "<Placemark><name>{name}</name><styleUrl>#s</styleUrl>"
+    "<Point><coordinates>-73.5,40.5,0</coordinates></Point></Placemark>"
+)
+
+
+def _earth_icon_kml(href, color="ffffffff", name="Parking"):
+    return KML_TEMPLATE.format(
+        body=ICON_STYLE.format(color=color, href=href)
+        + ICON_PLACEMARK.format(name=name)
+    )
+
+
+def test_a_stock_icon_placed_in_google_earth_comes_in_as_an_icon():
+    body = _earth_icon_kml("http://maps.google.com/mapfiles/kml/shapes/parking_lot.png")
+    pins, _polygons, _paths, _cameras, icons, skipped = parse_kml_text(body)
+    assert skipped == 0
+    assert pins == []
+    assert [(i.name, i.shape, i.color) for i in icons] == [("Parking", "parking", "wht")]
+    assert (icons[0].lat, icons[0].lon) == (40.5, -73.5)
+
+
+def test_an_icons_color_is_read_off_the_style_that_tints_it():
+    body = _earth_icon_kml(
+        "http://maps.google.com/mapfiles/kml/shapes/man.png", color="ff0000ff"
+    )
+    _pins, _polygons, _paths, _cameras, icons, _skipped = parse_kml_text(body)
+    assert (icons[0].shape, icons[0].color) == ("man", "red")
+
+
+def test_an_icon_served_over_https_is_the_same_icon():
+    """The app draws https and the export writes http; a file may hold either."""
+    body = _earth_icon_kml("https://maps.google.com/mapfiles/kml/shapes/man.png")
+    _pins, _polygons, _paths, _cameras, icons, _skipped = parse_kml_text(body)
+    assert icons[0].shape == "man"
+
+
+def test_a_color_google_earth_mixed_by_hand_falls_back_to_leaving_it_alone():
+    """White is the one value that shows the artwork as its designer drew it."""
+    body = _earth_icon_kml(
+        "http://maps.google.com/mapfiles/kml/shapes/man.png", color="ff123456"
+    )
+    _pins, _polygons, _paths, _cameras, icons, _skipped = parse_kml_text(body)
+    assert icons[0].color == "wht"
+
+
+def test_the_movie_camera_is_still_a_camera_and_not_an_icon():
+    """It is one of Google Earth's shapes too — cameras are the closer read."""
+    body = _earth_icon_kml("http://maps.google.com/mapfiles/kml/shapes/movies.png")
+    _pins, _polygons, _paths, cameras, icons, _skipped = parse_kml_text(body)
+    assert len(cameras) == 1
+    assert icons == []
+
+
+def test_a_pushpin_is_still_a_pin_and_not_an_icon():
+    """The pushpins are a client's study locations, not their annotations."""
+    body = _earth_icon_kml("http://maps.google.com/mapfiles/kml/pushpin/red-pushpin.png")
+    pins, _polygons, _paths, _cameras, icons, _skipped = parse_kml_text(body)
+    assert icons == []
+    assert len(pins) == 1
+    assert pins[0].type == "SOURCE"
+    assert pins[0].source_color_key == "red"
+
+
+def test_an_icon_keeps_the_folder_it_was_filed_in():
+    inner = ICON_STYLE.format(
+        color="ffffffff", href="http://maps.google.com/mapfiles/kml/shapes/man.png"
+    ) + "<Folder><name>Field notes</name>" + ICON_PLACEMARK.format(name="Flagger") + "</Folder>"
+    _pins, _polygons, _paths, _cameras, icons, _skipped = parse_kml_text(
+        KML_TEMPLATE.format(body=inner)
+    )
+    assert icons[0].source_folder == ["Field notes"]
+
+
+def test_an_icon_style_reached_through_a_stylemap_is_still_read():
+    """Google Earth writes a normal/highlight pair far more often than a Style."""
+    body = (
+        ICON_STYLE.format(
+            color="ff00ff00", href="http://maps.google.com/mapfiles/kml/shapes/man.png"
+        )
+        + '<StyleMap id="m"><Pair><key>normal</key><styleUrl>#s</styleUrl></Pair>'
+        "</StyleMap>"
+        "<Placemark><name>Flagger</name><styleUrl>#m</styleUrl>"
+        "<Point><coordinates>-73.5,40.5,0</coordinates></Point></Placemark>"
+    )
+    _pins, _polygons, _paths, _cameras, icons, _skipped = parse_kml_text(
+        KML_TEMPLATE.format(body=body)
+    )
+    assert [(i.shape, i.color) for i in icons] == [("man", "grn")]

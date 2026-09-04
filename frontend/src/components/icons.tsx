@@ -77,6 +77,19 @@ export const IconCamera = (p: IconProps) =>
     p,
   );
 
+/** A sticker: the tool that stamps one of Google Earth's own icons onto the
+ *  map. A star inside a rounded tile rather than another pin outline — the pin
+ *  tool and the camera tool already take those shapes, and this one is about
+ *  the picture being stamped, not the point underneath it. */
+export const IconSticker = (p: IconProps) =>
+  base(
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="4" />
+      <path d="M12 7.6l1.42 2.88 3.18.46-2.3 2.24.54 3.17L12 14.85l-2.84 1.5.54-3.17-2.3-2.24 3.18-.46Z" />
+    </>,
+    p,
+  );
+
 export const IconSearch = (p: IconProps) =>
   base(
     <>

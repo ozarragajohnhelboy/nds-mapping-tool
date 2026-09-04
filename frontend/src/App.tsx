@@ -12,6 +12,7 @@ import {
 import {
   useMapHistory,
   withCameras,
+  withIcons,
   withPaths,
   withPins,
   withPolygons,
@@ -58,6 +59,7 @@ import type {
   CurrentUser,
   LatLon,
   MapCamera,
+  MapIcon,
   MapRoute,
   PathColor,
   PendingPlace,
@@ -72,7 +74,9 @@ import type {
 } from "./types";
 import {
   DEFAULT_PATH_COLOR,
+  iconTintHex,
   newCamera,
+  newIcon,
   newPath,
   newPin,
   newPolygon,
@@ -84,6 +88,7 @@ import {
   retypePin,
   TYPE_LABELS,
   withCameraClientId,
+  withIconClientId,
   withClientId,
   withPathClientId,
   withPolygonClientId,
@@ -99,6 +104,7 @@ import {
   type DirectionsPoint,
 } from "./components/MapContextMenu";
 import { MapCanvas } from "./components/MapCanvas";
+import { IconArt, IconPicker } from "./components/IconPicker";
 import { MapToolsMenu, type MapTool } from "./components/MapToolsMenu";
 import { PinPanel } from "./components/PinPanel";
 import { SearchPanel } from "./components/SearchPanel";
@@ -126,6 +132,7 @@ import {
   IconRotateCw,
   IconRuler,
   IconSpinner,
+  IconSticker,
   IconTag,
   IconTerrain,
   IconTrash,
@@ -657,6 +664,28 @@ export function cameraFor(
   return { name: `CAM-${pad(highest + 1)}`, pinId: "" };
 }
 
+/**
+ * What a freshly placed icon is called: its shape's own name and a number.
+ *
+ * Numbered per shape rather than across the lot, because that is the count
+ * somebody reading the file wants — "Car 3" of the cars, not the third thing
+ * placed. Counted above the highest already worn rather than off the length of
+ * the list, for the reason CAM names are: two icons sharing a name would be a
+ * real ambiguity in Google Earth, and counting would produce one the moment an
+ * icon in the middle of the run is deleted.
+ *
+ * Unlike a camera's, this number files the icon under nothing. It is a label,
+ * and typing over it in the location list costs nothing but the label.
+ */
+export function nextIconName(label: string, icons: MapIcon[]): string {
+  const pattern = new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} (\\d+)$`);
+  const highest = icons.reduce((top, icon) => {
+    const match = pattern.exec(icon.name.trim());
+    return match ? Math.max(top, parseInt(match[1], 10)) : top;
+  }, 0);
+  return `${label} ${highest + 1}`;
+}
+
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -684,7 +713,7 @@ export default function App() {
   // back. Anything that changes them goes through `commit` (see history.ts)
   // rather than a setter.
   const { doc, commit, updateQuietly, undo, redo, undoLabel, redoLabel } = useMapHistory();
-  const { pins, polygons, paths, cameras, routes, region } = doc;
+  const { pins, polygons, paths, cameras, icons, routes, region } = doc;
   // What is picked out on the map, and so what Delete/Backspace acts on. Only
   // ever one of the three at a time — clicking any of them drops the others —
   // so the key never has to guess which was meant.
@@ -692,6 +721,7 @@ export default function App() {
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const [selectedCameraId, setSelectedCameraId] = useState<string | null>(null);
+  const [selectedIconId, setSelectedIconId] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
 
   // The national pricing map: a reference backdrop, not part of the document
@@ -772,6 +802,20 @@ export default function App() {
   const [pathColor, setPathColor] = useState<PathColor>(DEFAULT_PATH_COLOR);
   // Add-camera mode: while on, a map click places a camera marker at that spot.
   const [cameraMode, setCameraMode] = useState(false);
+  // Add-icon mode: while on, a map click places the armed icon at that spot.
+  const [iconMode, setIconMode] = useState(false);
+  // Which icon the tool is armed with — a shape out of Google Earth's catalogue
+  // and a colour out of the app's palette. Held for the session for the reason
+  // the path colour above is: several of one icon is the ordinary case, and
+  // reopening the picker for each of them would be the tool getting in the way.
+  // Seeded from the config so the first one placed is a recognizable placemark
+  // rather than whatever happens to sort first.
+  const [iconShape, setIconShape] = useState("");
+  const [iconColor, setIconColor] = useState("");
+  // The Icon dialog. Opened from the tool row, and the only way the two above
+  // are chosen — picking an icon and picking its colour are one decision, so
+  // they are made in one place.
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
   /**
    * The directions menu, while it is open: what was right-clicked and where.
    *
@@ -1000,9 +1044,13 @@ export default function App() {
   // search pick) and drops whatever is picked. The modes are mutually exclusive
   // — turning one on clears the others so the map only ever has one click
   // behaviour bound.
-  const anyMapMode = dropMode || drawMode || pathMode || cameraMode;
+  const anyMapMode = dropMode || drawMode || pathMode || cameraMode || iconMode;
   const anyMapSelection =
-    selectedPolygonId || selectedPinId || selectedPathId || selectedCameraId;
+    selectedPolygonId ||
+    selectedPinId ||
+    selectedPathId ||
+    selectedCameraId ||
+    selectedIconId;
   useEffect(() => {
     // A half-named drive is backed out of the same way an armed tool is, so Esc
     // has to be listening whenever one is waiting — even with nothing picked
@@ -1016,11 +1064,13 @@ export default function App() {
         setDrawMode(false);
         setPathMode(false);
         setCameraMode(false);
+        setIconMode(false);
         setPendingEnd(null);
         setSelectedPolygonId(null);
         setSelectedPinId(null);
         setSelectedPathId(null);
         setSelectedCameraId(null);
+        setSelectedIconId(null);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1091,7 +1141,7 @@ export default function App() {
   // grew a line per pair, and the next thing the map can hold would grow four
   // more.
   const selectOnly = (
-    kind: "pin" | "polygon" | "path" | "camera" | null,
+    kind: "pin" | "polygon" | "path" | "camera" | "icon" | null,
     id: string | null,
   ) => {
     const only = (mine: typeof kind) => (kind === mine ? id : null);
@@ -1099,6 +1149,7 @@ export default function App() {
     setSelectedPolygonId(only("polygon"));
     setSelectedPathId(only("path"));
     setSelectedCameraId(only("camera"));
+    setSelectedIconId(only("icon"));
   };
 
   const clearMapSelection = () => selectOnly(null, null);
@@ -1106,6 +1157,7 @@ export default function App() {
   const selectPolygon = (id: string | null) => selectOnly(id ? "polygon" : null, id);
   const selectPath = (id: string | null) => selectOnly(id ? "path" : null, id);
   const selectCamera = (id: string | null) => selectOnly(id ? "camera" : null, id);
+  const selectIcon = (id: string | null) => selectOnly(id ? "icon" : null, id);
 
   // Areas stop taking clicks while placing or drawing, so a pick made before a
   // mode would be stranded — drop it as the mode comes on, pin and camera
@@ -1116,11 +1168,12 @@ export default function App() {
   // Asking for directions is not among them — it is a right-click, which takes
   // nothing away from a left-click and so needs no mode to be entered. A drive
   // half named survives a tool being armed for the same reason.
-  const armMode = (mode: "drop" | "draw" | "path" | "camera") => {
+  const armMode = (mode: "drop" | "draw" | "path" | "camera" | "icon") => {
     setDropMode((on) => mode === "drop" && !on);
     setDrawMode((on) => mode === "draw" && !on);
     setPathMode((on) => mode === "path" && !on);
     setCameraMode((on) => mode === "camera" && !on);
+    setIconMode((on) => mode === "icon" && !on);
     clearMapSelection();
   };
   const toggleDropMode = () => armMode("drop");
@@ -1251,6 +1304,10 @@ export default function App() {
     );
   }, [cameras]);
 
+  useEffect(() => {
+    setSelectedIconId((prev) => (prev && !icons.some((i) => i.id === prev) ? null : prev));
+  }, [icons]);
+
   if (!config) {
     return (
       <div className="boot-screen">
@@ -1284,6 +1341,16 @@ export default function App() {
   const regionInfo = config.regions.find((r) => r.key === region) ?? null;
   const counts = countByType(pins);
   const names = buildNames(pins);
+
+  // What the icon tool is armed with. Falls back to the catalogue's own default
+  // rather than being seeded into state on config arriving: there is nothing to
+  // keep in step this way, and the tool is armed and ready before the picker has
+  // ever been opened.
+  const armedShape =
+    config.iconShapes.find((s) => s.key === (iconShape || config.defaultIconShape)) ??
+    config.iconShapes[0] ??
+    null;
+  const armedColor = iconColor || config.defaultIconColor;
 
   /**
    * The Layers panel: Google's map, not ours.
@@ -1382,7 +1449,11 @@ export default function App() {
   // carrying only cameras — a job that is nothing but equipment placements — is
   // still a map worth a KMZ, so they unlock the export the same way pins do.
   const mapHasContent =
-    pins.length > 0 || cameras.length > 0 || polygons.length > 0 || paths.length > 0;
+    pins.length > 0 ||
+    cameras.length > 0 ||
+    icons.length > 0 ||
+    polygons.length > 0 ||
+    paths.length > 0;
   const userLabel = currentUser?.displayName || currentUser?.samAccountName || "";
 
   // Live count of ticked pins (ignores any ids left over from a just-removed pin).
@@ -2235,6 +2306,82 @@ export default function App() {
     toast("success", "Camera placed where you're standing.");
   };
 
+  // ── Icon operations ─────────────────────────────────────────────────
+  // An icon says what is at a spot rather than being a study location, so like a
+  // camera it never enters the pin list: it is placed, nudged, renamed and
+  // removed on the map, and carried into the export as a point placemark
+  // wearing Google Earth's own artwork in the colour it was placed in.
+  const addIconAt = (lat: number, lon: number) => {
+    if (mapsStatus !== "ready" || !armedShape) return;
+    // Built out here rather than inside the commit, which has to stay pure to be
+    // replayable — the id comes from a random uuid.
+    const placed = newIcon(lat, lon, nextIconName(armedShape.label, icons), armedShape.key, armedColor);
+    commit(`adding ${placed.name}`, (d) => ({ ...d, icons: [...d.icons, placed] }));
+    // The drawer opens the way it does for a dropped pin or camera: the name is
+    // what tells one icon from another once the file is open in Google Earth,
+    // and the list is where it can be read and changed.
+    setPanelOpen(true);
+    // Left unpicked, as everything else placed on the map is — picking is what
+    // arms Delete, and placing something is not asking to delete it.
+  };
+
+  // Dragged across the map. Positions arrive every frame, so they coalesce into
+  // the one step the gesture deserves.
+  const moveIcon = (id: string, lat: number, lon: number) => {
+    const name = icons.find((i) => i.id === id)?.name ?? "the icon";
+    commit(
+      `moving ${name}`,
+      (d) => withIcons(d, d.icons.map((i) => (i.id === id ? { ...i, lat, lon } : i))),
+      { coalesceKey: `icon:${id}`, coalesceWindowMs: 1200 },
+    );
+  };
+
+  const removeIcon = (id: string) => {
+    commit(`deleting ${icons.find((i) => i.id === id)?.name ?? "the icon"}`, (d) =>
+      withIcons(d, d.icons.filter((i) => i.id !== id)),
+    );
+  };
+
+  // Deleting one from the location list, which announces itself the way deleting
+  // a pin from that list does. `removeIcon` stays quiet because the map's Delete
+  // key shares it and does its own announcing.
+  const deleteIconFromList = (id: string) => {
+    const name = icons.find((i) => i.id === id)?.name ?? "the icon";
+    removeIcon(id);
+    toast("info", `Deleted ${name}.`);
+  };
+
+  // The label, edited in the location list. Free text and nothing more: unlike a
+  // camera's, an icon's name files it under nothing on export, so there is no
+  // pairing here for a typed number to steer.
+  const renameIcon = (id: string, name: string) => {
+    commit(
+      `renaming ${icons.find((i) => i.id === id)?.name ?? "the icon"}`,
+      (d) => withIcons(d, d.icons.map((i) => (i.id === id ? { ...i, name } : i))),
+      { coalesceKey: `icon-name:${id}` },
+    );
+  };
+
+  /** Place the armed icon from inside Street View, where click-to-place cannot
+   *  work — the panorama covers the map, so no click ever reaches it. */
+  const addIconAtStreetView = () => {
+    const position = mapInstanceRef.current?.getStreetView().getPosition();
+    if (!position) {
+      toast("error", "Street View hasn't settled on a position yet.");
+      return;
+    }
+    addIconAt(position.lat(), position.lng());
+    toast("success", `${armedShape?.label ?? "Icon"} placed where you're standing.`);
+  };
+
+  /** Take what the picker chose, and arm the tool with it. */
+  const pickIcon = (shape: string, color: string) => {
+    setIconShape(shape);
+    setIconColor(color);
+    setIconPickerOpen(false);
+    if (!iconMode) armMode("icon");
+  };
+
   // Everything on the map is deleted one at a time: click it to pick it out,
   // then press Delete. Right-clicking an area's fill or a path's line removes
   // it outright, without the pick step.
@@ -2242,12 +2389,17 @@ export default function App() {
   const selectedPin = pins.find((p) => p.id === selectedPinId) ?? null;
   const selectedPath = paths.find((p) => p.id === selectedPathId) ?? null;
   const selectedCamera = cameras.find((c) => c.id === selectedCameraId) ?? null;
+  const selectedIcon = icons.find((i) => i.id === selectedIconId) ?? null;
   // What the delete control names. A pin's export name ("TMC-001") identifies it
   // far more compactly than its address would; areas, paths and cameras already
   // have a short label of their own. Null is the whole "nothing is picked" signal.
   const mapSelectionLabel = selectedPin
     ? names[pins.findIndex((p) => p.id === selectedPin.id)]
-    : (selectedPolygon?.name ?? selectedPath?.name ?? selectedCamera?.name ?? null);
+    : (selectedPolygon?.name ??
+      selectedPath?.name ??
+      selectedCamera?.name ??
+      selectedIcon?.name ??
+      null);
 
   // The one delete path: the toolbar button and the Delete key both come here,
   // so the two can never drift apart on what "the selection" means.
@@ -2261,7 +2413,8 @@ export default function App() {
     const picked =
       (selectedPolygon && { shape: selectedPolygon, remove: removePolygon }) ||
       (selectedPath && { shape: selectedPath, remove: removePath }) ||
-      (selectedCamera && { shape: selectedCamera, remove: removeCamera });
+      (selectedCamera && { shape: selectedCamera, remove: removeCamera }) ||
+      (selectedIcon && { shape: selectedIcon, remove: removeIcon });
     if (!picked) return;
     picked.remove(picked.shape.id);
     toast("info", `Deleted ${picked.shape.name}.`);
@@ -2475,6 +2628,7 @@ export default function App() {
       polygons.length > 0 && `${polygons.length} area${polygons.length !== 1 ? "s" : ""}`,
       paths.length > 0 && `${paths.length} path${paths.length !== 1 ? "s" : ""}`,
       cameras.length > 0 && `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`,
+      icons.length > 0 && `${icons.length} icon${icons.length !== 1 ? "s" : ""}`,
       routes.length > 0 && `${routes.length} route${routes.length !== 1 ? "s" : ""}`,
     ].filter((part): part is string => Boolean(part));
     setConfirm({
@@ -2489,6 +2643,7 @@ export default function App() {
           polygons: [],
           paths: [],
           cameras: [],
+          icons: [],
           routes: [],
         }));
         setUploadState(IDLE_UPLOAD);
@@ -2528,6 +2683,7 @@ export default function App() {
       const replacing = [
         pins.length > 0 && `${pins.length} pin${pins.length !== 1 ? "s" : ""}`,
         cameras.length > 0 && `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`,
+        icons.length > 0 && `${icons.length} icon${icons.length !== 1 ? "s" : ""}`,
         routes.length > 0 && `${routes.length} route${routes.length !== 1 ? "s" : ""}`,
       ].filter((part): part is string => Boolean(part));
       if (replacing.length > 0) {
@@ -2563,6 +2719,7 @@ export default function App() {
       const loadedPolygons = (result.polygons ?? []).map(withPolygonClientId);
       const loadedPaths = (result.paths ?? []).map(withPathClientId);
       const loadedCameras = (result.cameras ?? []).map(withCameraClientId);
+      const loadedIcons = (result.icons ?? []).map(withIconClientId);
       // One step for the whole import, so an accidental replace is one undo
       // away from the work it landed on top of.
       commit(`importing ${file.name}`, (d) => ({
@@ -2571,6 +2728,7 @@ export default function App() {
         polygons: loadedPolygons,
         paths: loadedPaths,
         cameras: loadedCameras,
+        icons: loadedIcons,
         // Routes go with the rest: they are working drawings for a pair of
         // uploaded lists, and a KMZ carries nothing that could rebuild them.
         routes: [],
@@ -2587,6 +2745,7 @@ export default function App() {
         count(loadedPolygons.length, "area"),
         count(loadedPaths.length, "path"),
         count(loadedCameras.length, "camera"),
+        count(loadedIcons.length, "icon"),
       ]
         .filter((part): part is string => Boolean(part))
         .join(", ");
@@ -2900,8 +3059,16 @@ export default function App() {
       // reproduce sticky numbers or gaps on its own.
       const finalNames = buildNames(pins);
       const named = pins.map((p, i) => ({ ...p, nameOverride: finalNames[i] }));
-      // Areas, paths and cameras are all preserved verbatim in the export.
-      const blob = await generateKmz(named, polygons, paths, cameras, region, outName);
+      // Areas, paths, cameras and icons are all preserved verbatim in the export.
+      const blob = await generateKmz(
+        named,
+        polygons,
+        paths,
+        cameras,
+        icons,
+        region,
+        outName,
+      );
       downloadBlob(blob, `${outName}.kmz`);
       // What went into the file. The study counts are the headline, but a map
       // exported with no pins at all would otherwise report "0 TMC, 0 ATR" and
@@ -2913,6 +3080,7 @@ export default function App() {
         paths.length > 0 && `${paths.length} path${paths.length !== 1 ? "s" : ""}`,
         cameras.length > 0 &&
           `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`,
+        icons.length > 0 && `${icons.length} icon${icons.length !== 1 ? "s" : ""}`,
       ].filter((part): part is string => Boolean(part));
       // Areas are not normally worth naming — they accompany the pins rather
       // than being the point — but a file of nothing else needs saying.
@@ -2934,6 +3102,15 @@ export default function App() {
   const pathColorLabel =
     config.otherPinPresets.find((preset) => preset.key === pathColor)?.label.toLowerCase() ??
     pathColor;
+
+  // And the armed icon by name — "red car", the two halves of the choice in the
+  // order somebody would say them.
+  const armedIconColorLabel =
+    config.otherPinPresets.find((preset) => preset.key === armedColor)?.label.toLowerCase() ??
+    armedColor;
+  const armedIconLabel = armedShape
+    ? `${armedIconColorLabel} ${armedShape.label.toLowerCase()}`
+    : "icon";
 
   // Everything the toolbar's tool menu offers. Adding a tool later — draw path,
   // measure — is one more entry here; the menu renders whatever it is given.
@@ -3010,6 +3187,29 @@ export default function App() {
       active: streetViewOpen ? undefined : cameraMode,
       disabled: mapsStatus !== "ready",
       onSelect: streetViewOpen ? addCameraAtStreetView : toggleCameraMode,
+    },
+    {
+      id: "add-icon",
+      label: streetViewOpen ? "Icon here" : "Add icon",
+      activeLabel: `Click map to place ${armedIconLabel}`,
+      description: streetViewOpen
+        ? `Place the ${armedIconLabel} at the spot you're standing in`
+        : iconMode
+          ? `Click the map to place the ${armedIconLabel} — press Esc to stop`
+          : "Pick an icon and a colour, then click the map",
+      icon: <IconSticker size={14} />,
+      active: streetViewOpen ? undefined : iconMode,
+      disabled: mapsStatus !== "ready" || config.iconShapes.length === 0,
+      // The row opens the picker rather than arming straight away: which icon
+      // and what colour is the whole of this tool, and arming without asking
+      // would mean placing last week's choice by accident. Once armed it
+      // toggles, so a second visit to the row is the way back out — the same
+      // press that turns any other tool off.
+      onSelect: streetViewOpen
+        ? addIconAtStreetView
+        : iconMode
+          ? () => setIconMode(false)
+          : () => setIconPickerOpen(true),
     },
     // No measure tool. Directions are asked for by right-clicking the place
     // they are about — see MapContextMenu — which needs no row here, because
@@ -3401,6 +3601,8 @@ export default function App() {
               polygons={polygons}
               paths={paths}
               cameras={cameras}
+              icons={icons}
+              iconShapes={config.iconShapes}
               routes={routes}
               referenceLayer={pricingMap}
               showReferenceLayer={pricingMapOn}
@@ -3417,6 +3619,7 @@ export default function App() {
               pathMode={pathMode}
               pathColor={pathColor}
               cameraMode={cameraMode}
+              iconMode={iconMode}
               sidebarCollapsed={sidebarIsCollapsed}
               panelOpen={panelOpen}
               hoveredPinId={hoveredPinId}
@@ -3472,6 +3675,10 @@ export default function App() {
                 // the click that places it also disarms the mode.
                 setCameraMode(false);
               }}
+              onIconAdd={(lat, lon) => {
+                addIconAt(lat, lon);
+                setIconMode(false);
+              }}
               onDrawFinish={() => {
                 // Whichever trace was running is the one that just finished —
                 // only ever one is armed.
@@ -3490,6 +3697,9 @@ export default function App() {
               onCameraDragged={moveCamera}
               onCameraSelect={selectCamera}
               selectedCameraId={selectedCameraId}
+              onIconDragged={moveIcon}
+              onIconSelect={selectIcon}
+              selectedIconId={selectedIconId}
               // A half-named drive deliberately survives this. Clearing the pick
               // is how you get a clean look at the map, and needing to pan or
               // deselect between the two right-clicks is ordinary — Esc is the
@@ -3506,6 +3716,7 @@ export default function App() {
                   setDrawMode(false);
                   setPathMode(false);
                   setCameraMode(false);
+                  setIconMode(false);
                 } else {
                   stopStreetViewTrace();
                 }
@@ -3556,6 +3767,11 @@ export default function App() {
               {cameras.length > 0 && (
                 <span className="chip">
                   <i className="dot dot-camera" /> Cameras <b>{cameras.length}</b>
+                </span>
+              )}
+              {icons.length > 0 && (
+                <span className="chip">
+                  <i className="dot dot-icon" /> Icons <b>{icons.length}</b>
                 </span>
               )}
               {/* Counted, but marked as what it is: routes are the working
@@ -3614,6 +3830,26 @@ export default function App() {
               </div>
             )}
 
+            {iconMode && armedShape && (
+              <div className="map-drop-hint" role="status">
+                {/* The icon itself, in its own colour: the pill that says one is
+                    armed may as well be the one thing that shows which. */}
+                <span className="hint-swatch">
+                  <IconArt
+                    path={armedShape.path}
+                    tint={iconTintHex(armedColor, config.otherPinPresets)}
+                    size={18}
+                  />
+                </span>
+                {/* No "change icon" control in here: the pill is deliberately
+                    click-through, so a drop aimed at the bottom of the map is
+                    never swallowed by it. Reopening the picker is the tool row,
+                    which is where it was opened from. */}
+                <span>Click anywhere on the map to place the {armedIconLabel}</span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
+
             {/* Half a drive, waiting for its other end. The one pill that names
                 its subject: the right-click that completes this is going to be
                 made somewhere else on the map, possibly after a pan, and by
@@ -3642,6 +3878,8 @@ export default function App() {
                   <IconPin size={14} />
                 ) : selectedCamera ? (
                   <IconCamera size={14} />
+                ) : selectedIcon ? (
+                  <IconSticker size={14} />
                 ) : selectedPath ? (
                   <IconPath size={14} />
                 ) : (
@@ -3794,6 +4032,8 @@ export default function App() {
               open={panelOpen}
               pins={pins}
               cameras={cameras}
+              icons={icons}
+              iconShapes={config.iconShapes}
               routes={routes}
               region={regionInfo}
               config={config}
@@ -3819,6 +4059,11 @@ export default function App() {
               onRouteDotFocus={focusPin}
               onRenameCamera={renameCamera}
               onDeleteCamera={deleteCameraFromList}
+              onRenameIcon={renameIcon}
+              onDeleteIcon={deleteIconFromList}
+              // Marker ids are one namespace across pins, cameras and icons, so
+              // the same pan-and-pulse serves a click on any of their cards.
+              onIconFocus={focusPin}
               // The map focus machinery is keyed by marker id, and a camera's is
               // as good as a pin's — so the same pan-and-pulse serves both.
               onCameraFocus={focusPin}
@@ -3844,6 +4089,15 @@ export default function App() {
         </main>
       </div>
 
+      <IconPicker
+        open={iconPickerOpen}
+        shapes={config.iconShapes}
+        presets={config.otherPinPresets}
+        shape={armedShape?.key ?? ""}
+        color={armedColor}
+        onPick={pickIcon}
+        onClose={() => setIconPickerOpen(false)}
+      />
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
     </div>

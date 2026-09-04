@@ -4,8 +4,10 @@ import type { LayerState } from "../layers";
 import { buildNames } from "../naming";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type {
+  IconShape,
   LatLon,
   MapCamera,
+  MapIcon,
   MapPath,
   MapPolygon,
   MapRoute,
@@ -19,6 +21,8 @@ import type {
 import {
   CAMERA_ICON_URL,
   DEFAULT_PATH_COLOR,
+  iconShapeUrl,
+  iconTintHex,
   pathLineHex,
   pinIconUrl,
   ROUTE_DOT_COLORS,
@@ -39,6 +43,10 @@ interface Props {
   paths: MapPath[];
   /** Camera markers: placed on the map or parsed from an upload. */
   cameras: MapCamera[];
+  /** Google Earth icons: placed on the map or parsed from an upload. */
+  icons: MapIcon[];
+  /** The icon catalogue, for turning a placed icon's shape key into artwork. */
+  iconShapes: IconShape[];
   /**
    * Uploaded routes: a dot at each end and the drive between them.
    *
@@ -95,6 +103,8 @@ interface Props {
   pathColor: PathColor;
   /** Add-camera mode: a map click places a camera at that point. */
   cameraMode: boolean;
+  /** Add-icon mode: a map click places the armed icon at that point. */
+  iconMode: boolean;
   sidebarCollapsed: boolean;
   panelOpen: boolean;
   hoveredPinId: string | null;
@@ -123,6 +133,8 @@ interface Props {
   onPathAdd: (points: LatLon[]) => void;
   /** A click in add-camera mode landed: place a camera there. */
   onCameraAdd: (lat: number, lon: number) => void;
+  /** A click in add-icon mode landed: place the armed icon there. */
+  onIconAdd: (lat: number, lon: number) => void;
   /**
    * A trace was finished off (or abandoned). Both drawing modes are one-shape
    * arming steps, so the parent turns whichever was running back off here
@@ -153,6 +165,12 @@ interface Props {
   onCameraSelect: (id: string) => void;
   /** The camera picked out for deletion, ringed on the map. */
   selectedCameraId: string | null;
+  /** An icon was dragged to a new position (reported continuously). */
+  onIconDragged: (id: string, lat: number, lon: number) => void;
+  /** A click picked an icon out. */
+  onIconSelect: (id: string) => void;
+  /** The icon picked out for deletion, ringed on the map. */
+  selectedIconId: string | null;
   /** A click landed on bare map, so whatever was picked is no longer. */
   onSelectionClear: () => void;
   /**
@@ -206,6 +224,12 @@ const SELECTED_PIN_BORDER_PX = 3;
 // but nearly all of that is glyph where a pushpin is mostly empty around its
 // spike, so drawn at full size it would tower over them.
 const CAMERA_ICON_PX = 34;
+
+// And a placed icon's, a shade larger than the camera because the marker shapes
+// in the catalogue are tall and mostly point, where the camera glyph fills its
+// square. Still well under the 64px pushpins, so a pin stays the loudest thing
+// on a map carrying all three.
+const ICON_MARKER_PX = 38;
 
 /**
  * Stacking for the markers that are singled out.
@@ -455,6 +479,110 @@ function cameraMarkerIcon(highlighted: boolean): google.maps.Icon {
   };
 }
 
+/* ── Tinting a stock icon ───────────────────────────────────────────────────
+ *
+ * Google Earth does not draw a colour beside an icon, it multiplies that colour
+ * into the icon's own artwork — which is why white leaves an icon looking as
+ * its designer drew it, and why a red car comes out a darker car rather than a
+ * red shape. Reproducing the same multiply here is what makes the map show what
+ * the exported file will open as.
+ *
+ * A marker takes a URL and nothing else, so the multiply has to be baked into
+ * an image: draw the artwork, multiply a fill over it, then clip back to the
+ * artwork's own alpha (multiply over transparent pixels leaves them solid, and
+ * without the clip every icon would arrive as a coloured square).
+ */
+
+/** Built tints, keyed by artwork and colour. There are only a handful of icons
+ *  on a map and eight colours, so this fills once and never again. */
+const tintedIconCache = new Map<string, string | null>();
+
+const tintKey = (url: string, hex: string) => `${url}@${hex}`;
+
+function buildTintedIcon(image: HTMLImageElement, hex: string): string | null {
+  const w = image.naturalWidth;
+  const h = image.naturalHeight;
+  if (!w || !h) return null;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(image, 0, 0);
+  ctx.globalCompositeOperation = "multiply";
+  ctx.fillStyle = hex;
+  ctx.fillRect(0, 0, w, h);
+  ctx.globalCompositeOperation = "destination-in";
+  ctx.drawImage(image, 0, 0);
+  try {
+    return canvas.toDataURL("image/png");
+  } catch {
+    // Tainted canvas: the tint can't be baked from pixels we may not read, so
+    // the icon draws in its own colours rather than not at all.
+    return null;
+  }
+}
+
+/** The tinted form of an icon, built once and cached. */
+function tintedIconFor(url: string, hex: string): Promise<string | null> {
+  const key = tintKey(url, hex);
+  const cached = tintedIconCache.get(key);
+  if (cached !== undefined) return Promise.resolve(cached);
+  return new Promise((resolve) => {
+    const image = new Image();
+    // Required before the canvas will hand the tinted image back; the stock
+    // icon host serves them cross-origin.
+    image.crossOrigin = "anonymous";
+    image.onload = () => {
+      const built = buildTintedIcon(image, hex);
+      tintedIconCache.set(key, built);
+      resolve(built);
+    };
+    // A failed load is not cached, so a network blip doesn't cost the tint for
+    // the rest of the session.
+    image.onerror = () => resolve(null);
+    image.src = url;
+  });
+}
+
+const cachedTintedIcon = (url: string, hex: string): string | null | undefined =>
+  tintedIconCache.get(tintKey(url, hex));
+
+/**
+ * A placed icon's marker: Google Earth's own artwork in the colour it was
+ * placed in, optionally wearing the picked-out border.
+ *
+ * Falls back to the untinted artwork while the tint is being baked — one frame,
+ * once per icon-and-colour pair — rather than showing nothing. No anchor is
+ * given in the plain case because the API's default, bottom centre, is where
+ * the exported KML's hotSpot puts it too.
+ */
+function iconMarkerIcon(
+  url: string,
+  hex: string,
+  highlighted: boolean,
+): google.maps.Icon {
+  // Clear of the icon's right edge, level with its middle — the treatment the
+  // pushpin and camera labels get, so every name on the map hangs alike.
+  const labelX = ICON_MARKER_PX + 4;
+  const labelY = ICON_MARKER_PX / 2;
+  const tinted = cachedTintedIcon(url, hex) ?? url;
+  const built = highlighted ? cachedHighlightIcon(tinted, ICON_MARKER_PX) : null;
+  if (!built) {
+    return {
+      url: tinted,
+      scaledSize: new google.maps.Size(ICON_MARKER_PX, ICON_MARKER_PX),
+      labelOrigin: new google.maps.Point(labelX, labelY),
+    };
+  }
+  return {
+    url: built.url,
+    scaledSize: new google.maps.Size(built.width, built.height),
+    anchor: new google.maps.Point(built.anchorX, built.anchorY),
+    labelOrigin: new google.maps.Point(labelX + built.pad, labelY + built.pad),
+  };
+}
+
 function pinMarkerLabel(name: string, onDark: boolean): google.maps.MarkerLabel {
   return {
     text: name,
@@ -653,6 +781,8 @@ export function MapCanvas({
   polygons,
   paths,
   cameras,
+  icons,
+  iconShapes,
   routes,
   referenceLayer,
   showReferenceLayer,
@@ -667,6 +797,7 @@ export function MapCanvas({
   pathMode,
   pathColor,
   cameraMode,
+  iconMode,
   sidebarCollapsed,
   panelOpen,
   hoveredPinId,
@@ -683,6 +814,7 @@ export function MapCanvas({
   onPolygonAdd,
   onPathAdd,
   onCameraAdd,
+  onIconAdd,
   onDrawFinish,
   onPolygonChange,
   onPathChange,
@@ -696,6 +828,9 @@ export function MapCanvas({
   onCameraDragged,
   onCameraSelect,
   selectedCameraId,
+  onIconDragged,
+  onIconSelect,
+  selectedIconId,
   onSelectionClear,
   onStreetViewChange,
   streetViewDrawMode,
@@ -716,6 +851,8 @@ export function MapCanvas({
   const syncedPathsRef = useRef(new Map<string, MapPath>());
   // Camera markers, keyed by camera id — reconciled the same way the pins are.
   const cameraMarkersRef = useRef(new Map<string, google.maps.Marker>());
+  // Icon markers, keyed by icon id, on exactly the same terms.
+  const iconMarkersRef = useRef(new Map<string, google.maps.Marker>());
   // A route's drawn line, keyed by route id, and its two dots, keyed by
   // routeDotId(). Kept apart from the paths and the pins because none of it is
   // the user's content: nothing here can reach the export, and the sync,
@@ -782,6 +919,8 @@ export function MapCanvas({
   pathsRef.current = paths;
   const camerasRef = useRef(cameras);
   camerasRef.current = cameras;
+  const iconsRef = useRef(icons);
+  iconsRef.current = icons;
   const routesRef = useRef(routes);
   routesRef.current = routes;
 
@@ -812,6 +951,12 @@ export function MapCanvas({
   cameraDragRef.current = onCameraDragged;
   const cameraSelectRef = useRef(onCameraSelect);
   cameraSelectRef.current = onCameraSelect;
+  const iconAddRef = useRef(onIconAdd);
+  iconAddRef.current = onIconAdd;
+  const iconDragRef = useRef(onIconDragged);
+  iconDragRef.current = onIconDragged;
+  const iconSelectRef = useRef(onIconSelect);
+  iconSelectRef.current = onIconSelect;
   const routeDotDragStateRef = useRef(onRouteDotDragState);
   routeDotDragStateRef.current = onRouteDotDragState;
   const routeDotDragRef = useRef(onRouteDotDragged);
@@ -956,7 +1101,7 @@ export function MapCanvas({
   // Every click-to-place mode wants a crosshair. Own the cursor in one place so
   // switching between them never leaves another's effect resetting it back to
   // the default in a later pass.
-  const anyClickMode = dropMode || drawMode || pathMode || cameraMode;
+  const anyClickMode = dropMode || drawMode || pathMode || cameraMode || iconMode;
   useEffect(() => {
     mapRef.current?.setOptions({
       draggableCursor: anyClickMode ? "crosshair" : null,
@@ -986,6 +1131,16 @@ export function MapCanvas({
     });
     return () => listener.remove();
   }, [cameraMode, mapsStatus]);
+
+  // And for add-icon mode, on the same terms and for the same reason.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !iconMode) return;
+    const listener = map.addListener("click", (event: google.maps.MapMouseEvent) => {
+      if (event.latLng) iconAddRef.current(event.latLng.lat(), event.latLng.lng());
+    });
+    return () => listener.remove();
+  }, [iconMode, mapsStatus]);
 
   // The map container grows when the setup sidebar is hidden. Refresh Google
   // Maps after the layout transition and preserve the current geographic view.
@@ -1027,6 +1182,7 @@ export function MapCanvas({
     polygonsRef.current.forEach((poly) => poly.ring.forEach((pt) => extend(pt.lat, pt.lon)));
     pathsRef.current.forEach((path) => path.points.forEach((pt) => extend(pt.lat, pt.lon)));
     camerasRef.current.forEach((camera) => extend(camera.lat, camera.lon));
+    iconsRef.current.forEach((icon) => extend(icon.lat, icon.lon));
     // A route's whole drive, not only its ATR pin: an import that framed just
     // the pins would cut the lines that explain where they came from.
     routesRef.current.forEach((route) => {
@@ -1469,8 +1625,8 @@ export function MapCanvas({
   }, [mapTheme, mapView, showReferenceLayer, referenceLayer, mapsStatus]);
 
   /**
-   * Frame areas, paths and cameras when they arrive with no pins to drive the
-   * camera — an import of a file that carries only shapes, which would
+   * Frame areas, paths, cameras and icons when they arrive with no pins to
+   * drive the camera — an import of a file that carries only shapes, which would
    * otherwise be drawn correctly but left off-screen at the world view the map
    * opens at, looking for all the world like an import that did nothing.
    *
@@ -1481,7 +1637,8 @@ export function MapCanvas({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const shapes = polygons.length + paths.length + cameras.length + routes.length;
+    const shapes =
+      polygons.length + paths.length + cameras.length + icons.length + routes.length;
     if (shapes === 0) {
       shapesFramedRef.current = false;
       return;
@@ -1491,7 +1648,7 @@ export function MapCanvas({
     fitAllContent([], shapes === 1);
     shapesFramedRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [polygons, paths, cameras, routes, pins.length, mapsStatus]);
+  }, [polygons, paths, cameras, icons, routes, pins.length, mapsStatus]);
 
   // Repaint the overlays whenever the pick moves — the previously picked area
   // has to drop back to the normal styling as the new one takes it on.
@@ -1784,19 +1941,129 @@ export function MapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cameras, selectedCameraId, highlightTick, mapTheme, mapView, mapsStatus]);
 
-  // A picked pin and a picked camera both wear a red border traced from their
-  // own outline, in the same red a picked area wears, so all three read as one
-  // state. Tracing it means loading the icon and reading its pixels, so the
+  /** The artwork one placed icon draws from, or "" for a shape the catalogue
+   *  has since dropped — which leaves the marker off rather than broken. */
+  function artworkFor(icon: MapIcon): string {
+    const shape = iconShapes.find((entry) => entry.key === icon.shape);
+    return shape ? iconShapeUrl(shape.path) : "";
+  }
+
+  /**
+   * Reconcile icon markers with the icons array — the camera sync over again,
+   * with the tint on top: an icon's picture depends on its colour as well as
+   * its shape, so recolouring one is a new image rather than a new position.
+   */
+  function syncIcons() {
+    const map = mapRef.current;
+    if (!map) return;
+    const markers = iconMarkersRef.current;
+    const seen = new Set<string>();
+    const onDark = labelOnDark(mapTheme, mapView);
+
+    for (const icon of icons) {
+      const url = artworkFor(icon);
+      if (!url) continue;
+      seen.add(icon.id);
+      const picked = icon.id === selectedIconId;
+      const built = iconMarkerIcon(url, iconTintHex(icon.color, otherPinPresets), picked);
+      const existing = markers.get(icon.id);
+      if (!existing) {
+        const marker = new google.maps.Marker({
+          position: { lat: icon.lat, lng: icon.lon },
+          map,
+          draggable: true,
+          icon: built,
+          label: pinMarkerLabel(icon.name, onDark),
+          title: icon.name,
+          // Scaled down from its PNG like the camera, and unoptimized for the
+          // same reason: Google's batched marker canvas rounds a scaled icon
+          // about as the map re-rasterises.
+          optimized: false,
+          zIndex: picked ? markerZ().selected : undefined,
+        });
+        const report = () => {
+          const position = marker.getPosition();
+          if (position) iconDragRef.current(icon.id, position.lat(), position.lng());
+        };
+        marker.addListener("drag", report);
+        marker.addListener("dragend", report);
+        marker.addListener("click", () => iconSelectRef.current(icon.id));
+        markers.set(icon.id, marker);
+      } else {
+        existing.setIcon(built);
+        existing.setZIndex(picked ? markerZ().selected : undefined);
+        existing.setLabel(pinMarkerLabel(icon.name, onDark));
+        existing.setTitle(icon.name);
+        const position = existing.getPosition();
+        if (
+          position &&
+          (Math.abs(position.lat() - icon.lat) > 1e-9 ||
+            Math.abs(position.lng() - icon.lon) > 1e-9)
+        ) {
+          existing.setPosition({ lat: icon.lat, lng: icon.lon });
+        }
+      }
+    }
+
+    for (const [id, marker] of markers) {
+      if (!seen.has(id)) {
+        google.maps.event.clearInstanceListeners(marker);
+        marker.setMap(null);
+        markers.delete(id);
+      }
+    }
+  }
+
+  useEffect(() => {
+    syncIcons();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [icons, iconShapes, selectedIconId, highlightTick, mapTheme, mapView, mapsStatus]);
+
+  // Baking the tints the icons on the map are wearing. Asked for here rather
+  // than in the sync above, which has to stay synchronous: the pass runs with
+  // whatever the cache holds, and the tick this provokes when a new one lands
+  // is what puts the coloured icon up in place of the plain artwork it drew
+  // with for a frame. One bake per icon-and-colour pair per session.
+  useEffect(() => {
+    if (mapsStatus !== "ready") return;
+    const wanted = icons
+      .map((icon) => [artworkFor(icon), iconTintHex(icon.color, otherPinPresets)] as const)
+      .filter(([url, hex]) => url && cachedTintedIcon(url, hex) === undefined);
+    if (wanted.length === 0) return;
+    let stale = false;
+    void Promise.all(wanted.map(([url, hex]) => tintedIconFor(url, hex))).then(() => {
+      if (!stale) setHighlightTick((n) => n + 1);
+    });
+    return () => {
+      stale = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [icons, iconShapes, otherPinPresets, mapsStatus]);
+
+  // A picked pin, camera or icon all wear a red border traced from their own
+  // outline, in the same red a picked area wears, so all four read as one
+  // state. Tracing it means loading the image and reading its pixels, so the
   // highlight is asked for here and the sync passes above pick it up from the
-  // cache on the run this tick provokes. Every icon is traced once per session:
+  // cache on the run this tick provokes. Every image is traced once per session:
   // only the first pick of a given pushpin colour waits a frame, and a pick made
   // before the trace lands simply shows the plain icon until it does.
+  //
+  // A picked icon is traced from its *tinted* image, since that is what the
+  // marker actually shows — the alpha is the same either way, so the border is
+  // the same outline, but tracing the plain artwork would put the untinted
+  // picture back inside the border it drew.
   useEffect(() => {
     if (mapsStatus !== "ready") return;
     const pin = selectedPinId ? pins.find((p) => p.id === selectedPinId) : undefined;
+    const icon = selectedIconId ? icons.find((i) => i.id === selectedIconId) : undefined;
     const wanted: [string, number?][] = [];
     if (pin) wanted.push([pinIconUrl(pin, defaultOtherKey)]);
     if (selectedCameraId) wanted.push([CAMERA_ICON_URL, CAMERA_ICON_PX]);
+    if (icon) {
+      const url = artworkFor(icon);
+      const tinted = url && cachedTintedIcon(url, iconTintHex(icon.color, otherPinPresets));
+      if (tinted) wanted.push([tinted, ICON_MARKER_PX]);
+    }
     const missing = wanted.filter(([url, px]) => cachedHighlightIcon(url, px) === undefined);
     if (missing.length === 0) return;
     let stale = false;
@@ -1806,7 +2073,18 @@ export function MapCanvas({
     return () => {
       stale = true;
     };
-  }, [selectedPinId, selectedCameraId, pins, defaultOtherKey, mapsStatus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    selectedPinId,
+    selectedCameraId,
+    selectedIconId,
+    pins,
+    icons,
+    highlightTick,
+    defaultOtherKey,
+    otherPinPresets,
+    mapsStatus,
+  ]);
 
   // Clicking bare map clears the pick, the same way clicking off a selection
   // does anywhere else. Only bound while something is picked, and never in the
@@ -1814,7 +2092,12 @@ export function MapCanvas({
   // polygon clicks are their own events and never reach this one.
   useEffect(() => {
     const map = mapRef.current;
-    const picked = selectedPolygonId || selectedPinId || selectedCameraId || selectedPathId;
+    const picked =
+      selectedPolygonId ||
+      selectedPinId ||
+      selectedCameraId ||
+      selectedIconId ||
+      selectedPathId;
     if (!map || !picked || anyClickMode) return;
     const listener = map.addListener("click", () => selectionClearRef.current());
     return () => listener.remove();
@@ -1822,6 +2105,7 @@ export function MapCanvas({
     selectedPolygonId,
     selectedPinId,
     selectedCameraId,
+    selectedIconId,
     selectedPathId,
     anyClickMode,
     mapsStatus,
@@ -2171,6 +2455,7 @@ export function MapCanvas({
     const position = (
       markersRef.current.get(focusPinId) ??
       cameraMarkersRef.current.get(focusPinId) ??
+      iconMarkersRef.current.get(focusPinId) ??
       routeDotsRef.current.get(focusPinId)
     )?.getPosition();
     if (!position) return;
@@ -2296,6 +2581,10 @@ export function MapCanvas({
       overlay.setMap(null);
     });
     cameraMarkersRef.current.forEach((marker) => {
+      google.maps.event.clearInstanceListeners(marker);
+      marker.setMap(null);
+    });
+    iconMarkersRef.current.forEach((marker) => {
       google.maps.event.clearInstanceListeners(marker);
       marker.setMap(null);
     });

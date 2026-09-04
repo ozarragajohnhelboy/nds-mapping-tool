@@ -404,6 +404,60 @@ export interface MapCamera {
 /** Camera as returned by POST /api/parse (no client id, and no pin of ours). */
 export type ServerCamera = Omit<MapCamera, "id" | "pinId">;
 
+/**
+ * One of Google Earth's stock icons, as the picker offers it.
+ *
+ * Data, served by GET /api/config out of the backend's own catalogue rather
+ * than typed out here as well. Both sides need it — the browser draws the
+ * picture, the export writes the href — and a `key` that meant two different
+ * pictures would be a file that opens as something other than what was placed.
+ */
+export interface IconShape {
+  /** Stable key. What a placed icon stores, and half of its exported style id. */
+  key: string;
+  /** What the picker calls it, and what a freshly placed one is named after. */
+  label: string;
+  /** The picker heading it sits under ("People & traffic"). */
+  group: string;
+  /** Its file under mapfiles/kml/ ("shapes/man.png"). See `iconShapeUrl`. */
+  path: string;
+}
+
+/**
+ * A Google Earth icon placed on the map.
+ *
+ * Neither a Pin nor a MapCamera, and for the reason those two are apart from
+ * each other: an icon says what is *at* a spot — a crossing, a car park, a
+ * school — rather than being a study location or a piece of our equipment. So
+ * it carries none of the study type / duration / numbering machinery, never
+ * appears in the pin list, and pairs with no pin on export.
+ *
+ * It is placed, dragged, renamed and deleted on the map, and exports as a point
+ * placemark pointing at Google Earth's own artwork, tinted with the colour it
+ * was placed in — which is exactly what Google Earth Pro's own Icon picker
+ * writes, so the file opens there as the icon it looks like here.
+ */
+export interface MapIcon {
+  /** Client-side id for React keys and marker reconciliation (not sent to the backend). */
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  /** Which stock icon, by IconShape key. */
+  shape: string;
+  /** What Google Earth multiplies into that icon's artwork, from the same
+   *  palette an OTHER pin and a path pick from. White leaves the artwork as its
+   *  designer drew it, which is Google Earth's own default. */
+  color: string;
+  /** Folder path this icon sat in in the file it was uploaded from, one entry
+   *  per level. Carried into the export so a client gets their own folder tree
+   *  back. Empty for icons placed in the app, which are filed together. */
+  sourceFolder: string[];
+}
+
+/** Icon as returned by POST /api/parse (no client id yet). */
+export type ServerIcon = Omit<MapIcon, "id">;
+
 export interface RegionInfo {
   key: string;
   label: string;
@@ -426,6 +480,10 @@ export interface AppConfig {
   defaultFilenameTemplate: string;
   defaultOtherKey: string;
   otherPinPresets: OtherPreset[];
+  /** The icon picker's catalogue, in the order it shows them. */
+  iconShapes: IconShape[];
+  defaultIconShape: string;
+  defaultIconColor: string;
   regions: RegionInfo[];
 }
 
@@ -650,6 +708,22 @@ export function withCameraClientId(camera: ServerCamera): MapCamera {
   return { ...camera, sourceFolder: camera.sourceFolder ?? [], pinId: "", id: newId() };
 }
 
+/** A freshly placed icon at a clicked point, in the shape and colour armed. */
+export function newIcon(
+  lat: number,
+  lon: number,
+  name: string,
+  shape: string,
+  color: string,
+): MapIcon {
+  return { id: newId(), name, lat, lon, shape, color, sourceFolder: [] };
+}
+
+/** Attach a client id to an icon parsed from an uploaded KMZ/KML. */
+export function withIconClientId(icon: ServerIcon): MapIcon {
+  return { ...icon, sourceFolder: icon.sourceFolder ?? [], id: newId() };
+}
+
 /** A freshly imported route, from its two geocoded ends, the line driven
  *  between them, and the ATR pin standing at that line's middle. */
 export function newRoute(
@@ -728,6 +802,35 @@ export function pushpinUrl(key: string): string {
  * http image would be refused as mixed content.
  */
 export const CAMERA_ICON_URL = "https://maps.google.com/mapfiles/kml/shapes/movies.png";
+
+/**
+ * Where one of Google Earth's stock icons is fetched from, given the catalogue
+ * path the backend serves ("shapes/man.png").
+ *
+ * https here where the export writes http, for the reason the camera above
+ * does: this is the URL a page served over TLS loads an image from, and the
+ * plain-http form would be refused as mixed content. Same file either way.
+ */
+export function iconShapeUrl(path: string): string {
+  return `https://maps.google.com/mapfiles/kml/${path}`;
+}
+
+/**
+ * What an icon's colour draws as: the palette's own hex, the same one an OTHER
+ * pin of that colour wears on its card and a path of it is drawn in.
+ *
+ * The colour is not painted *beside* the icon but multiplied *into* it, which
+ * is what Google Earth does with an IconStyle colour — so white means "the
+ * artwork as its designer drew it" and is why an icon placed with no colour in
+ * mind still looks like itself.
+ */
+export function iconTintHex(color: string, presets: OtherPreset[]): string {
+  return presets.find((preset) => preset.key === color)?.hex ?? ICON_TINT_NONE;
+}
+
+/** Multiplying by white changes nothing — the fallback for a colour that is not
+ *  in the palette, which shows the icon rather than hiding it. */
+export const ICON_TINT_NONE = "#ffffff";
 
 /**
  * Where a route's dots are drawn — the same two colours the route card wears in

@@ -14,8 +14,11 @@ from .config import APP_VERSION, get_settings
 from .ad_client import lookup_ad_user
 from .constants import (
     DEFAULT_FILENAME_TEMPLATE,
+    DEFAULT_ICON_COLOR,
+    DEFAULT_ICON_SHAPE,
     DEFAULT_OTHER_KEY,
     DEFAULT_REGION,
+    ICON_SHAPES,
     OTHER_PIN_PRESETS,
     REGIONS,
 )
@@ -79,6 +82,13 @@ def config() -> dict:
         "defaultFilenameTemplate": DEFAULT_FILENAME_TEMPLATE,
         "defaultOtherKey": DEFAULT_OTHER_KEY,
         "otherPinPresets": OTHER_PIN_PRESETS,
+        # The icon picker's catalogue. Served rather than typed out again in the
+        # frontend because both sides need it and they must agree: the browser
+        # draws the icon, the export writes the href, and a shape key that meant
+        # two different pictures would be a file that opens wrong.
+        "iconShapes": ICON_SHAPES,
+        "defaultIconShape": DEFAULT_ICON_SHAPE,
+        "defaultIconColor": DEFAULT_ICON_COLOR,
         "regions": [
             {
                 "key": r["key"],
@@ -176,7 +186,7 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
     data = await _read_limited(file)
     filename = _plain_filename(file.filename, "unnamed-upload")
     try:
-        pins, polygons, paths, cameras, skipped = parse_upload(filename, data)
+        parsed = parse_upload(filename, data)
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _record_file_activity(
@@ -187,12 +197,13 @@ async def parse(request: Request, file: UploadFile = File(...)) -> ParseResponse
         content=data,
     )
     return ParseResponse(
-        pins=pins,
-        polygons=polygons,
-        paths=paths,
-        cameras=cameras,
+        pins=parsed.pins,
+        polygons=parsed.polygons,
+        paths=parsed.paths,
+        cameras=parsed.cameras,
+        icons=parsed.icons,
         file_name=filename,
-        skipped=skipped,
+        skipped=parsed.skipped,
     )
 
 
@@ -250,12 +261,24 @@ async def parse_route_list(request: Request, file: UploadFile = File(...)) -> Pa
 @router.post("/generate")
 def generate(payload: GenerateRequest, request: Request) -> Response:
     """Build the KMZ and return it as a download."""
-    # Pins are the usual content, but a map carrying only cameras, paths or
-    # study areas is still a map worth a file — only an empty one has nothing
+    # Pins are the usual content, but a map carrying only cameras, icons, paths
+    # or study areas is still a map worth a file — only an empty one has nothing
     # to say.
-    if not (payload.pins or payload.cameras or payload.polygons or payload.paths):
+    if not (
+        payload.pins
+        or payload.cameras
+        or payload.icons
+        or payload.polygons
+        or payload.paths
+    ):
         raise HTTPException(status_code=422, detail="Nothing to export.")
-    kmz = build_kmz(payload.pins, payload.polygons, payload.cameras, payload.paths)
+    kmz = build_kmz(
+        payload.pins,
+        payload.polygons,
+        payload.cameras,
+        payload.paths,
+        payload.icons,
+    )
     filename = f"{payload.file_name or 'Output'}.kmz"
     _record_file_activity(
         request,

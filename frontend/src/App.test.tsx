@@ -7,9 +7,18 @@ import App, {
   dragRouteDot,
   isTextEntry,
   markRoutePinMoved,
+  nextIconName,
 } from "./App";
 import { EMPTY_DOC, type MapDoc } from "./history";
-import type { AppConfig, CsvRow, MapCamera, MapRoute, Pin, ServerPin } from "./types";
+import type {
+  AppConfig,
+  CsvRow,
+  MapCamera,
+  MapIcon,
+  MapRoute,
+  Pin,
+  ServerPin,
+} from "./types";
 
 vi.mock("./api", () => ({
   fetchConfig: vi.fn(),
@@ -34,6 +43,7 @@ vi.mock("./maps", () => ({
 import {
   fetchConfig,
   fetchReferenceLayer,
+  generateKmz,
   parseCsvFile,
   parseFile,
   parseRouteFile,
@@ -46,6 +56,12 @@ const CONFIG: AppConfig = {
   defaultFilenameTemplate: "Project_Locations",
   defaultOtherKey: "blue",
   otherPinPresets: [{ key: "blue", label: "Blue", hex: "#4a7fe7" }],
+  iconShapes: [
+    { key: "marker-dot", label: "Marker dot", group: "Markers", path: "paddle/wht-circle.png" },
+    { key: "car", label: "Car", group: "People & traffic", path: "shapes/cabs.png" },
+  ],
+  defaultIconShape: "marker-dot",
+  defaultIconColor: "blue",
   regions: [
     {
       key: "ne",
@@ -93,6 +109,7 @@ async function importTwoPins(): Promise<void> {
     polygons: [],
     paths: [],
     cameras: [],
+    icons: [],
     fileName: "study.kmz",
     skipped: 0,
   });
@@ -235,6 +252,7 @@ describe("importing a file's shapes", () => {
         },
       ],
       cameras: [{ name: "CAM-001", lat: 40.6, lon: -73.9, sourceFolder: ["CAM"] }],
+      icons: [],
       fileName: "client.kmz",
       skipped: 0,
     });
@@ -263,6 +281,7 @@ describe("importing a file's shapes", () => {
         },
       ],
       cameras: [],
+      icons: [],
       fileName: "routes.kmz",
       skipped: 0,
     });
@@ -279,6 +298,7 @@ describe("importing a file's shapes", () => {
       polygons: [],
       paths: [],
       cameras: [],
+      icons: [],
       fileName: "empty.kmz",
       skipped: 0,
     });
@@ -948,6 +968,7 @@ describe("camera labels", () => {
         lon: -73.9,
         sourceFolder: [],
       })),
+      icons: [],
       fileName: "study.kmz",
       skipped: 0,
     });
@@ -1259,5 +1280,133 @@ describe("the Layers panel", () => {
 
     expect(within(panel()).queryByRole("checkbox")).not.toBeInTheDocument();
     expect(within(panel()).getByText("4 hidden")).toBeInTheDocument();
+  });
+});
+
+
+/**
+ * Naming a placed icon.
+ *
+ * The number is per shape, and counted above the highest already worn rather
+ * than off the length of the list: two icons sharing a name would be a real
+ * ambiguity for whoever opens the file in Google Earth, and counting would
+ * produce one the moment an icon in the middle of a run is deleted.
+ */
+describe("nextIconName", () => {
+  const placed = (name: string, shape = "car"): MapIcon => ({
+    id: name,
+    name,
+    lat: 40,
+    lon: -73,
+    shape,
+    color: "red",
+    sourceFolder: [],
+  });
+
+  it("starts at one on an empty map", () => {
+    expect(nextIconName("Car", [])).toBe("Car 1");
+  });
+
+  it("counts per shape, not across the lot", () => {
+    expect(nextIconName("Person", [placed("Car 1"), placed("Car 2")])).toBe("Person 1");
+  });
+
+  it("counts above the highest rather than off the length", () => {
+    expect(nextIconName("Car", [placed("Car 1"), placed("Car 2")])).toBe("Car 3");
+    // "Car 1" deleted: counting would hand out "Car 2" a second time.
+    expect(nextIconName("Car", [placed("Car 2")])).toBe("Car 3");
+  });
+
+  it("is not thrown by a label somebody has typed over", () => {
+    expect(nextIconName("Car", [placed("The blue one"), placed("Car 4")])).toBe("Car 5");
+  });
+
+  // Labels come from the catalogue, but a "Person (2)" in it would otherwise
+  // make a regular expression out of its own parentheses.
+  it("treats a label with regex punctuation in it as text", () => {
+    expect(nextIconName("Person (2)", [placed("Person (2) 3")])).toBe("Person (2) 4");
+  });
+});
+
+/**
+ * Icons through the app: in from a file, listed beside the cameras, and back
+ * out into the export.
+ */
+describe("placed icons", () => {
+  beforeEach(renderApp);
+
+  async function importIcons(icons: number): Promise<void> {
+    vi.mocked(parseFile).mockResolvedValue({
+      pins: [serverPin("First Street")],
+      polygons: [],
+      paths: [],
+      cameras: [],
+      icons: Array.from({ length: icons }, (_, i) => ({
+        name: `Car ${i + 1}`,
+        lat: 40.6,
+        lon: -73.9,
+        shape: "car",
+        color: "red",
+        sourceFolder: [],
+      })),
+      fileName: "study.kmz",
+      skipped: 0,
+    });
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: {
+        files: [new File(["<kml/>"], "study.kmz", { type: "application/vnd.google-earth.kmz" })],
+      },
+    });
+    await screen.findAllByText(/Loaded .* from study.kmz/);
+  }
+
+  it("reports the icons a file brought in alongside everything else", async () => {
+    await importIcons(2);
+    expect(screen.getAllByText(/2 icons/).length).toBeGreaterThan(0);
+  });
+
+  it("lists an icon as an editable label over where it stands", async () => {
+    await importIcons(1);
+    expect(within(pinDrawer()).getByLabelText("Label for Car 1")).toHaveValue("Car 1");
+    expect(within(pinDrawer()).getByText("40.600000, -73.900000")).toBeInTheDocument();
+  });
+
+  it("keeps a typed label as one undoable step", async () => {
+    const user = userEvent.setup();
+    await importIcons(1);
+    const field = within(pinDrawer()).getByLabelText("Label for Car 1");
+    await user.clear(field);
+    await user.type(field, "Loading bay");
+    expect(field).toHaveValue("Loading bay");
+    expect(undoButton()).toHaveAccessibleName(/^Undo renaming/);
+
+    await user.click(undoButton());
+    await waitFor(() =>
+      expect(within(pinDrawer()).getByLabelText("Label for Car 1")).toHaveValue("Car 1"),
+    );
+  });
+
+  it("removes an icon from the list on request", async () => {
+    const user = userEvent.setup();
+    await importIcons(1);
+    await user.click(within(pinDrawer()).getByRole("button", { name: "Remove Car 1" }));
+    expect(within(pinDrawer()).queryByLabelText("Label for Car 1")).not.toBeInTheDocument();
+  });
+
+  it("carries the icons into the export, shape and colour and all", async () => {
+    const user = userEvent.setup();
+    vi.mocked(generateKmz).mockResolvedValue(new Blob(["kmz"]));
+    await importIcons(1);
+
+    // A region has to be chosen before anything can be exported at all.
+    await user.selectOptions(screen.getByLabelText("Region"), "ne");
+    await user.click(screen.getByRole("button", { name: /Generate & Download KMZ/ }));
+    await waitFor(() => expect(generateKmz).toHaveBeenCalled());
+    // pins, polygons, paths, cameras, icons, region, fileName
+    const icons = vi.mocked(generateKmz).mock.calls[0][4];
+    expect(icons).toEqual([
+      expect.objectContaining({ name: "Car 1", shape: "car", color: "red" }),
+    ]);
   });
 });

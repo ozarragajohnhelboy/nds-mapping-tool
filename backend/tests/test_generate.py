@@ -26,10 +26,15 @@ import io
 import re
 import zipfile
 
-from app.constants import KML_PATH_COLORS
+from app.constants import (
+    DEFAULT_ICON_SHAPE,
+    ICON_SHAPE_PATHS,
+    KML_ICON_COLORS,
+    KML_PATH_COLORS,
+)
 from app.kml_io import parse_kml_text, parse_kmz_bytes
 from app.kmz_builder import build_kml, build_kmz
-from app.models import LatLon, MapCamera, MapPath, MapPolygon, Pin
+from app.models import LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
 from app.naming import build_names
 
 FLOAT_RE = re.compile(r"-?\d+\.\d+")
@@ -44,7 +49,7 @@ def canon(text: str) -> str:
 def test_golden_untouched_upload_exports_as_the_document_it_arrived_as(
     sample_input_kmz, expected_doc_kml
 ):
-    pins, polygons, paths, cameras, skipped = parse_kmz_bytes(sample_input_kmz)
+    pins, polygons, paths, cameras, _icons, skipped = parse_kmz_bytes(sample_input_kmz)
     assert skipped == 0
     generated = build_kml(pins, polygons, cameras, paths)
     # v4 adds standard KML ExtendedData so edited pins can be re-imported, plus
@@ -190,7 +195,7 @@ def test_source_pin_state_roundtrips_through_export():
             description="Speed humps present",
         )
     ]
-    restored, _polygons, _paths, _cameras, skipped = parse_kml_text(build_kml(pins))
+    restored, _polygons, _paths, _cameras, _icons, skipped = parse_kml_text(build_kml(pins))
     assert skipped == 0
     assert [p.model_dump() for p in restored] == [p.model_dump() for p in pins]
 
@@ -225,7 +230,7 @@ def test_name_override_drives_placemark_name_and_is_escaped():
 
 def test_name_override_roundtrips_through_metadata():
     pins = [Pin(lat=40.0, lon=-73.0, type="TMC", name_override="TMC-005")]
-    restored, _polygons, _paths, _cameras, skipped = parse_kml_text(build_kml(pins))
+    restored, _polygons, _paths, _cameras, _icons, skipped = parse_kml_text(build_kml(pins))
     assert skipped == 0
     assert restored[0].name_override == "TMC-005"
 
@@ -262,7 +267,7 @@ def test_generated_kml_roundtrips_complete_editor_state():
         ),
     ]
 
-    restored, _polygons, _paths, _cameras, skipped = parse_kml_text(build_kml(pins))
+    restored, _polygons, _paths, _cameras, _icons, skipped = parse_kml_text(build_kml(pins))
 
     assert skipped == 0
     assert [pin.model_dump() for pin in restored] == [pin.model_dump() for pin in pins]
@@ -394,7 +399,7 @@ def test_nested_and_loose_polygons_both_survive_a_round_trip():
     )
     kml = build_kml([Pin(lat=40.5, lon=-73.5)], [drawn(), elsewhere])
     assert "<Folder><name>Polygons</name>" in kml  # the loose one still lands here
-    _pins, restored, _paths, _cameras, skipped = parse_kml_text(kml)
+    _pins, restored, _paths, _cameras, _icons, skipped = parse_kml_text(kml)
     assert skipped == 0
     # Rings survive intact, plus the closing corner the export writes to make
     # Google Earth draw the last side. The names do not survive: both come back
@@ -469,7 +474,7 @@ def test_a_project_with_no_paths_carries_no_path_style():
 def test_paths_survive_a_round_trip_with_their_points_in_order():
     drawn = line((40.5, -73.5), (40.55, -73.45), (40.6, -73.4))
     kml = build_kml([Pin(lat=40.5, lon=-73.5)], None, None, [drawn])
-    pins, polygons, restored, _cameras, skipped = parse_kml_text(kml)
+    pins, polygons, restored, _cameras, _icons, skipped = parse_kml_text(kml)
     assert skipped == 0
     # A line is not a pin and not an area — the two mistakes worth guarding.
     assert len(pins) == 1
@@ -487,7 +492,7 @@ def test_every_path_color_comes_back_out_of_a_round_trip_as_itself():
         for i, color in enumerate(KML_PATH_COLORS)
     ]
     kml = build_kml([], None, None, drawn)
-    _pins, _polygons, restored, _cameras, _skipped = parse_kml_text(kml)
+    _pins, _polygons, restored, _cameras, _icons, _skipped = parse_kml_text(kml)
     assert [path.color for path in restored] == list(KML_PATH_COLORS)
 
 
@@ -510,8 +515,8 @@ def test_a_two_point_line_is_a_path_but_a_one_point_one_is_not():
         '<?xml version="1.0" encoding="UTF-8"?>'
         '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>'
     )
-    _pins, _polys, ok, _cams, _skipped = parse_kml_text(template.format(body=body_ok))
-    _pins, _polys, short, _cams, _skipped = parse_kml_text(template.format(body=body_short))
+    _pins, _polys, ok, _cams, _icons, _skipped = parse_kml_text(template.format(body=body_ok))
+    _pins, _polys, short, _cams, _icons, _skipped = parse_kml_text(template.format(body=body_short))
     assert len(ok) == 1
     assert short == []
 
@@ -527,7 +532,7 @@ def test_a_polygons_boundary_is_never_read_as_a_path():
         '<?xml version="1.0" encoding="UTF-8"?>'
         f'<kml xmlns="http://www.opengis.net/kml/2.2"><Document>{body}</Document></kml>'
     )
-    _pins, polygons, paths, _cameras, _skipped = parse_kml_text(kml)
+    _pins, polygons, paths, _cameras, _icons, _skipped = parse_kml_text(kml)
     assert len(polygons) == 1
     assert paths == []
 
@@ -572,7 +577,7 @@ def test_cameras_placed_in_the_app_are_gathered_in_their_own_folder():
 def test_cameras_survive_a_round_trip_as_cameras_not_pins():
     cameras = [camera("Camera 1", 40.5, -73.5), camera("SE corner cam", 41.0, -74.0)]
     kml = build_kml([Pin(lat=40.6, lon=-73.6, type="ATR")], None, cameras)
-    pins, _polygons, _paths, restored, skipped = parse_kml_text(kml)
+    pins, _polygons, _paths, restored, _icons, skipped = parse_kml_text(kml)
     assert skipped == 0
     # The camera is not one of the pins — the point of it being its own thing.
     assert len(pins) == 1
@@ -604,7 +609,7 @@ def test_a_camera_placed_in_google_earth_pro_comes_in_as_a_camera():
         "<Point><coordinates>-73.5,40.5,0</coordinates></Point></Placemark>"
         "</Folder></Document></kml>"
     )
-    pins, _polygons, _paths, cameras, skipped = parse_kml_text(kml)
+    pins, _polygons, _paths, cameras, _icons, skipped = parse_kml_text(kml)
     assert skipped == 0
     assert pins == []
     assert [(c.name, c.source_folder) for c in cameras] == [("CAM-001", ["CAM"])]
@@ -622,7 +627,7 @@ def test_an_uploaded_camera_goes_back_into_the_folder_it_came_from():
 
 def test_an_uploaded_camera_keeps_its_folder_through_a_full_round_trip():
     uploaded = MapCamera(name="CAM-001", lat=40.5, lon=-73.5, source_folder=["CAM"])
-    _pins, _polygons, _paths, restored, skipped = parse_kml_text(build_kml([], None, [uploaded]))
+    _pins, _polygons, _paths, restored, _icons, skipped = parse_kml_text(build_kml([], None, [uploaded]))
     assert skipped == 0
     assert [(c.name, c.source_folder) for c in restored] == [("CAM-001", ["CAM"])]
 
@@ -774,10 +779,130 @@ def test_uploaded_polygons_roundtrip_through_export():
     ]
     polygons = [MapPolygon(name="Untitled Polygon", ring=ring)]
     kml = build_kml([Pin(lat=40.6, lon=-73.9, type="ATR")], polygons)
-    _pins, restored_polys, _paths, _cameras, skipped = parse_kml_text(kml)
+    _pins, restored_polys, _paths, _cameras, _icons, skipped = parse_kml_text(kml)
     assert skipped == 0
     assert len(restored_polys) == 1
     assert restored_polys[0].name == "Untitled Polygon"
     assert [(p.lat, p.lon) for p in restored_polys[0].ring] == [
         (p.lat, p.lon) for p in ring
     ]
+
+
+# ── Icon markers ────────────────────────────────────────────────────────────
+# A placed icon is a Google Earth stock shape plus a color out of the app's
+# palette. Everything below is about the two arriving in the file together:
+# Google Earth multiplies the color into the artwork, so a shape written without
+# its tint is a different picture rather than a slightly-off one.
+
+
+def icon(shape="marker-dot", color="red", name="Icon 1", lat=40.5, lon=-73.5, folder=None):
+    return MapIcon(
+        name=name,
+        lat=lat,
+        lon=lon,
+        shape=shape,
+        color=color,
+        source_folder=folder or [],
+    )
+
+
+def test_icons_export_with_google_earths_own_artwork_and_the_color_picked():
+    kml = build_kml([Pin(lat=40.5, lon=-73.5)], None, None, None, [icon("car", "blue")])
+    assert "<href>http://maps.google.com/mapfiles/kml/shapes/cabs.png</href>" in kml
+    assert '<Style id="mapIcon-car-blue">' in kml
+    assert "<styleUrl>#mapIcon-car-blue</styleUrl>" in kml
+    # The tint, in the same saturated form a path of that color is drawn in.
+    assert f"<color>{KML_ICON_COLORS['blue']}</color>" in kml
+    # Sized and anchored as the camera is, so the two stand alike in Earth.
+    assert '<hotSpot x="0.5" y="0" xunits="fraction" yunits="fraction"/>' in kml
+
+
+def test_a_project_with_no_icons_carries_no_icon_style():
+    """The style block is unchanged for the projects that have never used one."""
+    kml = build_kml([Pin(lat=40.5, lon=-73.5)])
+    assert "mapIcon-" not in kml
+
+
+def test_one_style_per_shape_and_color_pair_however_many_wear_it():
+    icons = [
+        icon("car", "blue", "Icon 1"),
+        icon("car", "blue", "Icon 2"),
+        icon("car", "red", "Icon 3"),
+        icon("man", "blue", "Icon 4"),
+    ]
+    kml = build_kml([], None, None, None, icons)
+    assert kml.count('<Style id="mapIcon-car-blue">') == 1
+    assert kml.count('<Style id="mapIcon-car-red">') == 1
+    assert kml.count('<Style id="mapIcon-man-blue">') == 1
+    assert kml.count("<styleUrl>#mapIcon-car-blue</styleUrl>") == 2
+
+
+def test_icons_placed_in_the_app_are_gathered_in_their_own_folder():
+    kml = build_kml(
+        [Pin(lat=40.5, lon=-73.5, type="TMC")],
+        None,
+        None,
+        None,
+        [icon(name="Icon 1"), icon("man", "grn", "Person 1")],
+    )
+    assert kml.index("<Folder><name>TMC</name>") < kml.index("<Folder><name>Icons</name>")
+    assert '<Placemark id="icon-001"' in kml
+    assert '<Placemark id="icon-002"' in kml
+
+
+def test_an_uploaded_icon_goes_back_into_the_folder_it_came_from():
+    """The promise a client's pins get, extended to the icons beside them."""
+    kml = build_kml([], None, None, None, [icon(folder=["Site notes"])])
+    assert "<Folder><name>Site notes</name>" in kml
+    assert "<Folder><name>Icons</name>" not in kml
+
+
+def test_icon_names_are_xml_escaped():
+    kml = build_kml([], None, None, None, [icon(name='Gate <"A" & B>')])
+    assert "<name>Gate &lt;&quot;A&quot; &amp; B&gt;</name>" in kml
+
+
+def test_an_icon_survives_a_round_trip_as_the_icon_it_was():
+    placed = [icon("car", "blue", "Blue car", 40.5, -73.5), icon("man", "ylw", "Flagger")]
+    kml = build_kml([Pin(lat=40.6, lon=-73.6, type="ATR")], None, None, None, placed)
+    pins, _polygons, _paths, _cameras, restored, skipped = parse_kml_text(kml)
+    assert skipped == 0
+    assert len(pins) == 1  # the ATR pin, and nothing of the icons
+    assert [(i.name, i.shape, i.color) for i in restored] == [
+        ("Blue car", "car", "blue"),
+        ("Flagger", "man", "ylw"),
+    ]
+    assert (restored[0].lat, restored[0].lon) == (40.5, -73.5)
+
+
+def test_every_shape_in_the_catalogue_comes_back_out_of_a_round_trip_as_itself():
+    """No entry in the catalogue is a picture the parser cannot name again."""
+    placed = [icon(shape, name=shape) for shape in ICON_SHAPE_PATHS]
+    _pins, _polygons, _paths, _cameras, restored, _skipped = parse_kml_text(
+        build_kml([], None, None, None, placed)
+    )
+    assert [i.shape for i in restored] == list(ICON_SHAPE_PATHS)
+
+
+def test_every_color_in_the_palette_comes_back_out_of_a_round_trip_as_itself():
+    placed = [icon(color=color, name=color) for color in KML_ICON_COLORS]
+    _pins, _polygons, _paths, _cameras, restored, _skipped = parse_kml_text(
+        build_kml([], None, None, None, placed)
+    )
+    assert [i.color for i in restored] == list(KML_ICON_COLORS)
+
+
+def test_a_shape_that_is_not_in_the_catalogue_never_reaches_the_file():
+    """The style id is built from the shape key, so it has to be one of ours."""
+    made_up = MapIcon(lat=40.5, lon=-73.5, name="Odd", shape='x"><script>', color="red")
+    assert made_up.shape == DEFAULT_ICON_SHAPE
+    kml = build_kml([], None, None, None, [made_up])
+    assert "script" not in kml
+
+
+def test_an_icon_does_not_unlock_the_pin_folders():
+    """A map of nothing but icons is a file of nothing but icons."""
+    kml = build_kml([], None, None, None, [icon()])
+    for folder in ("TMC", "ATR", "OTHER"):
+        assert f"<Folder><name>{folder}</name>" not in kml
+    assert "<Folder><name>Icons</name>" in kml

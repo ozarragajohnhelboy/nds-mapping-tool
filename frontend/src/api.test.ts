@@ -183,7 +183,10 @@ describe("generateKmz", () => {
         sourceFolder: [],
       },
     ];
-    const blob = await generateKmz(pins, polygons, paths, cameras, "OHIO", "study.kmz");
+    const icons = [
+      { id: "i1", name: "Car 1", lat: 41.53, lon: -81.73, shape: "car", color: "blue", sourceFolder: [] },
+    ];
+    const blob = await generateKmz(pins, polygons, paths, cameras, icons, "OHIO", "study.kmz");
 
     expect(blob).toBeInstanceOf(Blob);
     const [url, init] = authFetchMock.mock.calls[0];
@@ -207,6 +210,16 @@ describe("generateKmz", () => {
         },
       ],
       cameras: [{ name: "Camera 1", lat: 41.51, lon: -81.71, sourceFolder: ["CAM"] }],
+      icons: [
+        {
+          name: "Car 1",
+          lat: 41.53,
+          lon: -81.73,
+          shape: "car",
+          color: "blue",
+          sourceFolder: [],
+        },
+      ],
       region: "OHIO",
       fileName: "study.kmz",
     });
@@ -230,7 +243,7 @@ describe("generateKmz", () => {
         },
       },
     ];
-    await generateKmz(measured, [], [], [], "OHIO", "study.kmz");
+    await generateKmz(measured, [], [], [], [], "OHIO", "study.kmz");
 
     const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
     expect(body.pins).toEqual(JSON.parse(JSON.stringify(pins)));
@@ -239,7 +252,7 @@ describe("generateKmz", () => {
 
   it("throws rather than handing back an error page as a download", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ detail: "Nothing to export." }, { status: 400 }));
-    await expect(generateKmz([], [], [], [], "OHIO", "study.kmz")).rejects.toThrow(
+    await expect(generateKmz([], [], [], [], [], "OHIO", "study.kmz")).rejects.toThrow(
       "Nothing to export.",
     );
   });

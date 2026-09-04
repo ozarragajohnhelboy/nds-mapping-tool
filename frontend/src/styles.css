@@ -2203,3 +2203,149 @@ select {
    where a background of its own would be swallowed by the hover. */
 .map-menu-item.is-pending { box-shadow: inset 2px 0 0 var(--blue); }
 .map-menu-note { flex: 0 0 auto; color: var(--ink-soft); font: 600 var(--fs-micro)/1 var(--mono); text-transform: uppercase; letter-spacing: 0.05em; }
+
+
+/* ── The icon picker ────────────────────────────────────────────────────────
+ *
+ * Google Earth Pro's Icon dialog: a grid of its own artwork, a row of colours,
+ * and what the two come to shown once before it is armed.
+ */
+
+/* One stock icon, drawn at whatever colour it is wearing.
+ *
+ * The artwork is the background and the colour is a `multiply` layer over it,
+ * masked by that same artwork so only the icon's own pixels are touched. That
+ * is what Google Earth does with an IconStyle colour — a multiply, not a paint
+ * — which is why white leaves an icon as its designer drew it and why a red car
+ * comes out a darker car rather than a red silhouette. `isolation` keeps the
+ * blend inside this element instead of reaching whatever it is sitting on. */
+.icon-art {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  background-image: var(--icon-art);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  isolation: isolate;
+}
+.icon-art::after {
+  position: absolute;
+  background: var(--icon-tint);
+  content: "";
+  inset: 0;
+  mask-image: var(--icon-art);
+  mask-position: center;
+  mask-repeat: no-repeat;
+  mask-size: contain;
+  mix-blend-mode: multiply;
+}
+
+.icon-picker-backdrop {
+  position: fixed;
+  z-index: 1000;
+  display: grid;
+  padding: 24px;
+  background: rgba(7, 28, 25, 0.62);
+  animation: fade-in 0.18s ease-out both;
+  backdrop-filter: blur(5px);
+  inset: 0;
+  place-items: center;
+}
+.icon-picker {
+  display: flex;
+  width: min(620px, 100%);
+  max-height: min(620px, 100%);
+  flex-direction: column;
+  border: 1px solid rgba(255, 255, 255, 0.75);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  animation: reveal-up 0.28s var(--ease-out) both;
+}
+.icon-picker-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 12px;
+}
+.icon-picker-head strong {
+  display: block;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+.icon-picker-head small { color: var(--ink-faint); font-size: var(--fs-xs); }
+
+/* The only part that scrolls: the headings and the colour row stay put, so the
+   colour is never scrolled off the choice it belongs to. */
+.icon-picker-grid {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  padding: 0 20px 8px;
+}
+.icon-picker-group {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: 8px 0 6px;
+  background: var(--surface);
+  color: var(--ink-faint);
+  font: 700 var(--fs-micro) var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.icon-choices {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
+  padding-bottom: 10px;
+}
+/* Untinted, exactly as Google Earth's own picker shows them: tinting the grid
+   would turn sixty different pictures into sixty shades of one. */
+.icon-choice {
+  display: grid;
+  aspect-ratio: 1;
+  padding: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+  place-items: center;
+  transition: background 140ms, border-color 140ms, transform 140ms var(--ease-out);
+}
+.icon-choice img { width: 30px; height: 30px; object-fit: contain; }
+.icon-choice:hover { border-color: var(--border-strong); background: var(--surface-soft); transform: translate3d(0, -1px, 0); }
+.icon-choice:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
+.icon-choice.is-picked { border-color: var(--pine-700); background: var(--surface-soft); box-shadow: inset 0 0 0 1px var(--pine-700); }
+
+.icon-picker-foot {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 20px 18px;
+  border-top: 1px solid var(--border);
+}
+.icon-picker-colors { display: flex; flex-wrap: wrap; gap: 7px; }
+.icon-picker-colors .swatch:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
+/* Pushed to the button, so the eye lands on the finished thing on its way to
+   the control that places it. */
+.icon-picker-preview { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.icon-picker-name { display: grid; color: var(--ink); font-size: var(--fs-sm); font-weight: 700; }
+.icon-picker-name small { color: var(--ink-faint); font-size: var(--fs-xs); font-weight: 600; }
+
+/* An icon's card in the location list. The camera card's shape, in the pine of
+   the tool that placed it rather than the camera's yellow, and with room for
+   the artwork itself where a camera has a glyph — one card in a list of five
+   has to say which icon it is about. */
+.icon-card { border-left-color: var(--pine-700); }
+.icon-card:hover { border-color: var(--pine-700); }
+.icon-card-icon { background: var(--pine-100); color: var(--ink-soft); }
+
+/* Placed icons in the map's tally. Pine, matching the card above and the tool
+   in the menu — it is the one thing on the map with no colour of its own to
+   borrow, since every icon on it may be wearing a different one. */
+.dot-icon { background: var(--pine-700); }

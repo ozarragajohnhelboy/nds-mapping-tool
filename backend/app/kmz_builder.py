@@ -23,6 +23,10 @@ recovery:
   whichever of the app's stock colors they were traced in.
 - Camera markers are point placemarks wearing Google Earth's stock movie-camera
   icon, under their own names.
+- Icon markers are point placemarks pointing at one of Google Earth's own stock
+  icons, tinted with the color they were placed in, under their own names. One
+  style per shape-and-color pair actually placed, so a map with three red cars
+  on it carries one style rather than three.
 - Nothing gets a folder of its own. A camera placed in the app is filed directly
   after the pin whose number it carries (CAM-001 under ATR-001), and a path drawn
   in the app directly after the camera it is nearest to — so one location reads
@@ -38,8 +42,12 @@ recovery:
   arrangement. Ones the app placed that pair with nothing — a camera whose number
   matches no pin, a path drawn where there is no camera — fall back to a trailing
   "Cameras" / "Paths" folder.
+- An icon is filed the same two ways, minus the pairing: one uploaded from a
+  client's file goes back to the folder it came in, and one placed in the app
+  goes to a trailing "Icons" folder. It pairs with no pin because nothing about
+  it says which pin it would be about — a car icon marks a car, not a count.
 - Placemark ids: tmc-pin-001 / atr-pin-001 / other-pin-001 / source-pin-001, …
-  numbered per type; camera-001, … for cameras.
+  numbered per type; camera-001, … for cameras; icon-001, … for icons.
 """
 import io
 import json
@@ -50,6 +58,12 @@ from .constants import (
     CAMERA_ICON_SCALE,
     CAMERA_ICON_URL,
     CAMERA_MARKER,
+    ICON_HOTSPOT,
+    ICON_MARKER,
+    ICON_SCALE,
+    ICON_SHAPE_PATHS,
+    ICON_URL,
+    KML_ICON_COLORS,
     KML_PATH_COLORS,
     KML_PATH_WIDTH,
     KML_POLY_BORDER,
@@ -59,7 +73,7 @@ from .constants import (
     SOURCE_PIN_FALLBACK_KEY,
 )
 from .geometry import flat_distance, js_num, point_in_ring
-from .models import LatLon, MapCamera, MapPath, MapPolygon, Pin
+from .models import LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
 from .naming import build_names, pad, seq_in_name, visible_seq
 
 
@@ -189,6 +203,50 @@ def _camera_placemark(placemark_id: str, camera: MapCamera) -> str:
         f'<ExtendedData><Data name="{CAMERA_MARKER}"><value>1</value></Data>'
         f"</ExtendedData>"
         f"<Point><coordinates>{js_num(camera.lon)},{js_num(camera.lat)},0"
+        f"</coordinates></Point></Placemark>"
+    )
+
+
+def _icon_style_id(shape: str, color: str) -> str:
+    """The style one shape-and-color pair shares.
+
+    Per pair rather than per icon, because that is what a style is for: fifty
+    red cars are one style referenced fifty times, not fifty inline copies of
+    the same four lines. Both halves are catalogue keys — MapIcon validates the
+    shape and the color is a Literal — so nothing user-typed reaches this id.
+    """
+    return f"mapIcon-{shape}-{color}"
+
+
+def _icon_marker_style(shape: str, color: str) -> str:
+    href = ICON_URL.format(path=ICON_SHAPE_PATHS[shape])
+    return (
+        f'<Style id="{_icon_style_id(shape, color)}"><IconStyle>'
+        f"<color>{KML_ICON_COLORS[color]}</color><scale>{ICON_SCALE}</scale>"
+        f"<Icon><href>{href}</href></Icon>{ICON_HOTSPOT}</IconStyle>"
+        f"{HIDE_BALLOON}</Style>"
+    )
+
+
+def _icon_placemark(placemark_id: str, icon: MapIcon) -> str:
+    # An icon keeps the name it wears in the app, for the reason a camera does:
+    # once the file is open in Google Earth the label is what tells two of them
+    # apart. The ExtendedData carries the shape and color rather than only a
+    # "this is one of ours" flag, so a re-import restores the exact icon instead
+    # of having to work it back out of the style the placemark points at.
+    marker = esc_xml(
+        json.dumps(
+            {"shape": icon.shape, "color": icon.color},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    )
+    return (
+        f'<Placemark id="{placemark_id}"><name>{esc_xml(icon.name)}</name>'
+        f"<styleUrl>#{_icon_style_id(icon.shape, icon.color)}</styleUrl>"
+        f'<ExtendedData><Data name="{ICON_MARKER}"><value>{marker}</value></Data>'
+        f"</ExtendedData>"
+        f"<Point><coordinates>{js_num(icon.lon)},{js_num(icon.lat)},0"
         f"</coordinates></Point></Placemark>"
     )
 
@@ -342,10 +400,12 @@ def build_kml(
     polygons: list[MapPolygon] | None = None,
     cameras: list[MapCamera] | None = None,
     paths: list[MapPath] | None = None,
+    icons: list[MapIcon] | None = None,
 ) -> str:
     polygons = polygons or []
     cameras = cameras or []
     paths = paths or []
+    icons = icons or []
     styles = [
         _icon_style("tmcPin", "ylw"),
         _icon_style("atrPinRed", "red"),
@@ -380,6 +440,12 @@ def build_kml(
             f"{CAMERA_ICON_HOTSPOT}</IconStyle>"
             f"{HIDE_BALLOON}</Style>"
         )
+    # One style per shape-and-color pair actually placed, so a file carries
+    # exactly the icon styles its icons use and no more — the same bargain the
+    # path colors above make. Sorted, so the block reads the same whatever order
+    # the icons happened to be dropped in.
+    for pair in sorted({(icon.shape, icon.color) for icon in icons}):
+        styles.append(_icon_marker_style(*pair))
 
     kml = (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -462,6 +528,18 @@ def build_kml(
         else:
             app_cameras.append(camera_blocks[index])
 
+    # Icons take the same two roads, without the pairing step the cameras go
+    # through first: one that arrived in a client's folder goes back into it,
+    # and one placed here has none to go back to.
+    app_icons: list[str] = []
+    for index, icon in enumerate(icons):
+        placemark = _icon_placemark(f"icon-{pad(index + 1)}", icon)
+        folder = _source_folder(icon.source_folder)
+        if folder:
+            uploaded[folder] = uploaded.get(folder, "") + placemark
+        else:
+            app_icons.append(placemark)
+
     for folder_name in ("TMC", "ATR", "OTHER"):
         if folders[folder_name]:
             key = (folder_name,)
@@ -485,6 +563,14 @@ def build_kml(
             f"{''.join(app_cameras)}</Folder>"
         )
 
+    if app_icons:
+        # Icons placed in the app, gathered where the cameras are and for the
+        # same reason: the end of the document, clear of the pin tree a client
+        # reads top to bottom, and in one folder they can be switched off from.
+        kml += (
+            f"<Folder><name>Icons</name><open>1</open>{''.join(app_icons)}</Folder>"
+        )
+
     return kml + "</Document></kml>"
 
 
@@ -493,9 +579,10 @@ def build_kmz(
     polygons: list[MapPolygon] | None = None,
     cameras: list[MapCamera] | None = None,
     paths: list[MapPath] | None = None,
+    icons: list[MapIcon] | None = None,
 ) -> bytes:
     """Zip the KML as doc.kml (stored, like JSZip's default in the macro)."""
-    kml = build_kml(pins, polygons, cameras, paths)
+    kml = build_kml(pins, polygons, cameras, paths, icons)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr("doc.kml", kml)

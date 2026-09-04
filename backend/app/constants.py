@@ -150,3 +150,139 @@ CAMERA_ICON_HOTSPOT = '<hotSpot x="0.5" y="0" xunits="fraction" yunits="fraction
 # ExtendedData key marking a placemark as a camera of ours. Written by the
 # builder, read by the parser — here so the two can never drift apart on it.
 CAMERA_MARKER = "ndsMappingToolCamera"
+
+# ── Icon markers ────────────────────────────────────────────────────────────
+# Google Earth's own stock icon set — the artwork its Icon picker offers — so an
+# icon placed here draws in Google Earth Pro as the icon it was placed with,
+# with no dependency on anything we host.
+#
+# Each entry stores a path under mapfiles/kml/ rather than a whole URL, because
+# the two programs want different schemes: the export writes http:// (what
+# Google Earth writes for its own stock styles, and what PUSHPIN_URL above
+# already does), while the browser needs https:// or the image is refused as
+# mixed content on a page served over TLS. Each side composes its own.
+#
+# The order is the picker's own: the shapes that only mark a spot first, since
+# that is what somebody dropping a point usually wants, then the icons that say
+# something about a location, each under the heading it is listed with here.
+_ICON_GROUPS: list[tuple[str, list[tuple[str, str, str]]]] = [
+    # The shapes that only mark a spot. Their paddle artwork is white, so the
+    # color picked alongside comes out of the export as itself rather than
+    # multiplied into somebody else's palette — see KML_ICON_COLORS below.
+    ("Markers", [
+        ("marker", "Marker", "paddle/wht-blank.png"),
+        ("marker-dot", "Marker dot", "paddle/wht-circle.png"),
+        ("marker-square", "Marker square", "paddle/wht-square.png"),
+        ("marker-diamond", "Marker diamond", "paddle/wht-diamond.png"),
+        ("marker-star", "Marker star", "paddle/wht-stars.png"),
+        ("circle", "Circle", "shapes/placemark_circle.png"),
+        ("square", "Square", "shapes/placemark_square.png"),
+        ("ring", "Ring", "shapes/donut.png"),
+        ("triangle", "Triangle", "shapes/triangle.png"),
+        ("star", "Star", "shapes/star.png"),
+        ("diamond", "Diamond", "shapes/open-diamond.png"),
+        ("target", "Target", "shapes/target.png"),
+        ("flag", "Flag", "shapes/flag.png"),
+        ("arrow", "Arrow", "shapes/arrow.png"),
+        ("caution", "Caution", "shapes/caution.png"),
+        ("forbidden", "No entry", "shapes/forbidden.png"),
+        ("info", "Information", "shapes/info_circle.png"),
+    ]),
+    # The ones a count job actually reaches for.
+    ("People & traffic", [
+        ("man", "Person", "shapes/man.png"),
+        ("woman", "Person (2)", "shapes/woman.png"),
+        ("hiker", "Pedestrian", "shapes/hiker.png"),
+        ("cycling", "Cyclist", "shapes/cycling.png"),
+        ("motorcycle", "Motorcycle", "shapes/motorcycling.png"),
+        ("car", "Car", "shapes/cabs.png"),
+        ("truck", "Truck", "shapes/truck.png"),
+        ("bus", "Bus", "shapes/bus.png"),
+        ("rail", "Rail", "shapes/rail.png"),
+        ("tram", "Tram", "shapes/tram.png"),
+        ("subway", "Subway", "shapes/subway.png"),
+        ("ferry", "Ferry", "shapes/ferry.png"),
+        ("airport", "Airport", "shapes/airports.png"),
+        ("heliport", "Heliport", "shapes/heliport.png"),
+        ("parking", "Parking", "shapes/parking_lot.png"),
+        ("fuel", "Fuel", "shapes/gas_stations.png"),
+        ("accessible", "Accessible", "shapes/wheel_chair_accessible.png"),
+        ("trail", "Trail", "shapes/trail.png"),
+    ]),
+    ("Places", [
+        ("house", "House", "shapes/homegardenbusiness.png"),
+        ("building", "Building", "shapes/realestate.png"),
+        ("school", "School", "shapes/schools.png"),
+        ("hospital", "Hospital", "shapes/hospitals.png"),
+        ("police", "Police", "shapes/police.png"),
+        ("fire", "Fire station", "shapes/firedept.png"),
+        ("post-office", "Post office", "shapes/post_office.png"),
+        ("church", "Church", "shapes/church.png"),
+        ("lodging", "Lodging", "shapes/lodging.png"),
+        ("dining", "Restaurant", "shapes/dining.png"),
+        ("coffee", "Cafe", "shapes/coffee.png"),
+        ("bar", "Bar", "shapes/bars.png"),
+        ("shopping", "Shopping", "shapes/shopping.png"),
+        ("grocery", "Grocery", "shapes/grocery.png"),
+        ("convenience", "Convenience", "shapes/convenience.png"),
+        ("mechanic", "Mechanic", "shapes/mechanic.png"),
+        ("phone", "Telephone", "shapes/phone.png"),
+        ("toilets", "Toilets", "shapes/toilets.png"),
+    ]),
+    ("Outdoors", [
+        ("park", "Park", "shapes/parks.png"),
+        ("picnic", "Picnic", "shapes/picnic.png"),
+        ("campground", "Campground", "shapes/campground.png"),
+        ("marina", "Marina", "shapes/marina.png"),
+        ("swimming", "Swimming", "shapes/swimming.png"),
+        ("golf", "Golf", "shapes/golf.png"),
+        ("water", "Water", "shapes/water.png"),
+        ("ranger", "Ranger station", "shapes/ranger_station.png"),
+    ]),
+]
+
+# Flattened into the record GET /api/config serves and the export looks a href
+# up by. Grouped above rather than carrying the heading on every entry: the
+# picker draws one block per heading, so a heading typed a second time and
+# spelled a hair differently would quietly split a section in two.
+ICON_SHAPES = [
+    {"key": key, "label": label, "group": group, "path": path}
+    for group, entries in _ICON_GROUPS
+    for key, label, path in entries
+]
+
+ICON_SHAPE_PATHS = {shape["key"]: shape["path"] for shape in ICON_SHAPES}
+ICON_SHAPE_KEYS = list(ICON_SHAPE_PATHS)
+# The red marker-with-a-dot: Google Earth's most recognizable placemark, and
+# what somebody who has not been near the picker yet gets.
+DEFAULT_ICON_SHAPE = "marker-dot"
+DEFAULT_ICON_COLOR = "red"
+
+# http:// for the same reason PUSHPIN_URL is: it is what Google Earth writes for
+# its own stock styles. The frontend builds the https:// form of the same path.
+ICON_URL = "http://maps.google.com/mapfiles/kml/{path}"
+
+# What an icon's color becomes in the exported file. The same palette a path is
+# drawn in, in the same saturated forms — an icon and the line it stands on can
+# then be given the one color and come out matching — so this is that map under
+# the name the icon code asks for it by.
+#
+# Google Earth multiplies an IconStyle color into the icon's own artwork, which
+# is exactly what its Icon picker's color swatch does. White therefore means
+# "the artwork as drawn": a blue car stays a blue car. That is why the plain
+# markers above use Google's white paddle art — white artwork takes a color
+# cleanly, where a colored icon takes a tint of it.
+KML_ICON_COLORS = KML_PATH_COLORS
+
+# Sized and anchored as the camera marker is, so the two kinds of placed marker
+# read as one size in Google Earth. Bottom-centre (a KML hotSpot is measured
+# from the lower-left, so y=0 is the foot of the image) stands an icon on its
+# point the way a pushpin stands on its tip — and is also where the Maps
+# JavaScript API anchors a marker by default, so the live map and the exported
+# file agree without either side being told twice.
+ICON_SCALE = "1.2"
+ICON_HOTSPOT = '<hotSpot x="0.5" y="0" xunits="fraction" yunits="fraction"/>'
+# ExtendedData key marking a placemark as an icon of ours, carrying the shape
+# and color it was placed with. Written by the builder, read by the parser —
+# here so the two can never drift apart on it.
+ICON_MARKER = "ndsMappingToolIcon"
