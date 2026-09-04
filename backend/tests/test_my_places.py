@@ -1,0 +1,232 @@
+"""My Places: each person's own work, kept between sessions.
+
+Two things are worth guarding here and they are not the SQL. The first is that
+the store is keyed by the Windows *login* and never by the display name, since
+two people can share a display name and one of them would be handed the other's
+map. The second is that "nothing saved" and "saved an empty map" stay different
+answers all the way through, because collapsing them would make clearing your
+map something the next sign-in silently undoes.
+"""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import ntlm_sso, routes
+from app.config import get_settings
+from app.main import create_app
+
+from conftest import TEST_JWT_SECRET, auth_header
+
+
+class FakeStore:
+    """The my_places table, as a dict keyed the way the real one is."""
+
+    def __init__(self):
+        self.rows: dict[str, dict] = {}
+        self.saves: list[tuple[str, dict]] = []
+
+    def load(self, *, username, database_url=None):
+        return self.rows.get(username)
+
+    def save(self, *, username, document, database_url=None):
+        self.saves.append((username, document))
+        self.rows[username] = document
+
+    def clear(self, *, username, database_url=None):
+        self.rows.pop(username, None)
+
+
+@pytest.fixture
+def store(monkeypatch):
+    fake = FakeStore()
+    monkeypatch.setattr(routes, "load_my_places", fake.load)
+    monkeypatch.setattr(routes, "save_my_places", fake.save)
+    monkeypatch.setattr(routes, "clear_my_places", fake.clear)
+    return fake
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch, store):
+    monkeypatch.setenv("USAGE_LOG_PATH", str(tmp_path / "usage.jsonl"))
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.setattr(ntlm_sso, "resolve_created_by_display_name", lambda _user: None)
+    get_settings.cache_clear()
+    yield TestClient(create_app(), headers=auth_header(username="nds-26013"))
+    get_settings.cache_clear()
+
+
+def a_pin(**over) -> dict:
+    """One pin, in the camelCase the browser sends."""
+    return {
+        "lat": 40.1,
+        "lon": -75.2,
+        "origName": "Main & 3rd",
+        "type": "TMC",
+        "label": "",
+        "customId": "",
+        "nameOverride": "",
+        "persons": 1,
+        "tmcDuration": "",
+        "atrSubtypeSelect": "",
+        "atrDurationCustom": "",
+        "speedRequest": False,
+        "otherColorKey": "ylw",
+        "otherSuffix": "",
+        "sourceName": "",
+        "sourceColorKey": "",
+        "sourceFolder": [],
+        "description": "",
+        **over,
+    }
+
+
+def test_a_fresh_account_has_nothing_saved(client):
+    body = client.get("/api/my-places").json()
+    assert body == {"saved": False, "document": None}
+
+
+def test_saving_then_signing_in_again_brings_the_work_back(client):
+    client.put("/api/my-places", json={"pins": [a_pin()], "region": "NOCAL"})
+
+    body = client.get("/api/my-places").json()
+    assert body["saved"] is True
+    assert [pin["origName"] for pin in body["document"]["pins"]] == ["Main & 3rd"]
+
+
+def test_a_cleared_map_stays_cleared(client):
+    """The whole reason `saved` exists: an empty map is a decision, not a gap."""
+    client.put("/api/my-places", json={"pins": [a_pin()]})
+    client.put("/api/my-places", json={"pins": []})
+
+    body = client.get("/api/my-places").json()
+    assert body["saved"] is True
+    assert body["document"]["pins"] == []
+
+
+def test_saving_replaces_rather_than_accumulates(client):
+    client.put("/api/my-places", json={"pins": [a_pin(), a_pin()]})
+    client.put("/api/my-places", json={"pins": [a_pin(origName="Only one")]})
+
+    document = client.get("/api/my-places").json()["document"]
+    assert [pin["origName"] for pin in document["pins"]] == ["Only one"]
+
+
+def test_deleting_takes_it_back_to_a_fresh_start(client):
+    client.put("/api/my-places", json={"pins": [a_pin()]})
+
+    assert client.delete("/api/my-places").json() == {"saved": False, "document": None}
+    assert client.get("/api/my-places").json()["saved"] is False
+
+
+def test_the_store_is_keyed_by_the_login_not_the_display_name(client, store):
+    """Two people share a display name; neither should see the other's map."""
+    client.put("/api/my-places", json={"pins": [a_pin()]})
+
+    assert [username for username, _document in store.saves] == ["nds-26013"]
+
+
+def test_one_persons_work_is_invisible_to_another(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("USAGE_LOG_PATH", str(tmp_path / "usage.jsonl"))
+    monkeypatch.setenv("JWT_SECRET", TEST_JWT_SECRET)
+    monkeypatch.setattr(ntlm_sso, "resolve_created_by_display_name", lambda _user: None)
+    get_settings.cache_clear()
+    app = create_app()
+
+    mine = TestClient(app, headers=auth_header(username="nds-26013"))
+    theirs = TestClient(app, headers=auth_header(username="nds-99999"))
+
+    mine.put("/api/my-places", json={"pins": [a_pin()]})
+
+    assert theirs.get("/api/my-places").json() == {"saved": False, "document": None}
+    get_settings.cache_clear()
+
+
+def test_an_unsigned_request_is_turned_away(client):
+    assert client.get("/api/my-places", headers={"Authorization": ""}).status_code == 401
+
+
+def test_the_region_travels_with_the_pins(client):
+    """Region governs how pins are numbered — restoring one without it would
+    bring the work back wearing another region's settings."""
+    client.put("/api/my-places", json={"pins": [a_pin()], "region": "SOCAL"})
+
+    assert client.get("/api/my-places").json()["document"]["region"] == "SOCAL"
+
+
+def test_routes_are_not_saved(client):
+    """Working drawings for a pair of uploaded lists — a half-restored route
+    would be worse than none, so the model has no room for one."""
+    client.put("/api/my-places", json={"pins": [], "routes": [{"nonsense": True}]})
+
+    assert "routes" not in client.get("/api/my-places").json()["document"]
+
+
+def test_a_row_written_by_an_older_build_does_not_break_sign_in(client, store):
+    """It opens empty and the next save rewrites it — far better than a 500
+    that leaves somebody unable to start the app at all."""
+    store.rows["nds-26013"] = {"pins": [{"lat": "not a number"}]}
+
+    assert client.get("/api/my-places").json() == {"saved": False, "document": None}
+
+
+def test_the_stored_shape_is_the_wire_shape(client, store):
+    """Stored camelCase, so what goes into the column is what comes back out of
+    the API — one format, not two kept in step by hand."""
+    client.put("/api/my-places", json={"pins": [a_pin()]})
+
+    _username, document = store.saves[0]
+    assert "origName" in document["pins"][0]
+    assert "orig_name" not in document["pins"][0]
+
+
+def test_a_database_that_is_down_says_so_rather_than_looking_empty(
+    client, monkeypatch
+):
+    """An empty answer would read as 'your work is gone' — the worst possible
+    lie to tell somebody whose map is merely unreachable."""
+
+    def explode(**_kwargs):
+        raise RuntimeError("connection refused")
+
+    monkeypatch.setattr(routes, "load_my_places", explode)
+
+    # RuntimeError is not one of the handled types, so it surfaces rather than
+    # being mistaken for "nothing saved".
+    with pytest.raises(RuntimeError):
+        client.get("/api/my-places")
+
+
+def test_client_ids_survive_a_round_trip(client):
+    """A camera remembers its pin by client id — reissuing ids on restore would
+    bring every camera back orphaned."""
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [a_pin(id="pin-1")],
+            "cameras": [
+                {"id": "cam-1", "pinId": "pin-1", "name": "CAM", "lat": 40.1, "lon": -75.2}
+            ],
+        },
+    )
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["pins"][0]["id"] == "pin-1"
+    assert document["cameras"][0]["pinId"] == "pin-1"
+
+
+def test_a_deliberate_gap_in_the_numbering_survives(client):
+    """seq is why a pin can be number 5 with no number 4 — restore by list
+    position would quietly close the gap."""
+    client.put("/api/my-places", json={"pins": [a_pin(id="p", seq=5)]})
+
+    assert client.get("/api/my-places").json()["document"]["pins"][0]["seq"] == 5
+
+
+def test_a_stale_mileage_reading_is_not_restored(client):
+    """It goes stale when either end moves and is retaken from the card."""
+    client.put(
+        "/api/my-places",
+        json={"pins": [a_pin(pricingDistance={"metres": 1200, "label": "old"})]},
+    )
+
+    assert "pricingDistance" not in client.get("/api/my-places").json()["document"]["pins"][0]

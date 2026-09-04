@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PlacesPanel } from "./PlacesPanel";
-import { placesTree } from "../places";
+import { placeFileId, placesTree, PLACE_ROOT } from "../places";
 import type { MineCounts, PlaceContents, PlaceFile } from "../places";
 import { toggleLayer } from "../layers";
 import type { LayerNode, LayerState } from "../layers";
@@ -41,14 +41,14 @@ function Harness({
   mine = NO_MINE,
   startOpen = true,
   onRemove = () => {},
-  onOpenFiles = () => {},
+  onDropNode = () => {},
   busy = false,
 }: {
   files?: PlaceFile[];
   mine?: MineCounts;
   startOpen?: boolean;
   onRemove?: (node: LayerNode) => void;
-  onOpenFiles?: (picked: File[]) => void;
+  onDropNode?: (draggedId: string, targetId: string) => void;
   busy?: boolean;
 }) {
   const [state, setState] = useState<LayerState>({});
@@ -70,15 +70,13 @@ function Harness({
         })
       }
       onRemove={onRemove}
-      onOpenFiles={onOpenFiles}
+      onDropNode={onDropNode}
       busy={busy}
     />
   );
 }
 
 const box = (name: string) => screen.getByRole("checkbox", { name });
-const fileInput = (): HTMLInputElement =>
-  document.querySelector('input[type="file"]') as HTMLInputElement;
 
 describe("the places panel", () => {
   it("draws Earth's two headings", () => {
@@ -93,11 +91,6 @@ describe("the places panel", () => {
     expect(box("second.kmz")).toBeInTheDocument();
   });
 
-  it("keeps its Open control reachable while it is rolled up", () => {
-    render(<Harness startOpen={false} />);
-    expect(screen.getByRole("button", { name: /open a kmz/i })).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox", { name: "Temporary Places" })).not.toBeInTheDocument();
-  });
 
   it("unrolls from its header", async () => {
     const user = userEvent.setup();
@@ -150,36 +143,92 @@ describe("closing a file", () => {
   });
 });
 
-describe("opening files", () => {
-  it("takes several at once", async () => {
-    const user = userEvent.setup();
-    const onOpenFiles = vi.fn();
-    render(<Harness onOpenFiles={onOpenFiles} />);
-    await user.upload(fileInput(), [
-      new File(["<kml/>"], "one.kml", { type: "application/vnd.google-earth.kml+xml" }),
-      new File(["<kml/>"], "two.kml", { type: "application/vnd.google-earth.kml+xml" }),
-    ]);
-    expect(onOpenFiles).toHaveBeenCalledTimes(1);
-    expect(onOpenFiles.mock.calls[0][0].map((file: File) => file.name)).toEqual([
-      "one.kml",
-      "two.kml",
-    ]);
+describe("keeping a file", () => {
+  /** The row wrapping a checkbox — what carries the drag handlers. */
+  const row = (name: string) => box(name).closest(".layer-row") as HTMLElement;
+
+  /** A dataTransfer good enough for the handlers under test. */
+  const transfer = () => {
+    const store = new Map<string, string>();
+    return {
+      types: [] as string[],
+      effectAllowed: "",
+      dropEffect: "",
+      setData(type: string, value: string) {
+        store.set(type, value);
+        this.types = [...store.keys()];
+      },
+      getData: (type: string) => store.get(type) ?? "",
+    };
+  };
+
+  it("lets an opened file be picked up", () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    expect(row("a.kmz")).toHaveAttribute("draggable", "true");
   });
 
-  it("lets the same file be picked again after it has been closed", async () => {
-    const user = userEvent.setup();
-    const onOpenFiles = vi.fn();
-    render(<Harness onOpenFiles={onOpenFiles} />);
-    const again = () =>
-      user.upload(fileInput(), new File(["<kml/>"], "same.kml", { type: "text/xml" }));
-    await again();
-    await again();
-    expect(onOpenFiles).toHaveBeenCalledTimes(2);
+  it("does not let the analyst's own rows be picked up", () => {
+    render(<Harness mine={{ ...NO_MINE, pins: 3 }} />);
+    expect(row("Pins (3)")).not.toHaveAttribute("draggable");
+    expect(row("My Places")).not.toHaveAttribute("draggable");
   });
 
-  it("refuses a second pick while one is still being read", () => {
+  it("hands back both ends of the drag when a file is dropped on My Places", () => {
+    const onDropNode = vi.fn();
+    render(<Harness files={[opened("a.kmz", "id-a")]} onDropNode={onDropNode} />);
+    const data = transfer();
+
+    fireEvent.dragStart(row("a.kmz"), { dataTransfer: data });
+    fireEvent.dragOver(row("My Places"), { dataTransfer: data });
+    fireEvent.drop(row("My Places"), { dataTransfer: data });
+
+    expect(onDropNode).toHaveBeenCalledWith(placeFileId("id-a"), PLACE_ROOT.mine);
+  });
+
+  it("will not take a drop on Temporary Places — there is nothing to keep there", () => {
+    const onDropNode = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onDropNode={onDropNode} />);
+    const data = transfer();
+
+    fireEvent.dragStart(row("a.kmz"), { dataTransfer: data });
+    fireEvent.drop(row("Temporary Places"), { dataTransfer: data });
+
+    expect(onDropNode).not.toHaveBeenCalled();
+  });
+
+  it("lights up the heading only for a drag it can actually take", () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    const data = transfer();
+
+    // A file dragged in from the desktop carries no row of ours.
+    fireEvent.dragOver(row("My Places"), { dataTransfer: { ...data, types: ["Files"] } });
+    expect(row("My Places")).not.toHaveClass("is-drop-over");
+
+    fireEvent.dragStart(row("a.kmz"), { dataTransfer: data });
+    fireEvent.dragOver(row("My Places"), { dataTransfer: data });
+    expect(row("My Places")).toHaveClass("is-drop-over");
+  });
+
+  it("stops lighting up once the drag leaves", () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    const data = transfer();
+
+    fireEvent.dragStart(row("a.kmz"), { dataTransfer: data });
+    fireEvent.dragOver(row("My Places"), { dataTransfer: data });
+    fireEvent.dragLeave(row("My Places"), { dataTransfer: data });
+
+    expect(row("My Places")).not.toHaveClass("is-drop-over");
+  });
+
+  it("offers no way to open a file of its own — the sidebar does that", () => {
+    render(<Harness />);
+    expect(screen.queryByRole("button", { name: /open a kmz/i })).not.toBeInTheDocument();
+    expect(document.querySelector('input[type="file"]')).toBeNull();
+  });
+
+  it("says so while a file is being read", () => {
     render(<Harness busy />);
-    expect(screen.getByRole("button", { name: /open a kmz/i })).toBeDisabled();
+    expect(screen.getByRole("status", { name: "Working" })).toBeInTheDocument();
   });
 });
 

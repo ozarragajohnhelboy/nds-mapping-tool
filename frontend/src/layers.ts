@@ -58,6 +58,14 @@ export interface LayerNode {
    * Places panel that come and go — see places.ts.
    */
   removable?: boolean;
+  /**
+   * The row can be picked up and dropped on another — how an opened file is
+   * moved out of Temporary Places and into My Places, which is the gesture
+   * Google Earth uses for "keep this".
+   */
+  draggable?: boolean;
+  /** The row accepts a dropped one. Only My Places does. */
+  dropTarget?: boolean;
   children?: LayerNode[];
 }
 

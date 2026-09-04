@@ -250,5 +250,85 @@ class GenerateRequest(CamelModel):
     file_name: str = DEFAULT_FILENAME_TEMPLATE
 
 
+class SavedPin(Pin):
+    """A pin as My Places stores it: everything the export needs, and two
+    fields the export does not.
+
+    `id` is presentation-only everywhere else — React keys, marker bookkeeping
+    — which is why no other model carries one. Here it has to survive: a camera
+    remembers which pin it belongs to *by* that id, and a restore that reissued
+    ids would bring every camera back orphaned, no longer following its pin
+    through a renumber.
+
+    `seq` is the pin's number within its type group. Without it a restore falls
+    back to numbering by list position, which silently closes any gap somebody
+    deliberately left — the one thing a per-pin number exists to allow.
+
+    `pricingDistance` is deliberately not here. It is a measurement taken
+    against the national pricing map, it goes stale when either end moves, and
+    it is retaken from a control on the pin's own card. Restoring a reading
+    from a fortnight ago would be restoring a number nobody should trust.
+    """
+
+    id: str = ""
+    seq: Optional[int] = None
+
+
+class SavedPolygon(MapPolygon):
+    id: str = ""
+
+
+class SavedPath(MapPath):
+    id: str = ""
+    # Imported routes come back locked, the way they were traced: hundreds of
+    # vertices, drawn without edit handles.
+    locked: bool = False
+
+
+class SavedCamera(MapCamera):
+    id: str = ""
+    # Which pin this camera belongs to, by client id — see SavedPin.
+    pin_id: str = ""
+
+
+class SavedIcon(MapIcon):
+    id: str = ""
+
+
+class MyPlacesDocument(CamelModel):
+    """One person's My Places — their own work, kept between sessions.
+
+    The same five kinds the export is built from, plus the region that governs
+    how the pins are numbered. Routes are deliberately absent: they are working
+    drawings for a pair of uploaded lists, the KMZ carries nothing that could
+    rebuild them, and a restore that produced half a route would be worse than
+    one that produced none.
+
+    Validated on the way in rather than stored as free JSON. The column is
+    JSONB and could take anything, but this is content the browser will draw on
+    a map and hand to the export — so it is checked at the door, by the same
+    models the parser and the generator already use.
+    """
+
+    pins: list[SavedPin] = Field(default_factory=list)
+    polygons: list[SavedPolygon] = Field(default_factory=list)
+    paths: list[SavedPath] = Field(default_factory=list)
+    cameras: list[SavedCamera] = Field(default_factory=list)
+    icons: list[SavedIcon] = Field(default_factory=list)
+    region: RegionKey = DEFAULT_REGION
+
+
+class MyPlacesResponse(CamelModel):
+    """What GET /api/my-places answers.
+
+    `saved` distinguishes "you have never saved anything" from "you saved an
+    empty map". Without it a cleared map would come back full at the next
+    sign-in, which is the one thing a restore must never do.
+    """
+
+    saved: bool
+    document: Optional[MyPlacesDocument] = None
+
+
 class UsageEvent(CamelModel):
     name: Optional[str] = None

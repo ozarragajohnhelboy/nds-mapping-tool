@@ -1,4 +1,4 @@
-"""PostgreSQL persistence for file upload/download activity.
+"""PostgreSQL persistence: upload/download activity, and each person's My Places.
 
 The engine setup follows bt-upload-app's SQLAlchemy + psycopg2 convention so
 the same DATABASE_URL format works locally and in a future deployment.
@@ -6,6 +6,7 @@ the same DATABASE_URL format works locally and in a future deployment.
 
 from __future__ import annotations
 
+import json
 import re
 import threading
 from functools import lru_cache
@@ -176,3 +177,84 @@ def record_file_activity(
             },
         ).scalar_one()
     return int(row_id)
+
+
+def load_my_places(
+    *,
+    username: str,
+    database_url: str | None = None,
+) -> dict | None:
+    """This person's saved document, or None when they have never saved one.
+
+    None and an empty document are different answers and are kept that way: the
+    first means "you have nothing here", which is a fresh start, and the second
+    means "you cleared your map", which has to survive a sign-out or clearing it
+    would be undone by the next sign-in.
+    """
+    login = (username or "").strip().lower()
+    if not login:
+        return None
+
+    engine = get_engine(database_url)
+    with engine.begin() as connection:
+        row = connection.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                "SELECT document FROM my_places WHERE username = :username"
+            ),
+            {"username": login},
+        ).scalar_one_or_none()
+    return row
+
+
+def save_my_places(
+    *,
+    username: str,
+    document: dict,
+    database_url: str | None = None,
+) -> None:
+    """Write this person's document, replacing whatever was there.
+
+    An upsert rather than an insert-or-update pair: one person has one row, the
+    browser saves the whole thing after every edit, and last write wins is the
+    correct rule when the only writer is the person themselves. Two tabs open on
+    the same account will overwrite each other, which is the same bargain Google
+    Earth makes with two windows over one myplaces.kml.
+    """
+    login = (username or "").strip().lower()
+    if not login:
+        raise ValueError("username is required")
+
+    engine = get_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                """
+                INSERT INTO my_places (username, document, updated_at)
+                VALUES (:username, CAST(:document AS JSONB), now())
+                ON CONFLICT (username) DO UPDATE
+                    SET document = EXCLUDED.document,
+                        updated_at = now()
+                """
+            ),
+            {"username": login, "document": json.dumps(document)},
+        )
+
+
+def clear_my_places(
+    *,
+    username: str,
+    database_url: str | None = None,
+) -> None:
+    """Forget this person's document entirely — back to a fresh start."""
+    login = (username or "").strip().lower()
+    if not login:
+        return
+
+    engine = get_engine(database_url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(  # nosemgrep: avoid-sqlalchemy-text
+                "DELETE FROM my_places WHERE username = :username"
+            ),
+            {"username": login},
+        )

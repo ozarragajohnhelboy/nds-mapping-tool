@@ -7,6 +7,8 @@ import type {
   MapIcon,
   MapPath,
   MapPolygon,
+  MyPlaces,
+  MyPlacesDocument,
   Pin,
   ReferenceLayer,
   RoutePair,
@@ -159,6 +161,42 @@ export async function fetchCurrentUser(): Promise<CurrentUser | null> {
   } catch {
     return null;
   }
+}
+
+/**
+ * My Places: the analyst's own work, kept between sessions.
+ *
+ * Server-side rather than in the browser, because it follows the person. Google
+ * Earth writes this to a file on the machine you sat at; somebody who works at a
+ * desk and then on a laptop would find "their" places on one of them, which is
+ * the wrong half of the promise. Keyed by the Windows login the JWT already
+ * carries, so there is nothing extra to sign in to.
+ *
+ * `saved` is not the same as an empty document, and callers must not treat it
+ * as one: false means "you have never saved anything here", true with no pins
+ * means "you cleared your map", and a restore that confused the two would put
+ * back work somebody had deliberately thrown away.
+ */
+export async function fetchMyPlaces(): Promise<MyPlaces> {
+  const response = await authFetch("/api/my-places");
+  if (!response.ok) await fail(response);
+  return response.json();
+}
+
+/** Write the whole document, replacing whatever was there. */
+export async function saveMyPlaces(document: MyPlacesDocument): Promise<void> {
+  const response = await authFetch("/api/my-places", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    // The measurement goes for the reason it goes on generate: it is a note
+    // against a pricing map that both ends can move away from, retaken from
+    // the pin's own card, and not something to hand back a fortnight later.
+    body: JSON.stringify({
+      ...document,
+      pins: document.pins.map(({ pricingDistance: _measured, ...pin }) => pin),
+    }),
+  });
+  if (!response.ok) await fail(response);
 }
 
 /** Fire-and-forget usage ping (replaces the macro's Firebase logging). */

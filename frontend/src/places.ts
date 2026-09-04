@@ -324,6 +324,9 @@ export function placesTree(
       label: file.name,
       icon: icons.file(),
       removable: true,
+      // Picked up and dropped on My Places to keep it — Earth's own gesture,
+      // and the only way a file crosses from one heading to the other.
+      draggable: true,
       hint: summary === "" ? `${file.name} — nothing this map can draw` : `${file.name} — ${summary}`,
       children: kinds.map(({ kind, n }) => {
         const label = PLACE_KINDS.find((entry) => entry.kind === kind)!;
@@ -341,7 +344,11 @@ export function placesTree(
       id: PLACE_ROOT.mine,
       label: "My Places",
       icon: icons.folder(),
-      hint: "Your own work — what the export is built from",
+      hint: "Your own work — saved against your login, and what the export is built from. Drag a file here to keep it.",
+      // The one place a dragged file can land. Dropping one here is what turns
+      // "a file I opened" into "my work": it joins the document, and the
+      // document is what is saved against the login.
+      dropTarget: true,
       children: mineRows,
     },
     {

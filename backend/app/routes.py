@@ -22,11 +22,18 @@ from .constants import (
     OTHER_PIN_PRESETS,
     REGIONS,
 )
-from .database import record_file_activity
+from .database import (
+    clear_my_places,
+    load_my_places,
+    record_file_activity,
+    save_my_places,
+)
 from .kml_io import ParseError, parse_location_file, parse_route_file, parse_upload
 from .kmz_builder import build_kmz
 from .models import (
     GenerateRequest,
+    MyPlacesDocument,
+    MyPlacesResponse,
     ParseCsvResponse,
     ParseResponse,
     ParseRouteResponse,
@@ -295,6 +302,83 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"
         },
     )
+
+
+def _places_owner(request: Request) -> str:
+    """Whose My Places this request is about.
+
+    The Windows login, never the display name. `created_by` is an AD
+    displayName — two people called Alex Morgan share one, and it changes when
+    somebody marries — so it labels activity but must never key storage. The
+    sAMAccountName is what the JWT carries, what `app_users` is keyed by, and
+    what stays put for the life of the account.
+
+    401 rather than a fallback: every other route can degrade to "Anonymous"
+    because it is only writing a label, whereas this one would be handing one
+    person's map to whoever asked next.
+    """
+    login = (
+        getattr(request.state, "sam_account_name", None)
+        or getattr(request.state, "remote_user", None)
+        or ""
+    ).strip()
+    if not login:
+        raise HTTPException(status_code=401, detail="Sign in to use My Places.")
+    return login
+
+
+@router.get("/my-places", response_model=MyPlacesResponse)
+def get_my_places(request: Request) -> MyPlacesResponse:
+    """This person's saved work, restored at sign-in."""
+    try:
+        document = load_my_places(username=_places_owner(request))
+    except (SQLAlchemyError, ValueError) as exc:
+        logger.exception("Could not read My Places")
+        raise HTTPException(
+            status_code=503, detail="Your saved places could not be read."
+        ) from exc
+    if document is None:
+        return MyPlacesResponse(saved=False, document=None)
+    # A row written by an older build may not satisfy today's models. Answering
+    # "nothing saved" beats a 500 that leaves the app unable to start: the map
+    # opens empty and the next save writes a row this build can read.
+    try:
+        return MyPlacesResponse(saved=True, document=MyPlacesDocument(**document))
+    except ValueError:
+        logger.warning("Discarding an unreadable My Places row")
+        return MyPlacesResponse(saved=False, document=None)
+
+
+@router.put("/my-places", response_model=MyPlacesResponse)
+def put_my_places(document: MyPlacesDocument, request: Request) -> MyPlacesResponse:
+    """Replace this person's saved work with what the browser is holding."""
+    try:
+        save_my_places(
+            username=_places_owner(request),
+            # by_alias so the stored JSON is the camelCase the browser reads
+            # back. The column is the wire format, not a second schema to keep
+            # in step with it.
+            document=document.model_dump(by_alias=True),
+        )
+    except (SQLAlchemyError, ValueError) as exc:
+        logger.exception("Could not save My Places")
+        raise HTTPException(
+            status_code=503, detail="Your places could not be saved."
+        ) from exc
+    return MyPlacesResponse(saved=True, document=document)
+
+
+@router.delete("/my-places", response_model=MyPlacesResponse)
+def delete_my_places(request: Request) -> MyPlacesResponse:
+    """Forget this person's saved work entirely."""
+    try:
+        clear_my_places(username=_places_owner(request))
+    except (SQLAlchemyError, ValueError) as exc:
+        logger.exception("Could not clear My Places")
+        raise HTTPException(
+            status_code=503, detail="Your places could not be cleared."
+        ) from exc
+    return MyPlacesResponse(saved=False, document=None)
 
 
 @router.post("/usage")

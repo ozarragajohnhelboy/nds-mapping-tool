@@ -556,6 +556,31 @@ export interface CurrentUser {
   memberOf: string[];
 }
 
+/**
+ * My Places on the wire — the analyst's own work as the server keeps it.
+ *
+ * The map document minus the routes, which are working drawings for a pair of
+ * uploaded lists that nothing stored could rebuild. Mirrors MyPlacesDocument in
+ * backend/app/models.py; the two are one shape, and the column stores it in
+ * exactly this form so there is no second format to keep in step.
+ */
+export interface MyPlacesDocument {
+  pins: Pin[];
+  polygons: MapPolygon[];
+  paths: MapPath[];
+  cameras: MapCamera[];
+  icons: MapIcon[];
+  region: string;
+}
+
+/** What GET /api/my-places answers. See `saved` — it is not the same question
+ *  as "is the document empty", and confusing the two would put back work
+ *  somebody deliberately cleared. */
+export interface MyPlaces {
+  saved: boolean;
+  document: MyPlacesDocument | null;
+}
+
 export const TYPE_ACCENTS: Record<PinType, string> = {
   TMC: "#FFD700",
   ATR: "#e05555",
@@ -576,7 +601,10 @@ export const TYPE_LABELS: Record<PinType, string> = {
   SOURCE: "unassigned",
 };
 
-const newId = (): string =>
+/** The app's id factory. Exported because a document restored from the server
+ *  may carry rows written before ids were stored, and those need one to be
+ *  drawn or keyed at all. */
+export const newId = (): string =>
   typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
     : `pin-${Date.now()}-${Math.random().toString(36).slice(2)}`;
