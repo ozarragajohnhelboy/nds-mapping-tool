@@ -153,12 +153,10 @@ async function openStudyFile(): Promise<void> {
   await screen.findAllByText(/Opened study\.kmz/);
 }
 
-/** Unroll the Places panel, if it is not already. Its rows are not rendered
- *  until it is, and clicking again would roll it back up. */
+/** Reveal Places without disturbing the independently open location list. */
 function openPlacesPanel(): void {
-  if (!screen.queryByRole("checkbox", { name: "My Places" })) {
-    fireEvent.click(screen.getByRole("button", { name: "Places" }));
-  }
+  const toggle = screen.getByRole("button", { name: /^Places(?: \d+ hidden)?$/ });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
 }
 
 /** Drag a file's row onto a heading. */
@@ -1213,65 +1211,61 @@ describe("route list upload", () => {
 });
 
 /**
- * The Layers panel — Google Earth's lower tree, over Google's own map data.
+ * The Layers tab — Google Earth's lower tree, over Google's own map data.
  *
  * The translation into style rules and map types is basemap.ts's, and is tested
- * there against a table. What is left for here is that the panel is Earth's:
- * the folders it opens with, the rows inside them, and the two rows that are
- * about the basemap rather than the analyst's work and must not be confused
- * with the ones above them.
+ * there against a table. What is left for here is that the tree is Earth's: the
+ * folders it opens with, the rows inside them, and the two rows that are about
+ * the basemap rather than the analyst's work and must not be confused with the
+ * ones above them.
  */
-describe("the Layers panel", () => {
-  const panel = () => screen.getByRole("complementary", { name: "Layers" });
-  const layerBox = (name: string) => within(panel()).getByRole("checkbox", { name });
-  /** The panel opens rolled up, so anything about its rows unrolls it first.
-   *  Pressing the same header strip again rolls it back down. */
-  const roll = () => userEvent.click(screen.getByRole("button", { name: "Layers" }));
+describe("the docked Layers panel", () => {
+  const layersToggle = () => screen.getByRole("button", { name: /^Layers(?: \d+ hidden)?$/ });
+  const tree = () => screen.getByRole("list", { name: "Layers" });
+  const layerBox = (name: string) => within(tree()).getByRole("checkbox", { name });
 
-  /**
-   * Rolled up to start.
-   *
-   * Google's map is only occasionally in the way, so the panel opens as a strip
-   * along the map's edge rather than as a column of checkboxes standing over
-   * the work. The strip still names itself, which is the whole of how anyone
-   * finds it.
-   */
-  it("starts rolled up, as a strip that says what it is", async () => {
+  const openLayers = async (): Promise<void> => {
+    if (layersToggle().getAttribute("aria-expanded") === "false") {
+      await userEvent.click(layersToggle());
+    }
+  };
+
+  it("offers Layers on an empty map independently of location details", async () => {
     await renderApp();
-    expect(within(panel()).queryByRole("checkbox")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Layers" })).toHaveAttribute(
-      "aria-expanded",
-      "false",
-    );
+    expect(screen.queryByRole("list", { name: "Layers" })).not.toBeInTheDocument();
+    expect(layersToggle()).toHaveAttribute("aria-expanded", "false");
+    await openLayers();
+    expect(tree()).toBeVisible();
+    expect(screen.queryByRole("complementary", { name: "Pin list" })).not.toBeInTheDocument();
   });
 
-  it("unrolls onto Earth's folders, closed, under Earth's names for them", async () => {
+  it("opens onto Earth's folders, closed, under Earth's names for them", async () => {
     await renderApp();
-    await roll();
+    await openLayers();
 
     for (const name of ["Primary Database", "Borders and Labels", "Places", "Roads", "More"]) {
       expect(layerBox(name)).toBeInTheDocument();
     }
     // Closed, the way Earth's own panel opens — five folders, not forty rows.
-    expect(within(panel()).queryByRole("checkbox", { name: "Highways" })).not.toBeInTheDocument();
+    expect(within(tree()).queryByRole("checkbox", { name: "Highways" })).not.toBeInTheDocument();
     expect(
-      within(panel()).getByRole("button", { name: "Expand Borders and Labels" }),
+      within(tree()).getByRole("button", { name: "Expand Borders and Labels" }),
     ).toBeInTheDocument();
   });
 
-  it("rolls back down again from the same strip", async () => {
+  it("collapses its own tree without closing Places", async () => {
     await renderApp();
-    await roll();
+    await openLayers();
     expect(layerBox("Primary Database")).toBeInTheDocument();
 
-    await roll();
-    expect(within(panel()).queryByRole("checkbox")).not.toBeInTheDocument();
+    await userEvent.click(layersToggle());
+    expect(screen.queryByRole("list", { name: "Layers" })).not.toBeInTheDocument();
   });
 
   it("opens a folder onto the rows it holds", async () => {
     await renderApp();
-    await roll();
-    await userEvent.click(within(panel()).getByRole("button", { name: "Expand Roads" }));
+    await openLayers();
+    await userEvent.click(within(tree()).getByRole("button", { name: "Expand Roads" }));
 
     for (const name of ["Highways", "Arterial roads", "Local roads", "Road names"]) {
       expect(layerBox(name)).toBeChecked();
@@ -1283,8 +1277,8 @@ describe("the Layers panel", () => {
    *  nobody trusted. */
   it("keeps Google's own overlays in More, and off", async () => {
     await renderApp();
-    await roll();
-    await userEvent.click(within(panel()).getByRole("button", { name: "Expand More" }));
+    await openLayers();
+    await userEvent.click(within(tree()).getByRole("button", { name: "Expand More" }));
 
     for (const name of ["Traffic", "Transit", "Bicycle routes"]) {
       expect(layerBox(name)).not.toBeChecked();
@@ -1296,7 +1290,7 @@ describe("the Layers panel", () => {
    *  satellite imagery, which the app opens on, there is nothing for it to do. */
   it("greys Terrain while the map is showing satellite imagery", async () => {
     await renderApp();
-    await roll();
+    await openLayers();
     expect(layerBox("Terrain")).toBeDisabled();
 
     await userEvent.click(screen.getByRole("button", { name: "Map" }));
@@ -1314,11 +1308,14 @@ describe("the Layers panel", () => {
   it("leaves the analyst's own work alone", async () => {
     await renderApp();
     await importTwoPins();
-    await roll();
+    await openLayers();
     const before = pinNames();
+    expect(pinDrawer()).toBeVisible();
+    expect(screen.getByRole("list", { name: "Places" })).toBeVisible();
     await userEvent.click(layerBox("Places"));
 
     expect(layerBox("Places")).not.toBeChecked();
+    // The location list stays visible beside Layers.
     expect(pinNames()).toEqual(before);
     expect(before).toHaveLength(2);
     expect(screen.getByText("Export preview")).toBeInTheDocument();
@@ -1330,31 +1327,49 @@ describe("the Layers panel", () => {
   it("is not a step in the undo history", async () => {
     await renderApp();
     await importTwoPins();
-    await roll();
+    await openLayers();
     await userEvent.click(layerBox("Roads"));
 
     expect(undoButton()).toHaveAccessibleName(/Undo opening study.kmz/);
   });
 
-  it("says from the header how much of the basemap is switched off", async () => {
+  it("says in its header how much of the basemap is switched off", async () => {
     await renderApp();
-    await roll();
+    await openLayers();
     await userEvent.click(layerBox("Roads"));
 
     // The four rows in that folder, and nothing else.
-    expect(within(panel()).getByText("4 hidden")).toBeInTheDocument();
+    expect(within(layersToggle()).getByText("4 hidden")).toBeInTheDocument();
   });
 
-  /** The reason starting rolled up costs nothing: the strip left on screen is
-   *  still carrying the warning. */
-  it("goes on saying so once the panel is rolled back down", async () => {
+  /** The reason a tab costs nothing: the strip is still carrying the warning
+   *  while the tree it belongs to is off screen. */
+  it("keeps selections and export fields while setup collapses beside both trees", async () => {
     await renderApp();
-    await roll();
-    await userEvent.click(layerBox("Roads"));
-    await roll();
+    await importTwoPins();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    const filename = screen.getByRole("textbox", { name: "Output filename" });
+    await userEvent.clear(filename);
+    await userEvent.type(filename, "My field survey");
+    await userEvent.click(screen.getByRole("button", { name: "Project setup" }));
+    await openLayers();
+    expect(pinDrawer()).toBeVisible();
+    expect(screen.getByRole("list", { name: "Places" })).toBeVisible();
+    expect(tree()).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: "Select all" })).toBeChecked();
+    await userEvent.click(screen.getByRole("button", { name: "Project setup" }));
+    expect(screen.getByRole("textbox", { name: "Output filename" })).toBe(filename);
+    expect(filename).toHaveValue("My field survey");
+  });
 
-    expect(within(panel()).queryByRole("checkbox")).not.toBeInTheDocument();
-    expect(within(panel()).getByText("4 hidden")).toBeInTheDocument();
+  it("keeps the hidden count visible when collapsed", async () => {
+    await renderApp();
+    await openLayers();
+    await userEvent.click(layerBox("Roads"));
+    await userEvent.click(layersToggle());
+
+    expect(screen.queryByRole("list", { name: "Layers" })).not.toBeInTheDocument();
+    expect(within(layersToggle()).getByText("4 hidden")).toBeInTheDocument();
   });
 });
 
@@ -1522,7 +1537,7 @@ describe("places", () => {
   it("lists the opened file under Temporary Places", async () => {
     await renderApp();
     await openStudyFile();
-    fireEvent.click(screen.getByRole("button", { name: "Places" }));
+    openPlacesPanel();
 
     expect(screen.getByRole("checkbox", { name: "study.kmz" })).toBeInTheDocument();
   });
@@ -1544,7 +1559,7 @@ describe("places", () => {
       target: { files: [new File(["<kml/>"], "second.kmz", { type: "application/vnd.google-earth.kmz" })] },
     });
     await screen.findAllByText(/Opened second\.kmz/);
-    fireEvent.click(screen.getByRole("button", { name: "Places" }));
+    openPlacesPanel();
 
     expect(screen.getByRole("checkbox", { name: "study.kmz" })).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "second.kmz" })).toBeInTheDocument();

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from "react";
+import type {
+  CSSProperties,
+  PointerEvent as ReactPointerEvent,
+  RefObject,
+} from "react";
 import type {
   AppConfig,
   IconShape,
@@ -1253,13 +1257,19 @@ export function PinPanel({
   const panel = (
     <aside
       className={`pin-panel ${open ? "is-open" : ""}`}
+      id="location-details"
       aria-label="Pin list"
       aria-hidden={!open}
       inert={!open}
     >
       <div className="pin-panel-head">
-        <div>
+        <div className="pin-panel-headings">
           <div className="pin-panel-title">Location details</div>
+          {/* Counts only. This line used to carry "drag to reorder · click to
+              focus" as well, which in a 300px column wrapped it to four lines
+              and made the header taller than the first card under it. The hint
+              is now a caption at the top of the list — beside the cards it is
+              actually describing, and out of the way once you scroll. */}
           <div className="pin-panel-sub">
             {[
               routes.length > 0
@@ -1269,22 +1279,22 @@ export function PinPanel({
               cameras.length > 0
                 ? `${cameras.length} camera${cameras.length !== 1 ? "s" : ""}`
                 : null,
-              icons.length > 0 ? `${icons.length} icon${icons.length !== 1 ? "s" : ""}` : null,
-              "drag to reorder · click to focus",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+              icons.length > 0
+                ? `${icons.length} icon${icons.length !== 1 ? "s" : ""}`
+                : null,
+            ].filter(Boolean).join(" · ")}
           </div>
         </div>
-        <div className="pin-panel-actions">
-          <button className="btn btn-outline-danger btn-sm" onClick={onClearAll}>
-            <IconTrash size={13} /> Clear pins
-          </button>
-          <button className="icon-btn" onClick={onClose} aria-label="Close pin list">
-            <IconX size={15} />
-          </button>
-        </div>
+        <button className="icon-btn" onClick={onClose} aria-label="Close pin list">
+          <IconX size={15} />
+        </button>
       </div>
+
+      {/* Select all, the running count, and Clear pins — the three controls that
+          act on the list rather than on the panel. Clear pins sat up in the
+          title bar before, where it had to share 300px with a heading and a
+          count line and squeezed both; down here it is beside the selection it
+          undoes, and the row was half empty anyway. */}
       {pins.length > 0 && (
         <div className="pin-panel-selectbar">
           <label className="select-all-toggle">
@@ -1300,9 +1310,22 @@ export function PinPanel({
           <span className="selected-count" aria-live="polite">
             {selectedCount} selected
           </span>
+          <button className="btn btn-outline-danger btn-xs" onClick={onClearAll}>
+            <IconTrash size={12} /> Clear pins
+          </button>
         </div>
       )}
-      <div className={`pin-panel-list ${active ? "is-dragging-list" : ""}`} ref={listRef}>
+      <div
+        className={`pin-panel-list ${active ? "is-dragging-list" : ""}`}
+        ref={listRef}
+      >
+        {/* Where the header's old hint went. Beside the cards it describes, and
+            only once there are two of them — with a single card there is
+            nothing to reorder and the line would be an instruction to do
+            something impossible. */}
+        {entries.length > 1 && (
+          <p className="pin-panel-hint">drag to reorder · click to focus</p>
+        )}
         {entries.map((entry, index) =>
           entry.kind === "route" ? (
             <RouteCard

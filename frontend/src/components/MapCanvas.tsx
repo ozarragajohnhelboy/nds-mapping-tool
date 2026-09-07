@@ -926,9 +926,14 @@ export function MapCanvas({
   const focusAnimationRef = useRef<number | null>(null);
   const pulseAnimationRef = useRef<number | null>(null);
   const pulseCircleRef = useRef<google.maps.Circle | null>(null);
+  /** Delays the arrival pulse until the camera has finished dodging a drawer
+   *  that is floating over the map. Unused while it is docked — there is no
+   *  dodge to wait for. */
   const pulseDelayRef = useRef<number | null>(null);
-  const markerRevealAnimationRef = useRef<number | null>(null);
+  /** Whether the drawer was open last time round, so its opening and its
+   *  closing each pan the camera once. */
   const previousPanelOpenRef = useRef(false);
+  const markerRevealAnimationRef = useRef<number | null>(null);
   // Street View takes over the map div while the panorama is up; tracked only so
   // the app's own overlay cards get out of its way.
   const [streetViewOpen, setStreetViewOpen] = useState(false);
@@ -1167,8 +1172,11 @@ export function MapCanvas({
     return () => listener.remove();
   }, [iconMode, mapsStatus]);
 
-  // The map container grows when the setup sidebar is hidden. Refresh Google
-  // Maps after the layout transition and preserve the current geographic view.
+  // The map container changes size at both its edges: it grows when the setup
+  // sidebar is hidden, and again when the details drawer is shut. Both are
+  // docked columns of the same grid, so both leave Google Maps holding a canvas
+  // the wrong size until it is told. Refresh after the layout transition and
+  // keep the geographic view where it was.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -1178,15 +1186,28 @@ export function MapCanvas({
       if (center) map.setCenter(center);
     }, 380);
     return () => window.clearTimeout(timer);
-  }, [sidebarCollapsed, mapsStatus]);
+  }, [sidebarCollapsed, panelOpen, mapsStatus]);
 
-  // How far to bias the camera so a focused pin lands clear of the pin drawer
-  // rather than behind it. The two numbers mirror `.pin-panel`'s width and
-  // max-width in styles.css — keep them in step if that panel is resized.
+  /**
+   * How far to bias the camera so a focused pin lands clear of the drawer.
+   *
+   * Zero on a wide screen, where the drawer has a column of its own: the map
+   * resizes beside it and there is nothing to dodge. On a narrower one the
+   * drawer floats over the map's right edge instead, and half its width is what
+   * puts the geographic centre back in the strip still showing.
+   *
+   * Which of the two is happening is read off the element rather than from a
+   * copy of the breakpoint, so this cannot drift out of step with the stylesheet
+   * that decides it. `offsetWidth` rather than a rect, because the panel may be
+   * mid-slide and a transform would report it narrower than it will settle.
+   */
   const drawerShift = (): number => {
-    const width = containerRef.current?.getBoundingClientRect().width ?? 0;
-    if (width < 700) return 0;
-    return Math.min(330, width * 0.96) / 2;
+    const panel = document.querySelector<HTMLElement>(".pin-panel");
+    if (!panel || getComputedStyle(panel).position === "static") return 0;
+    const mapWidth = containerRef.current?.getBoundingClientRect().width ?? 0;
+    // A full-width bottom sheet leaves no separate strip to centre horizontally.
+    if (mapWidth < 700 || panel.offsetWidth >= mapWidth) return 0;
+    return Math.min(panel.offsetWidth, mapWidth * 0.96) / 2;
   };
 
   /**
@@ -2539,8 +2560,9 @@ export function MapCanvas({
     });
   }, [polygons, streetViewOpen, mapsStatus]);
 
-  // The drawer overlays the right side of the map. Shift the camera just
-  // enough that the geographic center remains centered in the visible area.
+  // Put the geographic centre back where it was when the drawer comes and goes.
+  // Only bites while the drawer is floating over the map — docked it shifts by
+  // nothing, because the map resized instead of being covered.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || previousPanelOpenRef.current === panelOpen) return;
@@ -2625,6 +2647,9 @@ export function MapCanvas({
       pulseAnimationRef.current = window.requestAnimationFrame(animatePulse);
     };
 
+    // Docked, there is no sideways nudge to wait on and the pulse follows the
+    // camera straight in. Floating, the pin still has to be walked out from
+    // behind the drawer first, and the pulse waits for it to land.
     const completeFocus = () => {
       if (shift > 0) {
         map.panBy(shift, 0);

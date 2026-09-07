@@ -171,18 +171,30 @@ button,
 /* Shell */
 
 .app {
+  /* The workflow sidebar's column, published once so the header strip and
+     the workspace under it cannot drift apart. Trimmed from 392px: every
+     pixel spent here is a pixel the map does not get, and the panel holds a
+     heading, a dropzone and a handful of fields -- all of which read the
+     same at this width. */
+  --sidebar-w: 280px;
+  --header-h: 56px;
+  /* The details drawer's width. The column it sits in is either this or
+     nothing — see .workspace, which spells both states out rather than
+     swapping a variable inside one declaration. */
+  --drawer-open-w: 300px;
   display: grid;
   width: 100%;
   height: 100%;
-  grid-template-rows: 72px minmax(0, 1fr);
+  grid-template-rows: 56px minmax(0, 1fr);
   background: var(--canvas);
 }
+
 
 .app-header {
   position: relative;
   z-index: 100;
   display: grid;
-  grid-template-columns: 392px 1fr auto;
+  grid-template-columns: var(--sidebar-w) 1fr auto;
   align-items: center;
   min-width: 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
@@ -197,7 +209,7 @@ button,
   align-items: center;
   gap: 11px;
   height: 100%;
-  padding: 0 24px;
+  padding: 0 12px;
   border-right: 1px solid rgba(255, 255, 255, 0.1);
   overflow: hidden;
   transition: opacity 180ms ease, visibility 0s linear 0s;
@@ -234,6 +246,7 @@ button,
 }
 
 .badge-version {
+  padding-inline: 7px;
   margin-left: auto;
   border-color: rgba(242, 197, 111, 0.24);
   background: rgba(242, 197, 111, 0.1);
@@ -245,7 +258,7 @@ button,
   align-items: center;
   gap: 13px;
   min-width: 0;
-  padding: 0 28px;
+  padding: 0 18px;
 }
 
 .header-title-copy { min-width: 0; }
@@ -260,8 +273,8 @@ button,
   text-transform: uppercase;
 }
 
-.header-eyebrow { color: var(--header-eyebrow-ink); }
-.page-title { margin-top: 3px; color: #f7fbfa; font-size: var(--fs-xl); font-weight: 700; letter-spacing: -0.02em; }
+.header-eyebrow { display: none; color: var(--header-eyebrow-ink); }
+.page-title { margin-top: 0; color: #f7fbfa; font-size: var(--fs-xl); font-weight: 700; letter-spacing: -0.02em; }
 
 .header-stats {
   display: flex;
@@ -303,16 +316,37 @@ html[data-theme="dark"] .theme-icon-moon { color: var(--pine-950); transform: ro
 .header-divider { width: 1px; height: 20px; background: rgba(255, 255, 255, 0.12); }
 .header-region { font: var(--fs-xs) var(--mono); white-space: nowrap; }
 
+/* Sidebar, map, drawer. The outer two are chrome flush to the app's edges; the
+   map floats on the canvas between them.
+
+   One transition drives both edges: collapsing the sidebar and opening the
+   drawer are the same gesture — a track changing width — so they move at the
+   same pace and the map is simply what is left over. `overflow: hidden` is what
+   lets the drawer sit off the edge while its track is shut. */
 .workspace {
   display: grid;
   min-width: 0;
   min-height: 0;
-  grid-template-columns: 392px minmax(0, 1fr);
+  /* Spelled out, and it has to be. Left implicit the row is `auto`, which means
+     "as tall as the tallest item" — and one of the items is a drawer holding a
+     list of every pin on the map. That row grew to the length of the list,
+     stretched the sidebar and the map to match, and pushed both off the bottom
+     of the screen with nothing able to scroll. The row is the space it has. */
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0px;
+  overflow: hidden;
   transition: grid-template-columns 360ms var(--ease-out);
 }
 
+/* Four states, each writing its whole track list out. Sidebar open or shut
+   against drawer open or shut — the same way the sidebar's collapse has always
+   been written here, and for the same reason: a transition reads better between
+   two declared values than between two resolutions of a variable that changed
+   underneath it. */
+.app.drawer-open .workspace { grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--drawer-open-w); }
 .app.sidebar-collapsed .app-header { grid-template-columns: 72px minmax(0, 1fr) auto; }
-.app.sidebar-collapsed .workspace { grid-template-columns: 72px minmax(0, 1fr); }
+.app.sidebar-collapsed .workspace { grid-template-columns: 72px minmax(0, 1fr) 0px; }
+.app.sidebar-collapsed.drawer-open .workspace { grid-template-columns: 72px minmax(0, 1fr) var(--drawer-open-w); }
 .app.sidebar-collapsed .sidebar-brand { justify-content: center; padding: 0; }
 .app.sidebar-collapsed .sidebar-brand .brand-mark,
 .app.sidebar-collapsed .sidebar-brand .brand-text,
@@ -346,6 +380,9 @@ html[data-theme="dark"] .theme-icon-moon { color: var(--pine-950); transform: ro
 .btn-danger { background: var(--red); color: #fff; }
 .btn-outline-danger { min-height: 32px; border-color: #efcaca; background: transparent; color: var(--red); }
 .btn-sm { min-height: 32px; padding: 6px 10px; font-size: var(--fs-sm); }
+/* One notch below btn-sm, for a control sharing a strip with body text — the
+   drawer's Clear pins beside its selection count. */
+.btn-xs { min-height: 26px; padding: 4px 8px; gap: 5px; font-size: var(--fs-xs); }
 .btn-header { min-height: 36px; border-color: rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.08); color: #fff; }
 .btn-header:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); }
 
@@ -420,20 +457,9 @@ input:disabled, select:disabled { cursor: not-allowed; background: #f0f2ee; colo
 .app.sidebar-collapsed .sidebar-intro,
 .app.sidebar-collapsed .sidebar-scroll { opacity: 0; pointer-events: none; visibility: hidden; }
 
-.sidebar-intro {
-  display: grid;
-  flex: 0 0 auto;
-  grid-template-columns: 1fr 128px;
-  gap: 18px;
-  padding: 25px 24px 21px;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface-warm);
-  animation: reveal-up 0.45s 80ms var(--ease-out) both;
-  transition: opacity 140ms ease, visibility 0s linear 0s;
-}
+.sidebar-intro { padding: 10px 12px 8px; background: var(--surface); }
+.sidebar-intro p { margin-top: 6px; color: var(--ink-faint); font-size: var(--fs-xs); line-height: 1.5; }
 
-.sidebar-intro h2 { margin-top: 5px; font-size: var(--fs-xl); line-height: 1.28; letter-spacing: -0.025em; }
-.sidebar-intro p { margin-top: 6px; color: var(--ink-soft); font-size: var(--fs-sm); line-height: 1.6; }
 .workflow-mode-toggle {
   display: grid;
   grid-column: 1 / -1;
@@ -475,32 +501,37 @@ html[data-theme="dark"] .workflow-mode-toggle button.is-active {
   background: rgba(231, 173, 74, 0.18);
   color: #ffffff;
 }
-.progress-track { position: relative; display: flex; align-items: center; justify-content: space-between; align-self: center; }
-.progress-line { position: absolute; top: 13px; right: 18px; left: 18px; height: 2px; background: var(--border); }
-.progress-step { position: relative; z-index: 1; display: grid; justify-items: center; gap: 5px; color: var(--ink-faint); }
-.progress-step > span { display: grid; width: 26px; height: 26px; place-items: center; border: 2px solid var(--border); border-radius: 50%; background: var(--surface-warm); font-size: var(--fs-xs); font-weight: 800; transition: background-color 220ms, border-color 220ms, color 220ms; }
-.progress-step small { font: var(--fs-micro) var(--mono); white-space: nowrap; }
-.progress-step.is-active > span { border-color: var(--amber-500); background: var(--amber-500); color: var(--pine-950); }
-.progress-step.is-active small { color: var(--ink-soft); }
+.sidebar-scroll { padding: 0 12px 14px; }
 
-.sidebar-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  padding: 18px 18px 30px;
-  transition: opacity 140ms ease, visibility 0s linear 0s;
-}
+/* A single dock gives setup and both trees their own collapsible sections.
+   Each body scrolls independently, so a long file tree cannot bury Layers. */
+.sidebar-panels { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; }
+.app.sidebar-collapsed .sidebar-panels { visibility: hidden; }
+.workspace-panel { display: flex; min-height: 39px; flex: 0 0 auto; flex-direction: column; overflow: hidden; border-bottom: 1px solid var(--border); }
+.workspace-panel.is-open { flex: 1 1 0; min-height: 115px; }
+.workspace-panel.setup-panel.is-open { flex: 2 1 0; min-height: 180px; }
+.workspace-panel-heading { flex: 0 0 auto; font-size: var(--fs-md); }
+.workspace-panel-toggle { display: flex; width: 100%; min-height: 39px; align-items: center; gap: 9px; padding: 9px 12px; border: 0; background: var(--surface-warm); color: var(--ink); text-align: left; cursor: pointer; }
+.workspace-panel-toggle:hover { background: var(--surface-soft); }
+.workspace-panel-toggle > svg { flex: 0 0 auto; color: var(--ink-faint); }
+.workspace-panel-icon { display: flex; flex: 0 0 auto; color: var(--ink-soft); }
+.workspace-panel-title { flex: 1; font-weight: 750; }
+.workspace-panel-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px; scrollbar-gutter: stable; }
+.workspace-panel-body[hidden] { display: none; }
+.setup-panel > .workspace-panel-body { padding: 0; }
+.workspace-panel-note { padding: 3px 6px 7px; color: var(--ink-faint); font-size: var(--fs-xs); }
+.panel-hidden-badge { padding: 1px 6px; border-radius: 999px; background: var(--amber-100); color: var(--ink); font: 500 var(--fs-micro) var(--mono); white-space: nowrap; }
+.workspace-panel-toggle:focus-visible { box-shadow: inset 0 0 0 2px var(--amber-500) !important; }
 
 .sidebar-footer {
   position: relative;
   z-index: 3;
   display: flex;
-  min-height: 62px;
-  flex: 0 0 62px;
+  min-height: 52px;
+  flex: 0 0 52px;
   align-items: center;
   gap: 12px;
-  padding: 10px 18px;
+  padding: 8px 12px;
   border-top: 1px solid var(--border);
   background: var(--surface);
   box-shadow: 0 -10px 24px rgba(16, 49, 45, 0.04);
@@ -538,6 +569,7 @@ html[data-theme="dark"] .sidebar-user-avatar { color: var(--amber-500); }
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.sidebar-footer .theme-toggle-label { display: none; }
 .sidebar-footer .theme-toggle { margin-left: auto; border-color: var(--border); background: var(--surface-soft); color: var(--ink-soft); }
 .sidebar-footer .theme-toggle:hover { border-color: var(--amber-500); background: var(--amber-100); color: var(--pine-800); }
 .sidebar-footer .theme-toggle-track { background: var(--pine-950); }
@@ -547,15 +579,15 @@ html[data-theme="dark"] .sidebar-user-avatar { color: var(--amber-500); }
 .app.sidebar-collapsed .sidebar-footer .theme-toggle { width: 52px; justify-content: center; margin-left: 0; padding: 5px; }
 
 .workflow-section {
-  padding: 17px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  padding: 10px 0;
+  border: 0;
+  border-radius: 0;
   background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
   animation: reveal-up 0.5s 130ms var(--ease-out) both;
 }
 
-.workflow-section + .workflow-section { margin-top: 14px; animation-delay: 190ms; }
+.workflow-section + .workflow-section { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 14px; animation-delay: 190ms; }
 
 /* Step 2 stays veiled until the first pin exists */
 .workflow-section.is-locked { position: relative; overflow: hidden; background: #fafbf8; }
@@ -594,13 +626,14 @@ html[data-theme="dark"] .sidebar-user-avatar { color: var(--amber-500); }
 
 .section-lock-badge svg { color: var(--amber-500); }
 html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba(11, 18, 38, 0.3), rgba(11, 18, 38, 0.68)); }
-.sidebar-step { display: flex; align-items: center; gap: 11px; margin-bottom: 16px; }
+.sidebar-step { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; }
 .step-num { display: grid; width: 26px; height: 26px; flex: 0 0 auto; place-items: center; border-radius: 9px; background: var(--pine-900); color: #fff; font-size: var(--fs-sm); font-weight: 800; }
 .sidebar-step strong { display: block; font-size: var(--fs-md); }
-.sidebar-step small { display: block; margin-top: 2px; color: var(--ink-faint); font-size: var(--fs-xs); }
+.sidebar-step small { display: none; margin-top: 2px; color: var(--ink-faint); font-size: var(--fs-xs); }
 
 .side-panel { min-width: 0; }
 .side-panel-title { display: flex; align-items: center; gap: 7px; margin-bottom: 9px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.setup-panel .side-panel-title { display: none; }
 .side-panel-title svg { color: var(--pine-700); }
 .search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .search-row .btn { padding-inline: 12px; white-space: nowrap; }
@@ -646,27 +679,14 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .panel-divider { display: flex; align-items: center; gap: 10px; margin: 14px 0; color: var(--ink-faint); font: var(--fs-micro) var(--mono); letter-spacing: 0.12em; text-transform: uppercase; }
 .panel-divider::before, .panel-divider::after { height: 1px; flex: 1; background: var(--border); content: ""; }
 
-.upload-zone {
-  position: relative;
-  display: grid;
-  min-height: 105px;
-  place-items: center;
-  align-content: center;
-  padding: 14px;
-  border: 1.5px dashed #b7c4bf;
-  border-radius: var(--radius-sm);
-  background: var(--surface-soft);
-  color: var(--ink-soft);
-  text-align: center;
-  cursor: pointer;
-  transition: transform 180ms var(--ease-out), border-color 180ms, background-color 180ms;
-}
+.upload-zone { position: relative; padding: 12px 8px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-soft); text-align: center; cursor: pointer; transition: border-color 160ms, background-color 160ms; }
+.upload-zone .upload-icon { display: none; }
 
 .upload-zone:hover, .upload-zone.dragover { transform: translate3d(0, -2px, 0); border-color: var(--amber-500); background: var(--amber-100); }
 .upload-zone.loaded { border-style: solid; border-color: #79b79d; background: var(--green-soft); }
 .upload-zone.busy { cursor: progress; opacity: 0.72; }
 .upload-icon { height: 25px; color: var(--pine-700); }
-.upload-zone h4 { margin-top: 6px; font-size: var(--fs-md); font-weight: 700; }
+.upload-zone h4 { margin-top: 0; font-size: var(--fs-sm); font-weight: 700; }
 .upload-zone p { margin-top: 2px; color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
 .loaded-label { position: absolute; top: 8px; right: 8px; padding: 2px 6px; border-radius: 999px; background: var(--green); color: #fff; font: var(--fs-micro) var(--mono); letter-spacing: 0.08em; }
 
@@ -696,7 +716,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .route-file-copy strong { font-size: var(--fs-sm); }
 .route-file-copy small { overflow: hidden; color: var(--ink-faint); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 
-.field-group + .field-group { margin-top: 14px; }
+.field-group + .field-group { margin-top: 11px; }
 .field-group > label, .extra-field > label, .name-field-label > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .bulk-row, .filename-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .btn-generate { width: 100%; min-height: 44px; margin-top: 16px; }
@@ -715,52 +735,39 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 
 /* Map workspace */
 
-.main { min-width: 0; min-height: 0; background: var(--canvas); }
-.content { display: flex; height: 100%; min-width: 0; min-height: 0; flex-direction: column; gap: 10px; padding: 20px; }
-.map-shell { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-md); animation: reveal-up 0.55s 100ms var(--ease-out) both; }
-.map-toolbar { display: flex; min-height: 67px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 18px; padding: 13px 16px 13px 20px; border-bottom: 1px solid var(--border); background: rgba(255, 255, 255, 0.94); }
-.map-toolbar-title { margin-top: 3px; font-size: var(--fs-lg); font-weight: 700; letter-spacing: -0.02em; }
-.map-toolbar-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
-.map-view-toggle { display: inline-flex; padding: 3px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-soft); box-shadow: inset 0 1px 2px rgba(10, 37, 34, 0.04); }
-.map-view-toggle button { display: inline-flex; min-height: 28px; align-items: center; gap: 5px; padding: 5px 11px; border: 0; border-radius: 7px; background: transparent; color: var(--ink-faint); font: 600 var(--fs-xs) var(--mono); cursor: pointer; transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease; }
+.main { min-width: 0; min-height: 0; background: var(--canvas); container: map-workspace / inline-size; }
+.content { display: flex; height: 100%; min-width: 0; min-height: 0; flex-direction: column; gap: 0; padding: 8px; }
+.map-shell { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+/* The project name already lives in the app header. Only actions occupy the
+   toolbar; wrapping can add a useful row, never an empty band beside a title. */
+.map-toolbar { flex: 0 0 auto; min-height: 46px; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.map-toolbar-actions { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 6px; }
+.map-toolbar-actions > * { flex-shrink: 0; }
+.map-toolbar .btn { min-height: 32px; padding: 5px 9px; gap: 6px; }
+.map-view-toggle { display: inline-flex; flex: 0 0 auto; padding: 2px; margin-left: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-soft); }
+.map-view-toggle button { display: inline-flex; min-height: 26px; align-items: center; justify-content: center; gap: 5px; padding: 4px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--ink-soft); font: 600 var(--fs-xs) var(--mono); cursor: pointer; }
 .map-view-toggle button:hover { color: var(--ink); }
 .map-view-toggle button.is-active { background: var(--surface); color: var(--pine-800); box-shadow: 0 1px 4px rgba(10, 37, 34, 0.14); }
 .map-view-toggle button:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
-/* The tally floats over the map's bottom-right corner, where it reads against
-   what it is counting. Held clear of Google's own furniture along that edge —
-   the zoom buttons to its right, the attribution strip below, the pegman in the
-   far corner — since none of them may be covered. The left inset is what keeps
-   the pegman clear: on a narrow map the row runs out of width and wraps upward
-   instead of reaching into that corner. Right-aligned, so every line of a
-   wrapped row still hangs off the same corner. */
-.legend-chips {
-  position: absolute;
-  z-index: 45;
-  right: 80px;
-  bottom: 30px;
-  left: 80px;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 7px;
-  transition: right 360ms var(--ease-out);
-  /* Counts only — never swallow a click or a drag meant for the map beneath,
-     the same bargain .map-drop-hint makes. */
-  pointer-events: none;
+.map-theme-toggle { margin-left: 0; }
+.map-theme-toggle button { width: 28px; padding-inline: 5px; }
+.map-theme-toggle span { display: none; }
+@container map-workspace (max-width: 780px) {
+  .map-undo-label, .map-delete-label { display: none; }
+  .map-toolbar .map-history-btn, .map-toolbar .map-delete-toggle { width: 32px; padding-inline: 0; }
+}
+@container map-workspace (max-width: 520px) {
+  .map-pricing-label { display: none; }
+  .map-toolbar .map-pricing-toggle { width: 32px; padding-inline: 0; }
+  .map-toolbar-actions { gap: 4px; }
 }
 
-/* The drawer covers the map's right edge, taking Google's zoom buttons with it —
-   so the chips step past the drawer entirely rather than dodging the buttons,
-   travelling at the drawer's own pace. */
-.map-area:has(.pin-panel.is-open) .legend-chips { right: calc(var(--drawer-w) + 14px); }
+/* Counts sit below the canvas, keeping the map and Google's controls clear. */
+.legend-chips { display: flex; min-height: 28px; flex: 0 0 auto; align-items: center; flex-wrap: wrap; gap: 4px 14px; padding: 5px 10px; border-top: 1px solid var(--border); background: var(--surface); }
+.chip { display: inline-flex; align-items: center; gap: 5px; color: var(--ink-soft); font: var(--fs-micro) var(--mono); white-space: nowrap; }
+.chip b { color: var(--ink); font-weight: 600; }
+.chip-muted { opacity: 0.7; }
 
-/* Opaque and lifted, unlike the toolbar these used to sit in: satellite imagery
-   underneath would otherwise read straight through the chip. */
-.chip { display: inline-flex; min-height: 29px; align-items: center; gap: 6px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--ink-soft); font: var(--fs-xs) var(--mono); box-shadow: var(--shadow-sm); transition: opacity 180ms, transform 180ms var(--ease-out); }
-.chip b { color: var(--ink); font-weight: 500; }
-/* Enough fade to read as "none of these", but not so much that the chip goes
-   illegible over dark tiles the way the toolbar's 0.46 would. */
-.chip-muted { opacity: 0.72; }
 .dot { width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1); }
 .dot-tmc { background: #f0c800; }
 .dot-atr { background: #de5757; }
@@ -778,9 +785,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
    not the paths' green: a path is exported and a route is not. */
 .dot-route { background: #3f83e0; }
 
-/* --drawer-w is the pin drawer's width, published here so the map chrome the
-   drawer overlaps can dodge it by the same amount. */
-.map-area { --drawer-w: 330px; position: relative; min-height: 320px; flex: 1; overflow: hidden; background: #dce4df; isolation: isolate; }
+.map-area { position: relative; min-height: 320px; flex: 1; overflow: hidden; background: #dce4df; isolation: isolate; }
 .map-canvas, .map-container { position: absolute; inset: 0; }
 .map-overlay { position: absolute; z-index: 40; display: grid; inset: 0; place-items: center; padding: 24px; background: rgba(238, 242, 238, 0.68); backdrop-filter: blur(4px); }
 .map-overlay-passive { background: transparent; backdrop-filter: none; pointer-events: none; }
@@ -1169,15 +1174,9 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
    push the pill wide — cap the name rather than the sentence around it. */
 .map-hint-name { display: inline-block; overflow: hidden; max-width: 22ch; font-weight: 700; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
 
-/* Both bottom hints centre on the map area, but the pin drawer sits over the
-   map's right edge — centring on the full width slides them underneath it.
-   While the drawer is up they centre on the strip of map still showing and
-   shrink to match, travelling at the drawer's own pace. */
-.map-area:has(.pin-panel.is-open) .map-drop-hint,
-.map-area:has(.pin-panel.is-open) .map-sv-hint {
-  left: calc(50% - var(--drawer-w) / 2);
-  max-width: calc(100% - var(--drawer-w) - 32px);
-}
+/* Both bottom hints centre on the map area, and that is now the whole of it:
+   docked, the drawer takes a column of its own rather than covering the map's
+   right edge, so there is no hidden strip to centre on instead. */
 
 /* Sign-in gate — the only screen an unauthenticated visitor sees */
 
@@ -1197,46 +1196,72 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .signin-field { display: flex; flex-direction: column; gap: 5px; color: var(--ink-soft); font-size: var(--fs-sm); font-weight: 600; }
 
 .name-strip { display: flex; min-height: 24px; flex: 0 0 auto; align-items: center; padding: 0 4px; }
+.name-strip[aria-hidden="true"] { display: none; }
 .name-strip-text { max-width: 100%; overflow: hidden; color: var(--ink-faint); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
-.name-strip-text strong { margin-right: 8px; color: var(--pine-700); font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
+.name-strip-text strong { margin-right: 8px; color: var(--ink-soft); font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
 
 /* Pin editor */
 
+/* The details drawer — the workspace's right-hand column, and the sidebar's
+   mirror image: flush to the app's edge, full height under the header, a rule
+   down its inner side.
+
+   Docked rather than floating. It used to be absolutely positioned over the
+   map's right edge, which is what put a panel of checkboxes on top of the
+   ground being surveyed; now the map's column is genuinely narrower while it is
+   open, and nothing has to be nudged out from under it.
+
+   Its width is fixed and its *track* is what animates, so the cards inside do
+   not reflow through 360ms of shrinking column. Justified to the track's start,
+   the panel overflows to the right of a zero-width track — off the app's edge,
+   where the body's overflow clips it — and is uncovered as the track grows. */
 .pin-panel {
-  position: absolute;
   z-index: 60;
-  top: 0;
-  right: 0;
-  bottom: 0;
   display: flex;
-  /* MapCanvas's drawerShift() mirrors both of these to bias the camera when a
-     pin is focused — keep them in step. */
-  width: var(--drawer-w);
-  max-width: 96%;
+  grid-column: 3;
+  /* A grid item's min-height is `auto`, so without this the panel refuses to be
+     shorter than the pin list inside it and the list never gets a reason to
+     scroll. The sidebar and .main carry the same pair for the same reason. */
+  min-height: 0;
+  width: var(--drawer-open-w);
   flex-direction: column;
+  justify-self: start;
+  overflow: hidden;
   border-left: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.97);
-  box-shadow: -20px 0 60px rgba(12, 43, 39, 0.16);
-  opacity: 0;
-  pointer-events: none;
-  transform: translate3d(104%, 0, 0);
+  /* The sidebar's shadow, mirrored. It used to be a heavy one because the panel
+     was lifted above the map; flush against the canvas it only has to say the
+     column is chrome and not part of the map, which is what the other edge
+     says with the same eight pixels. */
+  box-shadow: -8px 0 30px rgba(16, 49, 45, 0.04);
   visibility: hidden;
-  transition: transform 360ms var(--ease-out), opacity 200ms ease-out, visibility 0s linear 360ms;
-  will-change: transform;
+  transition: visibility 0s linear 360ms;
 }
 
-.pin-panel.is-open { opacity: 1; pointer-events: auto; transform: translate3d(0, 0, 0); visibility: visible; transition-delay: 0s; }
-.pin-panel-head { display: flex; min-height: 67px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px 12px 18px; border-bottom: 1px solid var(--border); background: var(--surface-warm); }
+.pin-panel.is-open { visibility: visible; transition-delay: 0s; }
+/* The title bar holds a heading, a count line and the close button — nothing
+   else. Everything that acts on the list is in the select bar below, which is
+   why this can stay one tidy row in a 300px column. */
+.pin-panel-head { display: flex; min-height: 55px; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--border); background: var(--surface-warm); }
+.pin-panel-headings { min-width: 0; }
 .pin-panel-title { font-size: var(--fs-md); font-weight: 800; }
-.pin-panel-sub { margin-top: 2px; color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
-.pin-panel-actions { display: flex; align-items: center; gap: 7px; }
-.pin-panel .icon-btn { width: 32px; height: 32px; }
-.pin-panel-selectbar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 14px 8px 18px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+.pin-panel-sub { margin-top: 2px; color: var(--ink-faint); font: var(--fs-xs) var(--mono); line-height: 1.45; }
+.pin-panel .icon-btn { width: 32px; height: 32px; flex: 0 0 auto; }
+.pin-panel-selectbar { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+/* The count takes the slack so the checkbox stays left and Clear pins stays
+   hard right, whatever the number in the middle grows to. */
+.pin-panel-selectbar .selected-count { min-width: 0; flex: 1 1 auto; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.pin-panel-selectbar .btn { flex: 0 0 auto; white-space: nowrap; }
 .select-all-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); font-weight: 600; cursor: pointer; }
 .select-all-toggle input { width: 15px; height: 15px; min-height: 15px; accent-color: var(--amber-500); cursor: pointer; }
 .select-all-toggle input:disabled { cursor: default; }
 .selected-count { color: var(--ink-faint); font: var(--fs-xs) var(--mono); }
-.pin-panel-list { position: relative; min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
+.pin-panel-list { position: relative; scrollbar-gutter: stable; min-height: 0; flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
+/* The reorder hint, at the top of the cards it is about. Quiet on purpose: it
+   is a thing worth knowing once, not a heading, and it scrolls away with the
+   first card rather than holding a line of the drawer forever. */
+.pin-panel-hint { margin: 0 2px 9px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); letter-spacing: 0.03em; }
+
 
 .pin-card { position: relative; margin-bottom: 10px; overflow: hidden; border: 1px solid var(--border); border-left: 4px solid var(--amber-500); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); content-visibility: auto; contain-intrinsic-size: auto 230px; cursor: grab; transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms; }
 .pin-card:hover { transform: translate3d(0, -2px, 0); border-color: #9fb4aa; box-shadow: 0 10px 28px rgba(17, 48, 43, 0.13); }
@@ -1869,48 +1894,17 @@ html[data-theme="dark"] .directions-panel .icon-btn:hover { background: rgba(255
 .directions-note { margin: 8px 0; padding: 8px 10px; border-radius: var(--radius-xs); background: var(--surface-soft); color: var(--ink-soft); font-size: var(--fs-xs); line-height: 1.55; }
 .directions-note.is-stale { background: var(--amber-100); }
 
-/* Layers panel — Google Earth's tree, in this app's clothes.
+/* Layers tree — Google Earth's, in this app's clothes.
 
    The behaviour is Earth's to the click: a branch switched from its parent, an
    in-between checkbox where the children disagree, a triangle that rolls a
    group up. The chrome is not, and deliberately — Earth's panel is Windows
    furniture from two decades ago, and a grey system checkbox dropped onto this
    map would read as a foreign object rather than as part of the tool. So the
-   states are exact and the paint is ours. */
-.layers-panel {
-  display: flex;
-  min-height: 0;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  box-shadow: var(--shadow-md);
-  animation: reveal-down 0.24s var(--ease-out) both;
-}
+   states are exact and the paint is ours.
 
-.layers-head { display: flex; min-height: 36px; flex: 0 0 auto; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; border-bottom: 1px solid var(--border); background: var(--surface-warm); }
-/* Rolled up there is no tree under it, so the header's own bottom rule would be
-   a line drawn under nothing. */
-.layers-panel.is-rolled .layers-head { border-bottom: 0; }
-.layers-head-toggle { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 7px; padding: 5px 6px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink); cursor: pointer; }
-.layers-head-toggle:hover { background: rgba(0, 0, 0, 0.05); }
-html[data-theme="dark"] .layers-head-toggle:hover { background: rgba(255, 255, 255, 0.08); }
-.layers-head-toggle > svg { flex: 0 0 auto; color: var(--pine-700); }
-html[data-theme="dark"] .layers-head-toggle > svg { color: var(--amber-400); }
-.layers-head-twisty { display: flex; width: 12px; flex: 0 0 auto; align-items: center; justify-content: center; color: var(--ink-faint); }
-.layers-title { font-size: var(--fs-md); font-weight: 800; letter-spacing: 0.01em; }
-/* The panel's safety net: rolled up, this is the only thing left saying the map
-   is showing less than it holds. Amber rather than grey for that reason — it is
-   a state to notice, not a caption. */
-.layers-hidden-badge { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; background: var(--amber-100); color: var(--pine-800); font: 600 var(--fs-micro) var(--mono); white-space: nowrap; cursor: help; }
-html[data-theme="dark"] .layers-hidden-badge { background: var(--pine-800); color: var(--amber-400); }
-
-/* Shown in the header strip while a file is being read — the one part of the
-   Places panel on screen while it is rolled up, which is how it starts. */
-.layers-head-busy { display: flex; flex: 0 0 auto; align-items: center; color: var(--ink-soft); }
-
-.layers-tree { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 5px 6px 7px; list-style: none; }
+   The workspace dock owns each tree's header, scrolling and padding. */
+.layers-tree { list-style: none; }
 
 .layer-children { list-style: none; }
 
@@ -1970,6 +1964,7 @@ html[data-theme="dark"] .layer-row.is-drop-over { background: var(--pine-800); }
   width: 15px;
   height: 15px;
   min-height: 15px;
+  padding: 0;
   flex: 0 0 auto;
   appearance: none;
   border: 1.5px solid var(--border-strong);
@@ -2106,77 +2101,46 @@ select {
 ::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: #bdc8c3; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background: #9eaea8; background-clip: padding-box; }
 
-/* Responsive */
-
-@media (max-width: 1120px) {
-  .app-header { grid-template-columns: 350px 1fr auto; }
-  .workspace { grid-template-columns: 350px minmax(0, 1fr); }
+/* Keep both docks beside the map on desktop, with the rail available when
+   more room is needed. Phones use a bottom sheet below the map toolbar. */
+@media (max-width: 1200px) {
+  .app { --sidebar-w: 260px; }
   .header-stats .status-copy, .header-divider { display: none; }
+  .brand-sub, .badge-version { display: none; }
+  .sidebar-toggle { margin-left: auto; }
 }
-
 @media (max-width: 880px) {
   body { overflow: auto; }
-  .app { height: auto; min-height: 100%; grid-template-rows: 64px auto; }
+  .app { height: auto; min-height: 100%; grid-template-rows: var(--header-h) auto; }
   .app-header { position: sticky; top: 0; grid-template-columns: 1fr auto; }
   .app.sidebar-collapsed .app-header { grid-template-columns: 1fr auto; }
-  .sidebar-brand { padding: 0 16px; border-right: 0; }
+  .sidebar-brand { padding: 0 12px; border-right: 0; }
   .header-title, .header-region { display: none; }
-  .header-stats { padding-right: 14px; }
-  .workspace { display: flex; min-height: 0; flex-direction: column; }
-  .sidebar-toggle { display: none; }
-  .app.sidebar-collapsed .sidebar-brand { opacity: 1; pointer-events: auto; visibility: visible; }
-  .app.sidebar-collapsed .sidebar { opacity: 1; pointer-events: auto; transform: none; visibility: visible; }
-  .sidebar-rail { display: none; }
+  .header-stats { gap: 8px; padding-right: 12px; }
+  .workspace { display: flex; min-height: 0; flex-direction: column; overflow: visible; }
+  .main { order: -1; height: max(400px, 62svh); flex: 0 0 auto; }
+  .content { height: 100%; padding: 6px; }
+  .map-area { min-height: 260px; }
+  .sidebar-toggle, .sidebar-rail { display: none; }
   .sidebar { border-right: 0; box-shadow: none; }
-  .sidebar-intro { padding: 20px; }
-  .sidebar-scroll { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; overflow: visible; padding: 14px; }
-  .sidebar-footer { min-height: 60px; flex-basis: 60px; padding-inline: 20px; }
-  .workflow-section + .workflow-section { margin-top: 0; }
-  .main { min-height: 650px; }
-  .content { height: 650px; padding: 14px; }
+  .sidebar-panels { overflow: visible; }
+  .workspace-panel.is-open, .workspace-panel.setup-panel.is-open { flex: 0 0 auto; min-height: 39px; }
+  .workspace-panel-body { max-height: 320px; }
+  .sidebar-scroll { padding: 0 12px 12px; }
+  .sidebar-footer { min-height: 52px; }
+  .pin-panel { position: fixed; z-index: 90; top: auto; right: 0; bottom: 0; left: 0; width: 100%; height: 60dvh; border-top: 1px solid var(--border-strong); border-left: 0; border-radius: 14px 14px 0 0; box-shadow: 0 -12px 32px rgba(12, 24, 43, 0.2); transform: translateY(100%); transition: transform 320ms var(--ease-out), visibility 0s linear 320ms; }
+  .pin-panel.is-open { transform: translateY(0); }
+  .map-tools-menu { max-width: calc(100vw - 32px); }
+  .map-tools-submenu { max-width: calc(100vw - 32px); }
 }
-
-@media (max-width: 640px) {
-  .brand-sub, .badge-version { display: none; }
-  .brand-mark { width: 34px; height: 34px; }
-  .header-stats { gap: 8px; }
-  .theme-toggle-label { display: none; }
-  .theme-toggle { padding-right: 6px; }
-  .btn-header { min-height: 34px; padding: 6px 10px; }
-  .sidebar-intro { grid-template-columns: 1fr; }
-  .progress-track { width: 130px; justify-self: start; }
-  .sidebar-scroll {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    overflow-x: auto;
-    padding: 12px 14px 18px;
-    scroll-padding-inline: 14px;
-    scroll-snap-type: x mandatory;
-    scrollbar-width: none;
-  }
-  .sidebar-scroll::-webkit-scrollbar { display: none; }
-  .workflow-section { width: calc(100vw - 36px); flex: 0 0 calc(100vw - 36px); scroll-snap-align: start; }
-  .workflow-section + .workflow-section { margin-top: 0; }
-  .content { height: 600px; padding: 10px; }
-  .map-shell { border-radius: var(--radius-md); }
-  .map-toolbar { align-items: flex-start; padding: 12px 13px; }
-  .map-toolbar-actions { align-items: flex-end; flex-direction: column; gap: 6px; }
-  /* The actions stack to the right edge here, so the menu hangs off the trigger's
-     right — anchored left it would run past the viewport. The flyout turns with
-     it: opening rightwards from a right-anchored menu would run off the same edge. */
-  .map-tools-menu { right: 0; left: auto; }
-  .map-tools-submenu { right: calc(100% + 6px); left: auto; }
-  .legend-chips { gap: 4px; }
-  .chip { min-height: 27px; padding: 4px 7px; font-size: 11px; }
-  .chip { color: transparent; gap: 4px; font-size: 0; }
-  .chip b, .chip .dot { font-size: 11px; }
-  /* The drawer covers the whole map at this width, so there is no strip left to
-     dodge into — the hints stay centred (under it) rather than shifting off. */
-  .map-area { --drawer-w: 0px; }
-  .pin-panel { width: 100%; max-width: 100%; }
-  .pin-panel-head { padding-left: 13px; }
-  .pin-panel-actions .btn { padding-inline: 8px; }
+@media (max-width: 480px) {
+  .map-toolbar .btn { padding-inline: 6px; }
+  .map-toolbar-actions { gap: 4px; }
+  .map-tools-trigger { font-size: 11px; }
+  .map-view-toggle button { padding-inline: 6px; }
+  .map-tools-submenu { position: relative; top: auto; left: auto; right: auto; margin: 4px; width: auto; }
+  .legend-chips { gap: 5px 10px; }
+  .pin-reopen { top: 64px; right: 10px; }
   .toast-stack { right: 12px; bottom: 12px; width: calc(100vw - 24px); }
 }
 
