@@ -40,6 +40,21 @@ import {
   straightLineMetres,
 } from "./pricingDistance";
 import {
+  canSaveRuler,
+  circleRing,
+  distanceMetres,
+  DEFAULT_AREA_UNIT,
+  DEFAULT_LENGTH_UNIT,
+  elevationProfile,
+  isClosedShape,
+  rulerShapeInfo,
+  RULER_ELEVATION_SAMPLES,
+  slopeLengthMetres,
+  withoutTrailingDuplicates,
+  type ElevationSample,
+  type RulerShape,
+} from "./ruler";
+import {
   routeStopPositions,
   SPREAD_METRES,
   spreadCoincidentEndpoints,
@@ -128,6 +143,7 @@ import { MapToolsMenu, type MapTool } from "./components/MapToolsMenu";
 import { PinPanel } from "./components/PinPanel";
 import { WorkspacePanel } from "./components/WorkspacePanel";
 import { PlacesPanel } from "./components/PlacesPanel";
+import { RulerPanel, type GroundState } from "./components/RulerPanel";
 import { SearchPanel } from "./components/SearchPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { Toasts, type Toast, type ToastKind } from "./components/Toasts";
@@ -931,6 +947,54 @@ export default function App() {
   // are chosen — picking an icon and picking its colour are one decision, so
   // they are made in one place.
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+
+  // ── The ruler ─────────────────────────────────────────────────────────
+  //
+  // Google Earth Pro's ruler, in this app's clothes: six tabs, each a question
+  // the map is measured to answer. Unlike every other tool in the row it places
+  // nothing — a measurement is drawn to be read against the ground and then
+  // thrown away, unless Save is pressed, which hands it to the ordinary path
+  // and area work.
+  //
+  // Whether the panel is up and which tab it is on are kept apart, so closing
+  // the ruler and opening it again comes back to the tab that was in use rather
+  // than to Line. Together they make the one value the map is armed with.
+  const [rulerOpen, setRulerOpen] = useState(false);
+  const [rulerTab, setRulerTab] = useState<RulerShape>("line");
+  const rulerShape: RulerShape | null = rulerOpen ? rulerTab : null;
+  // What has been clicked, and where the pointer is over the map. The cursor is
+  // what makes the readings move as the mouse does; MapCanvas reports it once a
+  // frame rather than on every mousemove.
+  const [rulerPoints, setRulerPoints] = useState<LatLon[]>([]);
+  // Read by the key handlers and by the map's own listeners, which are bound
+  // once per armed tab and must not measure against the points that existed
+  // when they were bound.
+  const rulerPointsRef = useRef(rulerPoints);
+  rulerPointsRef.current = rulerPoints;
+  const [rulerCursor, setRulerCursor] = useState<LatLon | null>(null);
+  // The trace has been ended (right-click, double-click, Enter, or the last
+  // point of a fixed-length shape). The rubber band stops following the cursor
+  // and the numbers hold still to be read; the next click starts a new one.
+  const [rulerDone, setRulerDone] = useState(false);
+  // Earth Pro's own checkbox: whether a drag still pans the map while the ruler
+  // is armed. On by default, because panning between two ends of a long
+  // measurement is the ordinary case.
+  const [rulerMouseNav, setRulerMouseNav] = useState(true);
+  const [rulerLengthUnit, setRulerLengthUnit] = useState(DEFAULT_LENGTH_UNIT);
+  const [rulerAreaUnit, setRulerAreaUnit] = useState(DEFAULT_AREA_UNIT);
+  const [rulerShowProfile, setRulerShowProfile] = useState(false);
+  // The ground under the measured line, sampled by Google's elevation service.
+  // This is what "Ground Length" reads, and what the two terrain tabs measure
+  // over; a key without the Elevation API enabled leaves it empty rather than
+  // quietly printing the flat length as though it were the real one.
+  const [rulerSamples, setRulerSamples] = useState<ElevationSample[]>([]);
+  const [rulerGroundState, setRulerGroundState] = useState<GroundState>("idle");
+  // What the elevation service actually said when it refused — REQUEST_DENIED,
+  // OVER_QUERY_LIMIT and so on. Shown under the friendly sentence, because
+  // "turn the API on" is the right advice for one of those and useless for the
+  // rest, and the status is the only thing that tells them apart.
+  const [rulerGroundError, setRulerGroundError] = useState("");
+  const elevationRef = useRef<google.maps.ElevationService | null>(null);
   /**
    * The directions menu, while it is open: what was right-clicked and where.
    *
@@ -1280,7 +1344,8 @@ export default function App() {
   // search pick) and drops whatever is picked. The modes are mutually exclusive
   // — turning one on clears the others so the map only ever has one click
   // behaviour bound.
-  const anyMapMode = dropMode || drawMode || pathMode || cameraMode || iconMode;
+  const anyMapMode =
+    dropMode || drawMode || pathMode || cameraMode || iconMode || rulerOpen;
   const anyMapSelection =
     selectedPolygonId ||
     selectedPinId ||
@@ -1296,6 +1361,16 @@ export default function App() {
     if (!anyMapMode && !anyMapSelection && !pendingEnd) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // The ruler takes Esc in two steps, the way the tools menu does: the
+        // first press throws the measurement away and leaves the panel up
+        // ready for the next one, and only a press with nothing measured puts
+        // the ruler itself away. A stray Esc mid-project should not cost the
+        // panel and the numbers in one go.
+        if (rulerOpen && rulerPointsRef.current.length > 0) {
+          clearRuler();
+          return;
+        }
+        setRulerOpen(false);
         setDropMode(false);
         setDrawMode(false);
         setPathMode(false);
@@ -1311,7 +1386,11 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [anyMapMode, anyMapSelection, pendingEnd]);
+    // clearRuler is stable enough for this — it only calls setters — and the
+    // points it decides against are read through a ref, so the listener never
+    // needs rebinding as a measurement grows.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [anyMapMode, anyMapSelection, pendingEnd, rulerOpen]);
 
   // Delete/Backspace removes what is picked on the map — the same gesture in
   // both directions, so nothing needs a button of its own. The work itself sits
@@ -1343,9 +1422,11 @@ export default function App() {
   //
   // The drawing modes are left to MapCanvas: while a shape is being traced,
   // Ctrl+Z takes back the last corner placed, which is what "undo" means in the
-  // middle of a gesture. The Street View trace is the same idea, handled below.
+  // middle of a gesture. The Street View trace is the same idea, handled below,
+  // and so is the ruler — a measurement being taken owns the key for as long as
+  // it is being taken.
   useEffect(() => {
-    if (confirm || drawMode || pathMode) return;
+    if (confirm || drawMode || pathMode || rulerOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       const key = event.key.toLowerCase();
@@ -1357,7 +1438,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirm, drawMode, pathMode]);
+  }, [confirm, drawMode, pathMode, rulerOpen]);
 
   // Esc also backs out of Street View, so there is always a way home from the
   // panorama even if its own back button is obscured.
@@ -1395,6 +1476,182 @@ export default function App() {
   const selectCamera = (id: string | null) => selectOnly(id ? "camera" : null, id);
   const selectIcon = (id: string | null) => selectOnly(id ? "icon" : null, id);
 
+  // ── Taking a measurement ──────────────────────────────────────────────
+  //
+  // The map reports the gesture; what it means is decided here, so MapCanvas
+  // never has to know how many points a tab takes or what ends a trace.
+
+  /** Throw the measurement away, leaving the ruler armed for the next one. */
+  const clearRuler = () => {
+    setRulerPoints([]);
+    setRulerCursor(null);
+    setRulerDone(false);
+    setRulerSamples([]);
+    setRulerGroundState("idle");
+  };
+
+  /**
+   * A click on the map.
+   *
+   * A finished measurement is not added to — the next click starts a fresh one,
+   * which is how Earth Pro behaves and the only reading of a click that does
+   * not slowly turn a two-point line into a fourteen-point one. A tab with a
+   * fixed number of points (Line, Circle) finishes itself on the last of them.
+   */
+  const addRulerPoint = (point: LatLon) => {
+    if (!rulerShape) return;
+    if (rulerDone) {
+      setRulerPoints([point]);
+      setRulerDone(false);
+      return;
+    }
+    const limit = rulerShapeInfo(rulerShape).points;
+    const points = [...rulerPointsRef.current, point];
+    setRulerPoints(points);
+    if (limit > 0 && points.length >= limit) setRulerDone(true);
+  };
+
+  /** Right-click, double-click or Enter: that is the end of the shape. The
+   *  points a double-click dropped on the spot it ended at go with it. */
+  const finishRuler = () => {
+    if (rulerPointsRef.current.length === 0) return;
+    setRulerPoints(withoutTrailingDuplicates);
+    setRulerDone(true);
+    setRulerCursor(null);
+  };
+
+  /** Ctrl+Z during a trace: take back the point just placed. */
+  const undoRulerPoint = () => {
+    setRulerPoints((points) => points.slice(0, -1));
+    setRulerDone(false);
+  };
+
+  /**
+   * Keep the measurement.
+   *
+   * It becomes an ordinary area or path — the same call a shape traced by hand
+   * makes, so it lands in the undo history, the Places tree and the export with
+   * nothing about it marked out as having come from the ruler. That is Earth
+   * Pro's bargain too: Save puts the measured line in My Places as a path, and
+   * from then on it is a path.
+   *
+   * A circle is the one that has to be converted: the app stores areas as
+   * rings, so the measured radius is walked round into one.
+   */
+  const saveRulerMeasurement = () => {
+    const shape = rulerShape;
+    const points = rulerPointsRef.current;
+    if (!shape || !canSaveRuler(shape, points)) return;
+    if (shape === "circle") {
+      addPolygon(circleRing(points[0], distanceMetres(points[0], points[1])));
+      toast("success", "Measured circle saved as an area.");
+    } else if (isClosedShape(shape)) {
+      addPolygon(points);
+      toast("success", "Measured shape saved as an area.");
+    } else {
+      addPath(points);
+      toast("success", "Measured line saved as a path.");
+    }
+  };
+
+  /** Switching tabs starts again: the same clicks mean a different shape, and
+   *  three corners of a polygon are not the first three points of a circle.
+   *  Clicking the tab already showing is not a switch and costs nothing. */
+  const pickRulerTab = (shape: RulerShape) => {
+    if (shape === rulerTab) return;
+    setRulerTab(shape);
+    clearRuler();
+  };
+
+  /**
+   * Read the ground under the measured line.
+   *
+   * Only the points actually clicked are sampled, never the rubber band: this
+   * is a network call, and asking it a question per mousemove would be a
+   * request every frame for an answer nobody has finished pointing at yet. So a
+   * ground reading lands with the click that completes the segment, which is
+   * also when it is worth reading.
+   *
+   * The tabs that ask are the ones that have something to say with the answer —
+   * Line's second row, the two terrain tabs' only rows, and Path when the
+   * profile has been asked for. Circle never does: a radius is a radius.
+   */
+  useEffect(() => {
+    const shape = rulerShape;
+    const wanted =
+      shape !== null &&
+      mapsStatus === "ready" &&
+      (shape === "line" ||
+        rulerShapeInfo(shape).needsElevation ||
+        (shape === "path" && rulerShowProfile));
+    if (!wanted || rulerPoints.length < 2) {
+      // A fresh empty array on every pass would re-render for nothing; the
+      // samples are only actually cleared when there are some.
+      setRulerSamples((current) => (current.length === 0 ? current : []));
+      setRulerGroundState("idle");
+      return;
+    }
+    // A ring is measured all the way round, so the closing edge is part of the
+    // climb — the perimeter it feeds includes that edge too.
+    const walk = isClosedShape(shape) ? [...rulerPoints, rulerPoints[0]] : rulerPoints;
+    let cancelled = false;
+    setRulerGroundState("measuring");
+    elevationRef.current ??= new google.maps.ElevationService();
+    elevationRef.current
+      .getElevationAlongPath({
+        path: walk.map((point) => ({ lat: point.lat, lng: point.lon })),
+        samples: RULER_ELEVATION_SAMPLES,
+      })
+      .then((response) => {
+        if (cancelled) return;
+        const samples = (response.results ?? []).flatMap((result) =>
+          result.location
+            ? [
+                {
+                  point: { lat: result.location.lat(), lon: result.location.lng() },
+                  metres: result.elevation,
+                },
+              ]
+            : [],
+        );
+        setRulerSamples(samples);
+        setRulerGroundError("");
+        setRulerGroundState(samples.length >= 2 ? "ready" : "unavailable");
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        // Almost always the Elevation API not being enabled for this key. The
+        // panel says so rather than printing the flat length as though the
+        // terrain had been taken into account — and repeats what the service
+        // said, so the cases that are not that are diagnosable.
+        const said = error instanceof Error ? error.message : String(error);
+        console.error("Ruler: elevation lookup failed —", said);
+        setRulerGroundError(said);
+        setRulerSamples([]);
+        setRulerGroundState("unavailable");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [rulerShape, rulerPoints, rulerShowProfile, mapsStatus]);
+
+  /**
+   * The terrain-following length of what has been measured, once the ground
+   * under it is known, and the shape that ground makes.
+   *
+   * Both memoised against the samples: they walk a couple of hundred points,
+   * and while a measurement is open this component re-renders once a frame to
+   * follow the cursor — which does not move the ground.
+   */
+  const rulerGround = useMemo(
+    () =>
+      rulerGroundState === "ready" && rulerSamples.length >= 2
+        ? slopeLengthMetres(rulerSamples)
+        : null,
+    [rulerGroundState, rulerSamples],
+  );
+  const rulerProfile = useMemo(() => elevationProfile(rulerSamples), [rulerSamples]);
+
   // Areas stop taking clicks while placing or drawing, so a pick made before a
   // mode would be stranded — drop it as the mode comes on, pin and camera
   // included, so Delete can't act on something the map no longer shows as
@@ -1404,18 +1661,26 @@ export default function App() {
   // Asking for directions is not among them — it is a right-click, which takes
   // nothing away from a left-click and so needs no mode to be entered. A drive
   // half named survives a tool being armed for the same reason.
-  const armMode = (mode: "drop" | "draw" | "path" | "camera" | "icon") => {
+  const armMode = (mode: "drop" | "draw" | "path" | "camera" | "icon" | "ruler") => {
     setDropMode((on) => mode === "drop" && !on);
     setDrawMode((on) => mode === "draw" && !on);
     setPathMode((on) => mode === "path" && !on);
     setCameraMode((on) => mode === "camera" && !on);
     setIconMode((on) => mode === "icon" && !on);
+    // The ruler goes with them: it binds the same map click every other tool
+    // does, so two of them armed at once would be one click doing two things.
+    // A measurement does not survive the tool being put away — it is a question
+    // asked of the map, and there is nothing to come back to.
+    const rulerNext = mode === "ruler" && !rulerOpen;
+    setRulerOpen(rulerNext);
+    if (!rulerNext) clearRuler();
     clearMapSelection();
   };
   const toggleDropMode = () => armMode("drop");
   const toggleDrawMode = () => armMode("draw");
   const togglePathMode = () => armMode("path");
   const toggleCameraMode = () => armMode("camera");
+  const toggleRuler = () => armMode("ruler");
 
   // Picking a colour arms the path tool with it. Deliberately not a toggle the
   // way the tool row is: picking the colour already armed means "draw in it",
@@ -3662,9 +3927,24 @@ export default function App() {
           ? () => setIconMode(false)
           : () => setIconPickerOpen(true),
     },
-    // No measure tool. Directions are asked for by right-clicking the place
-    // they are about — see MapContextMenu — which needs no row here, because
-    // there is nothing to arm.
+    {
+      id: "ruler",
+      label: "Ruler",
+      activeLabel: `Measuring: ${rulerShapeInfo(rulerTab).label.toLowerCase()}`,
+      description: rulerOpen
+        ? "Click the map to measure — press Esc to clear, again to close"
+        : "Measure a distance, a perimeter or an area on the map",
+      icon: <IconRuler size={14} />,
+      active: rulerOpen,
+      // Nothing to measure over the panorama, and the ruler's gestures are all
+      // map clicks — the same reason the path tool stands down in Street View.
+      disabled: mapsStatus !== "ready" || streetViewOpen,
+      onSelect: toggleRuler,
+    },
+    // Directions are the other way of asking how far: a right-click on the two
+    // places, driven along real roads — see MapContextMenu. It needs no row
+    // here because there is nothing to arm, and it answers a different question
+    // from the ruler above, which measures the ground rather than the drive.
   ];
 
   return (
@@ -4112,6 +4392,14 @@ export default function App() {
               pathColor={pathColor}
               cameraMode={cameraMode}
               iconMode={iconMode}
+              rulerShape={rulerShape}
+              rulerPoints={rulerPoints}
+              rulerDone={rulerDone}
+              rulerMouseNav={rulerMouseNav}
+              onRulerPoint={addRulerPoint}
+              onRulerCursor={setRulerCursor}
+              onRulerFinish={finishRuler}
+              onRulerUndo={undoRulerPoint}
               sidebarCollapsed={sidebarIsCollapsed}
               panelOpen={panelOpen}
               hoveredPinId={hoveredPinId}
@@ -4209,6 +4497,11 @@ export default function App() {
                   setPathMode(false);
                   setCameraMode(false);
                   setIconMode(false);
+                  // The ruler goes with them, and takes its measurement with
+                  // it: every one of its gestures is a click on the map, and
+                  // there is no map behind the panorama to make them on.
+                  setRulerOpen(false);
+                  clearRuler();
                 } else {
                   stopStreetViewTrace();
                 }
@@ -4290,6 +4583,26 @@ export default function App() {
                     never swallowed by it. Reopening the picker is the tool row,
                     which is where it was opened from. */}
                 <span>Click anywhere on the map to place the {armedIconLabel}</span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
+
+            {rulerShape && (
+              <div className="map-drop-hint" role="status">
+                <IconRuler size={14} />
+                <span>
+                  {rulerShape === "circle"
+                    ? "Click the centre, then a point on the edge"
+                    : rulerShapeInfo(rulerShape).points === 2
+                      ? "Click the two ends of the line"
+                      : "Click points along the shape, right-click to finish"}
+                  {rulerPoints.length > 0 && (
+                    <>
+                      {" "}
+                      · <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes one back
+                    </>
+                  )}
+                </span>
                 <kbd>Esc</kbd>
               </div>
             )}
@@ -4418,6 +4731,37 @@ export default function App() {
 
             {/* Directions for the selected pin remain beside the map search. */}
             <div className="map-left-rail">
+              {/* Only while the ruler is armed, and above the route list
+                  because a measurement being taken is the more immediate of the
+                  two. Both are live readings taken off the map, which is what
+                  keeps them here rather than in the sidebar's panels: the
+                  numbers have to stay up while the map is being clicked, and a
+                  collapsed sidebar would take them away mid-measurement. */}
+              {rulerShape && (
+                <RulerPanel
+                  shape={rulerShape}
+                  onShapeChange={pickRulerTab}
+                  points={rulerPoints}
+                  cursor={rulerDone ? null : rulerCursor}
+                  ground={rulerGround}
+                  groundState={rulerGroundState}
+                  groundError={rulerGroundError}
+                  profile={rulerProfile}
+                  samples={rulerSamples}
+                  showProfile={rulerShowProfile}
+                  onShowProfileChange={setRulerShowProfile}
+                  lengthUnitId={rulerLengthUnit}
+                  onLengthUnitChange={setRulerLengthUnit}
+                  areaUnitId={rulerAreaUnit}
+                  onAreaUnitChange={setRulerAreaUnit}
+                  mouseNavigation={rulerMouseNav}
+                  onMouseNavigationChange={setRulerMouseNav}
+                  onSave={saveRulerMeasurement}
+                  onClear={clearRuler}
+                  onClose={toggleRuler}
+                />
+              )}
+
               {/* The route behind the picked pin's reading. Rendered off the
                   pick and the reading and nothing else, which is the whole of
                   how it keeps step: pick another pin and it is that pin's
