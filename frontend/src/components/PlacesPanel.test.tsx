@@ -45,21 +45,16 @@ const ICONS = {
 function Harness({
   files = [],
   doc,
-  startOpen = true,
   onRemove = () => {},
   onDropNode = () => {},
-  busy = false,
 }: {
   files?: ReturnType<typeof opened>[];
   doc?: PlaceDoc;
-  startOpen?: boolean;
   onRemove?: (node: LayerNode) => void;
   onDropNode?: (draggedId: string, targetId: string) => void;
-  busy?: boolean;
 }) {
   const [state, setState] = useState<LayerState>({});
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const [open, setOpen] = useState(startOpen);
   return (
     <PlacesPanel
       tree={placesTree(
@@ -69,8 +64,6 @@ function Harness({
       )}
       state={state}
       collapsed={collapsed}
-      open={open}
-      onOpenChange={setOpen}
       onToggle={(node) => setState((was) => toggleLayer(node, was))}
       onCollapse={(id) =>
         setCollapsed((was) => {
@@ -81,7 +74,6 @@ function Harness({
       }
       onRemove={onRemove}
       onDropNode={onDropNode}
-      busy={busy}
     />
   );
 }
@@ -123,12 +115,9 @@ describe("the places panel", () => {
     expect(mine.textContent).toContain("kept.kmz");
   });
 
-  it("unrolls from its header", async () => {
-    const user = userEvent.setup();
-    render(<Harness files={[opened("a.kmz")]} startOpen={false} />);
-    await user.click(screen.getByRole("button", { name: "Places" }));
-    expect(box("a.kmz")).toBeInTheDocument();
-  });
+  /* There is no header to unroll from any more: the panel is a tab of the
+     details drawer, and reaching it is the drawer's business — see App's tests
+     for the tab that opens it. */
 
   it("offers no way to open a file of its own — the sidebar does that", () => {
     render(<Harness />);
@@ -136,10 +125,9 @@ describe("the places panel", () => {
     expect(document.querySelector('input[type="file"]')).toBeNull();
   });
 
-  it("says so while a file is being read", () => {
-    render(<Harness busy />);
-    expect(screen.getByRole("status", { name: "Working" })).toBeInTheDocument();
-  });
+  /* "Reading file…" is said under the drawer's title now rather than in a
+     header strip this panel no longer has — see PinPanel's tests for the note a
+     tab puts there. */
 });
 
 describe("switching a row off", () => {
@@ -157,12 +145,9 @@ describe("switching a row off", () => {
     expect(box("Temporary Places")).toBeChecked();
   });
 
-  it("says how many rows are switched off, from the header", async () => {
-    const user = userEvent.setup();
-    render(<Harness files={[opened("a.kmz")]} />);
-    await user.click(box("a.kmz"));
-    expect(screen.getByText("1 hidden")).toBeInTheDocument();
-  });
+  /* How many rows are switched off is said on the Places tab now, not in a
+     header this panel no longer has — see PinPanel's tests for the badge, and
+     layers.test.ts for the counting. */
 
   it("shows the in-between state on a heading whose rows disagree", async () => {
     const user = userEvent.setup();

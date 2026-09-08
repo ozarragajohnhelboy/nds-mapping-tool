@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { LayersPanel } from "./LayersPanel";
 import { BASE_LAYER, DEFAULT_LAYERS, toggleLayer } from "../layers";
@@ -40,17 +40,13 @@ const box = (name: string) => screen.getByRole("checkbox", { name });
 function Harness({ state = DEFAULT_LAYERS }: { state?: LayerState }) {
   const [layers, setLayers] = useState<LayerState>(state);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  const [open, setOpen] = useState(true);
   return (
     <LayersPanel
       title="Layers"
       id="test"
-      hiddenNote="Switched off in this panel"
       tree={TREE}
       state={layers}
       collapsed={collapsed}
-      open={open}
-      onOpenChange={setOpen}
       onToggle={(node) => setLayers((was) => toggleLayer(node, was))}
       onCollapse={(id) =>
         setCollapsed((was) => {
@@ -130,12 +126,9 @@ describe("the checkbox tree", () => {
       <LayersPanel
         title="Layers"
         id="test"
-        hiddenNote="Switched off in this panel"
         tree={[{ id: BASE_LAYER.terrain, label: "Terrain", disabled: true }]}
         state={{}}
         collapsed={new Set()}
-        open
-        onOpenChange={vi.fn()}
         onToggle={onToggle}
         onCollapse={vi.fn()}
       />,
@@ -151,12 +144,9 @@ describe("the checkbox tree", () => {
       <LayersPanel
         title="Layers"
         id="test"
-        hiddenNote="Switched off in this panel"
         tree={TREE}
         state={{}}
         collapsed={new Set()}
-        open
-        onOpenChange={vi.fn()}
         onToggle={onToggle}
         onCollapse={vi.fn()}
       />,
@@ -183,47 +173,10 @@ describe("rolling parts of the tree up", () => {
     expect(screen.queryByRole("button", { name: /Place names/ })).not.toBeInTheDocument();
   });
 
-  it("rolls the whole panel up from its header", async () => {
-    render(<Harness />);
-    await userEvent.click(screen.getByRole("button", { name: "Layers" }));
-    expect(screen.queryByRole("checkbox", { name: "Highways" })).not.toBeInTheDocument();
+  /* The panel-wide roll-up is gone with the panel: the tree is a tab of the
+     details drawer now, and the tab is what puts it away. What is still here is
+     the per-folder triangle above, which is Earth's and is not the same thing.
 
-    await userEvent.click(screen.getByRole("button", { name: "Layers" }));
-    expect(box("Highways")).toBeInTheDocument();
-  });
-});
-
-describe("the hidden count in the header", () => {
-  it("says nothing while the whole basemap is showing", () => {
-    render(<Harness />);
-    expect(screen.queryByText(/hidden/)).not.toBeInTheDocument();
-  });
-
-  it("counts the leaves that are switched off, however deep they sit", async () => {
-    render(<Harness />);
-    await userEvent.click(box("Highways"));
-    expect(screen.getByText("1 hidden")).toBeInTheDocument();
-
-    await userEvent.click(box("Roads"));
-    await userEvent.click(box("Roads"));
-    expect(screen.getByText("3 hidden")).toBeInTheDocument();
-  });
-
-  /** Traffic starts off, so switching it about is not "hidden" — the badge is
-   *  for a basemap missing something, not for an overlay at rest. */
-  it("ignores a layer that was off to begin with", async () => {
-    render(<Harness />);
-    await userEvent.click(box("Traffic"));
-    await userEvent.click(box("Traffic"));
-    expect(screen.queryByText(/hidden/)).not.toBeInTheDocument();
-  });
-
-  it("keeps saying so once the panel is rolled up — that is the whole point of it", async () => {
-    render(<Harness />);
-    await userEvent.click(box("Place names"));
-    await userEvent.click(screen.getByRole("button", { name: "Layers" }));
-
-    const head = screen.getByRole("complementary", { name: "Layers" });
-    expect(within(head).getByText("1 hidden")).toBeInTheDocument();
-  });
+     The "n hidden" count moved with it, onto the tab — see PinPanel's tests for
+     the badge, and layers.test.ts for the counting itself. */
 });

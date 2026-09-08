@@ -1,25 +1,24 @@
 import { useState } from "react";
-import type { CSSProperties, DragEvent, JSX, ReactNode } from "react";
-import { hiddenCount, layerCheck } from "../layers";
+import type { CSSProperties, DragEvent, JSX } from "react";
+import { layerCheck } from "../layers";
 import type { LayerNode, LayerState } from "../layers";
-import { IconChevronDown, IconChevronRight, IconLayers, IconX } from "./icons";
+import { IconChevronDown, IconChevronRight, IconX } from "./icons";
 
 interface Props {
   /**
-   * What the panel is called, and what it is called to a screen reader.
+   * What the tree is called to a screen reader.
    *
-   * Two of these are drawn, stacked, the way Google Earth stacks them: "Places"
-   * over the analyst's own work, "Layers" over Google's map data underneath it.
-   * Same tree, same rules, different things being switched — which is the whole
+   * Two of these are drawn, one per section of the workspace dock: "Places" over
+   * the analyst's own work, "Layers" over Google's map data underneath it. Same
+   * tree, same rules, different things being switched — which is the whole
    * reason the title is a prop and not a heading typed into the markup.
+   *
+   * Only the screen reader sees it. The dock section supplies the visible heading, and a title
+   * repeated under the section that carries it is furniture.
    */
   title: string;
   /** Distinguishes the two panels' markup where an id has to be unique. */
   id: string;
-  /** The glyph beside the title. Defaults to the stack the map toolbar uses. */
-  icon?: JSX.Element;
-  /** What the "n hidden" badge says it means, in this panel's terms. */
-  hiddenNote: string;
   /** The top-level rows, in the order they are drawn. */
   tree: LayerNode[];
   /** Which leaves are showing. Groups are derived from it — see layerCheck. */
@@ -32,20 +31,6 @@ interface Props {
   onToggle: (node: LayerNode) => void;
   /** A group's triangle was clicked. */
   onCollapse: (id: string) => void;
-  /** Whether the panel is unrolled, and the header triangle that changes it. */
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  /**
-   * A control for the header strip, beside the title — the Places panel's
-   * "Open file" button.
-   *
-   * In the header rather than in the tree because the header is the one part of
-   * the panel that is on screen whether it is unrolled or not, and a way to open
-   * a file that is itself hidden behind a triangle is a way nobody finds. Layers
-   * passes nothing and the slot draws nothing: there is no file to open in a
-   * catalogue of Google's own map data.
-   */
-  headerAction?: ReactNode;
   /**
    * Take a row out of the tree. Only ever offered on a node marked `removable`,
    * so the panel cannot grow a delete control by accident.
@@ -249,72 +234,36 @@ function LayerRow({
  * every row, Space toggles it, Enter opens a group: no roving focus to get
  * wrong, and the grouping is still announced.
  *
- * Rolled up, the header keeps saying how many layers are hidden. That line is
- * the panel's whole safety net: a hidden layer looks exactly like work that has
- * gone missing, and an analyst who has forgotten a checkbox needs the map to
- * say so from the one strip still on screen.
+ * The dock section owns the header, collapse control, scrolling and hidden count.
  */
 export function LayersPanel({
   title,
   id,
-  icon = <IconLayers size={14} />,
-  hiddenNote,
   tree,
   state,
   collapsed,
   onToggle,
   onCollapse,
-  open,
-  onOpenChange,
-  headerAction,
   onRemove,
   removeLabel = "Remove",
   onDropNode,
 }: Props): JSX.Element {
-  const hidden = hiddenCount(tree, state);
-
   return (
-    <aside className={`layers-panel ${open ? "is-open" : "is-rolled"}`} aria-label={title}>
-      <div className="layers-head">
-        <button
-          type="button"
-          className="layers-head-toggle"
-          aria-expanded={open}
-          aria-controls={`${id}-tree`}
-          onClick={() => onOpenChange(!open)}
-        >
-          <span className="layers-head-twisty" aria-hidden="true">
-            {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-          </span>
-          {icon}
-          <span className="layers-title">{title}</span>
-        </button>
-        {hidden > 0 && (
-          <span className="layers-hidden-badge" title={hiddenNote}>
-            {hidden} hidden
-          </span>
-        )}
-        {headerAction}
-      </div>
-
-      {open && (
-        <ul className="layers-tree" id={`${id}-tree`}>
-          {tree.map((node) => (
-            <LayerRow
-              key={node.id}
-              node={node}
-              depth={1}
-              state={state}
-              collapsed={collapsed}
-              onToggle={onToggle}
-              onCollapse={onCollapse}
-              onRemove={onRemove}
-              onDropNode={onDropNode}
-              removeLabel={removeLabel}
-            />
-          ))}
-        </ul>
-      )}
-    </aside>
+    <ul className="layers-tree" id={`${id}-tree`} aria-label={title}>
+      {tree.map((node) => (
+        <LayerRow
+          key={node.id}
+          node={node}
+          depth={1}
+          state={state}
+          collapsed={collapsed}
+          onToggle={onToggle}
+          onCollapse={onCollapse}
+          onRemove={onRemove}
+          onDropNode={onDropNode}
+          removeLabel={removeLabel}
+        />
+      ))}
+    </ul>
   );
 }

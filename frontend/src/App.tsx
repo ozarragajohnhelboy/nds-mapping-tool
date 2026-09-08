@@ -95,7 +95,7 @@ import {
   withPathClientId,
   withPolygonClientId,
 } from "./types";
-import { BASE_LAYER, DEFAULT_LAYERS, LAYER_GROUP, toggleLayer } from "./layers";
+import { BASE_LAYER, DEFAULT_LAYERS, hiddenCount, LAYER_GROUP, toggleLayer } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
 import {
   clearTemporary,
@@ -126,6 +126,7 @@ import { MapCanvas } from "./components/MapCanvas";
 import { IconArt, IconPicker } from "./components/IconPicker";
 import { MapToolsMenu, type MapTool } from "./components/MapToolsMenu";
 import { PinPanel } from "./components/PinPanel";
+import { WorkspacePanel } from "./components/WorkspacePanel";
 import { PlacesPanel } from "./components/PlacesPanel";
 import { SearchPanel } from "./components/SearchPanel";
 import { SettingsPanel } from "./components/SettingsPanel";
@@ -778,22 +779,17 @@ export default function App() {
   // the map you are building, not on a backdrop left up from last time.
   const [pricingMapOn, setPricingMapOn] = useState(false);
 
-  // Which parts of Google's basemap the Layers panel is showing, which of its
-  // folders are rolled up, and whether the panel itself is. Held beside `doc`
-  // rather than in it for the same reason the pricing map is: none of it is
-  // content, so none of it belongs in the undo history or in the export.
+  // Which parts of Google's basemap the Layers panel is showing, and which of its
+  // folders are rolled up. Held beside `doc` rather than in it for the same
+  // reason the pricing map is: none of it is content, so none of it belongs in
+  // the undo history or in the export.
   const [layers, setLayers] = useState<LayerState>(DEFAULT_LAYERS);
 
-  // Rolled up to start, with its folders shut behind that. The panel is
-  // somewhere you go when Google's map is in the way, which most sessions never
-  // need — so it opens as a strip along the map's edge rather than as a column
-  // of checkboxes standing over the work an analyst came here to do. Earth
-  // shuts its folders for the same reason: five rows that way, forty unrolled.
-  //
-  // Nothing is lost by starting shut. The strip keeps the panel's name and its
-  // "n hidden" badge, so a basemap with something switched off still says so
-  // from the one row left on screen.
-  const [layersOpen, setLayersOpen] = useState(false);
+  // Folders shut to start. Google's basemap is somewhere you go when it is in
+  // the way, which most sessions never need — five rows that way, forty
+  // unrolled. Nothing is lost by starting shut: the panel header carries the "n hidden"
+  // count, so a basemap with something switched off says so from the strip that
+  // is on screen whether or not its tree is.
   const [collapsedLayers, setCollapsedLayers] = useState<ReadonlySet<string>>(
     () =>
       new Set([
@@ -823,9 +819,6 @@ export default function App() {
   const [restoredTemporary] = useState(loadTemporary);
   const [placeFiles, setPlaceFiles] = useState<PlaceFile[]>(restoredTemporary.files);
   const [placeVis, setPlaceVis] = useState<LayerState>(restoredTemporary.visibility);
-  // Rolled up to start, for the reason the Layers panel is: it opens as a strip
-  // along the map's edge rather than a column standing over the work.
-  const [placesOpen, setPlacesOpen] = useState(false);
   // Both headings open. There are only ever two of them and a handful of rows
   // beneath, so nothing is gained by hiding either — and My Places shut would
   // hide the one thing somebody unrolls this panel to check: whether the file
@@ -968,6 +961,10 @@ export default function App() {
   } | null>(null);
 
   const [panelOpen, setPanelOpen] = useState(false);
+  // Presentation state only: each dock section can remain open independently.
+  const [setupOpen, setSetupOpen] = useState(true);
+  const [placesOpen, setPlacesOpen] = useState(true);
+  const [layersOpen, setLayersOpen] = useState(false);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const [hoveredPinId, setHoveredPinId] = useState<string | null>(null);
   const [focusPinId, setFocusPinId] = useState<string | null>(null);
@@ -1216,6 +1213,7 @@ export default function App() {
 
   const openSidebarSection = (section: "locations" | "export") => {
     setSidebarCollapsed(false);
+    setSetupOpen(true);
     window.setTimeout(() => {
       const target = section === "locations" ? locationsSectionRef.current : exportSectionRef.current;
       target?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1271,11 +1269,12 @@ export default function App() {
     postUsage(currentUser?.displayName || currentUser?.samAccountName || null);
   }, [config, currentUser]);
 
-  // The pin panel has nothing to show without pins — or routes, which have
-  // cards of their own in there.
+  // Close an empty details panel; the independent Places and Layers stay put.
   useEffect(() => {
-    if (pins.length === 0 && routes.length === 0) setPanelOpen(false);
-  }, [pins.length, routes.length]);
+    if (pins.length === 0 && routes.length === 0 && cameras.length === 0 && icons.length === 0) {
+      setPanelOpen(false);
+    }
+  }, [pins.length, routes.length, cameras.length, icons.length]);
 
   // Esc leaves whichever click-to-place mode is armed (parity with cancelling a
   // search pick) and drops whatever is picked. The modes are mutually exclusive
@@ -3669,7 +3668,13 @@ export default function App() {
   ];
 
   return (
-    <div className={`app ${sidebarIsCollapsed ? "sidebar-collapsed" : ""}`}>
+    <div
+      className={`app ${sidebarIsCollapsed ? "sidebar-collapsed" : ""} ${
+        // On the shell rather than on the panel: the drawer's column is a track
+        // of the workspace grid, and the grid is what has to know it is open.
+        panelOpen ? "drawer-open" : ""
+      }`}
+    >
       <header className="app-header">
         <div className="sidebar-brand">
           <div className="brand-mark">
@@ -3708,8 +3713,11 @@ export default function App() {
           <span className="header-region">{regionInfo?.label ?? ""}</span>
           <button
             className="btn btn-header"
-            disabled={pins.length === 0}
-            onClick={() => setPanelOpen(true)}
+            disabled={pins.length + routes.length + cameras.length + icons.length === 0}
+            title="Location details"
+            aria-expanded={panelOpen}
+            aria-controls="location-details"
+            onClick={() => setPanelOpen((open) => !open)}
           >
             <IconList size={15} />
             {pins.length} pin{pins.length !== 1 ? "s" : ""}
@@ -3719,7 +3727,7 @@ export default function App() {
 
       <div className="workspace">
         <aside id="project-sidebar" className="sidebar">
-          <nav className="sidebar-rail" aria-label="Project setup shortcuts">
+          <nav className="sidebar-rail" aria-label="Workspace shortcuts">
             <button
               type="button"
               className="sidebar-rail-action"
@@ -3740,17 +3748,19 @@ export default function App() {
               <IconDownload size={18} />
               <span>Export</span>
             </button>
+            <button type="button" className="sidebar-rail-action" aria-label="Open Places" title="Places"
+              onClick={() => { setSidebarCollapsed(false); setSetupOpen(false); setPlacesOpen(true); }}>
+              <IconFolder size={18} /><span>Places</span>
+            </button>
+            <button type="button" className="sidebar-rail-action" aria-label="Open Layers" title="Layers"
+              onClick={() => { setSidebarCollapsed(false); setSetupOpen(false); setLayersOpen(true); }}>
+              <IconLayers size={18} /><span>Layers</span>
+            </button>
           </nav>
+          <div className="sidebar-panels" aria-hidden={sidebarIsCollapsed} inert={sidebarIsCollapsed}>
+          <WorkspacePanel id="setup-panel" title="Project setup" icon={<IconPin size={15} />}
+            open={setupOpen} onToggle={() => setSetupOpen((open) => !open)} className="setup-panel">
           <div className="sidebar-intro" aria-hidden={sidebarIsCollapsed} inert={sidebarIsCollapsed}>
-            <div className="sidebar-intro-copy">
-              <span className="eyebrow">Project setup</span>
-              <h2>{workflowMode === "pins" ? "From locations to KMZ" : "From pairs to routes"}</h2>
-              <p>
-                {workflowMode === "pins"
-                  ? "Add locations, choose their study types, then export a file ready for Google Earth."
-                  : "Upload one route list. Each row is driven along the streets between its two cross streets and gets an ATR pin at the middle — drag it anywhere it belongs better."}
-              </p>
-            </div>
             <div className="workflow-mode-toggle" role="tablist" aria-label="Import mode">
               <button
                 type="button"
@@ -3773,17 +3783,9 @@ export default function App() {
                 Routes
               </button>
             </div>
-            <div className="progress-track" aria-label="Two-step workflow">
-              <span className="progress-line" />
-              <div className="progress-step is-active">
-                <span>1</span>
-                <small>{workflowMode === "pins" ? "Locations" : "Routes"}</small>
-              </div>
-              <div className={`progress-step ${pins.length > 0 ? "is-active" : ""}`}>
-                <span>2</span>
-                <small>Export</small>
-              </div>
-            </div>
+            <p className="workflow-mode-hint">
+              {workflowMode === "pins" ? "Import locations or search the map." : "Import a route list to place ATR pins along streets."}
+            </p>
           </div>
 
           <div className="sidebar-scroll" aria-hidden={sidebarIsCollapsed} inert={sidebarIsCollapsed}>
@@ -3861,6 +3863,39 @@ export default function App() {
             </div>
           </div>
 
+          </WorkspacePanel>
+          <WorkspacePanel id="places-panel" title="Places" icon={<IconFolder size={15} />}
+            open={placesOpen} onToggle={() => setPlacesOpen((open) => !open)}
+            hiddenCount={hiddenCount(placesRows, placeVis)} busy={placesBusy}
+            hiddenNote="Rows switched off — your files and exports are unchanged">
+            <p className="workspace-panel-note">Drag files onto My Places to keep them.</p>
+            <PlacesPanel
+              tree={placesRows}
+              state={placeVis}
+              collapsed={collapsedPlaces}
+              onToggle={(node) => setPlaceVis((state) => toggleLayer(node, state))}
+              onCollapse={collapsePlaceGroup}
+              onRemove={closePlaceFile}
+              onDropNode={movePlaceFile}
+            />
+          </WorkspacePanel>
+          <WorkspacePanel id="layers-panel" title="Layers" icon={<IconLayers size={15} />}
+            open={layersOpen} onToggle={() => setLayersOpen((open) => !open)}
+            hiddenCount={hiddenCount(basemapTree, layers)}
+            hiddenNote="Parts of Google's basemap switched off — your own work is unchanged">
+            <p className="workspace-panel-note">Choose what appears on the basemap.</p>
+            <LayersPanel
+              title="Layers"
+              id="layers"
+              tree={basemapTree}
+              state={layers}
+              collapsed={collapsedLayers}
+              onToggle={(node) => setLayers((state) => toggleLayer(node, state))}
+              onCollapse={collapseLayerGroup}
+            />
+          </WorkspacePanel>
+          </div>
+
           <footer className="sidebar-footer">
             <div className="sidebar-user-slot">
               {userLabel !== "" && (
@@ -3904,12 +3939,6 @@ export default function App() {
         <section className="content">
           <div className="map-shell">
             <div className="map-toolbar">
-              <div>
-                <span className="eyebrow">Live map</span>
-                <div className="map-toolbar-title">
-                  {regionInfo ? `${regionInfo.label} project` : ""}
-                </div>
-              </div>
               <div className="map-toolbar-actions">
                 <MapToolsMenu tools={mapTools} />
                 {/* Walks the map back a change at a time, and forward again.
@@ -3932,7 +3961,7 @@ export default function App() {
                       onClick={undoStep}
                     >
                       <IconRotateCcw size={14} />
-                      Undo
+                      <span className="map-undo-label">Undo</span>
                     </button>
                     <button
                       type="button"
@@ -3957,6 +3986,7 @@ export default function App() {
                   <button
                     type="button"
                     className="btn btn-sm map-drop-toggle map-delete-toggle"
+                    aria-label={mapSelectionLabel ? `Delete ${mapSelectionLabel}` : "Delete"}
                     disabled={!mapSelectionLabel}
                     title={
                       mapSelectionLabel
@@ -3982,6 +4012,7 @@ export default function App() {
                     className={`btn btn-sm map-drop-toggle map-pricing-toggle ${
                       pricingMapOn ? "is-active" : ""
                     }`}
+                    aria-label="Pricing map"
                     aria-pressed={pricingMapOn}
                     disabled={pricingMapState === "loading"}
                     title={
@@ -4023,26 +4054,28 @@ export default function App() {
                     Satellite
                   </button>
                 </div>
-                <div className="map-view-toggle" role="group" aria-label="Map theme">
+                <div className="map-view-toggle map-theme-toggle" role="group" aria-label="Map theme">
                   <button
                     type="button"
                     className={mapTheme === "light" ? "is-active" : ""}
                     aria-pressed={mapTheme === "light"}
+                    aria-label="Light map"
                     title="Light map"
                     onClick={() => setMapTheme("light")}
                   >
                     <IconSun size={13} />
-                    Light
+                    <span>Light</span>
                   </button>
                   <button
                     type="button"
                     className={mapTheme === "dark" ? "is-active" : ""}
                     aria-pressed={mapTheme === "dark"}
+                    aria-label="Dark map"
                     title="Dark map"
                     onClick={() => setMapTheme("dark")}
                   >
                     <IconMoon size={13} />
-                    Dark
+                    <span>Dark</span>
                   </button>
                 </div>
               </div>
@@ -4194,54 +4227,6 @@ export default function App() {
               getMap={getMap}
               onAddPlace={addPlace}
             />
-
-            {/* A tally of what the map is showing, read against the map itself
-                rather than from the toolbar above it. */}
-            <div className="legend-chips" aria-label="What's on the map">
-              {/* Only worth a chip once a file has brought some in. */}
-              {counts.SOURCE > 0 && (
-                <span className="chip">
-                  <i className="dot dot-source" /> Unassigned <b>{counts.SOURCE}</b>
-                </span>
-              )}
-              <span className={`chip ${counts.TMC ? "" : "chip-muted"}`}>
-                <i className="dot dot-tmc" /> TMC <b>{counts.TMC}</b>
-              </span>
-              <span className={`chip ${counts.ATR ? "" : "chip-muted"}`}>
-                <i className="dot dot-atr" /> ATR <b>{counts.ATR}</b>
-              </span>
-              <span className={`chip ${counts.OTHER ? "" : "chip-muted"}`}>
-                <i className="dot dot-other" /> Other <b>{counts.OTHER}</b>
-              </span>
-              <span className={`chip ${polygons.length ? "" : "chip-muted"}`}>
-                <i className="dot dot-area" /> Areas <b>{polygons.length}</b>
-              </span>
-              {/* Only worth a chip once there are some to count — most projects
-                  have none, and an always-on zero is just noise. */}
-              {paths.length > 0 && (
-                <span className="chip">
-                  <i className="dot dot-path" /> Paths <b>{paths.length}</b>
-                </span>
-              )}
-              {cameras.length > 0 && (
-                <span className="chip">
-                  <i className="dot dot-camera" /> Cameras <b>{cameras.length}</b>
-                </span>
-              )}
-              {icons.length > 0 && (
-                <span className="chip">
-                  <i className="dot dot-icon" /> Icons <b>{icons.length}</b>
-                </span>
-              )}
-              {/* Counted, but marked as what it is: routes are the working
-                  drawing, and the only part of one the export carries is the
-                  ATR pin already counted above. */}
-              {routes.length > 0 && (
-                <span className="chip" title="Routes are guides — they are not exported">
-                  <i className="dot dot-route" /> Routes <b>{routes.length}</b>
-                </span>
-              )}
-            </div>
 
             {dropMode && (
               <div className="map-drop-hint" role="status">
@@ -4422,53 +4407,17 @@ export default function App() {
               </>
             )}
 
-            {/* Cameras count too: a map that is nothing but equipment
-                placements still has labels to edit in there. */}
-            {!panelOpen && (pins.length > 0 || cameras.length > 0) && (
+            {!panelOpen && pins.length + cameras.length + icons.length + routes.length > 0 && (
               <button className="pin-reopen" onClick={() => setPanelOpen(true)}>
                 <IconList size={14} />{" "}
-                {pins.length > 0
-                  ? `Show pins (${pins.length})`
-                  : `Show cameras (${cameras.length})`}
+                {pins.length > 0 ? `Show pins (${pins.length})`
+                  : cameras.length > 0 ? `Show cameras (${cameras.length})`
+                  : icons.length > 0 ? `Show icons (${icons.length})` : "Show routes"}
               </button>
             )}
 
-            {/* The map's left-hand column: what is drawn, and — when a pin's
-                mileage is picked out — the drive behind it. One stack rather
-                than two panels claiming the same corner, so the directions can
-                open under the layers instead of on top of them. The rail itself
-                takes no pointer; only the cards inside it do, or the gap
-                between them would swallow drags meant for the map. */}
+            {/* Directions for the selected pin remain beside the map search. */}
             <div className="map-left-rail">
-              {/* Places over Layers, the way Google Earth stacks them: the
-                  analyst's own work and the files they have opened first, then
-                  Google's map data underneath both. */}
-              <PlacesPanel
-                tree={placesRows}
-                state={placeVis}
-                collapsed={collapsedPlaces}
-                open={placesOpen}
-                onOpenChange={setPlacesOpen}
-                onToggle={(node) => setPlaceVis((state) => toggleLayer(node, state))}
-                onCollapse={collapsePlaceGroup}
-                onRemove={closePlaceFile}
-                onDropNode={movePlaceFile}
-                busy={placesBusy}
-              />
-
-              <LayersPanel
-                title="Layers"
-                id="layers"
-                hiddenNote="Parts of Google's basemap switched off — your own pins, areas and paths are untouched"
-                tree={basemapTree}
-                state={layers}
-                collapsed={collapsedLayers}
-                open={layersOpen}
-                onOpenChange={setLayersOpen}
-                onToggle={(node) => setLayers((state) => toggleLayer(node, state))}
-                onCollapse={collapseLayerGroup}
-              />
-
               {/* The route behind the picked pin's reading. Rendered off the
                   pick and the reading and nothing else, which is the whole of
                   how it keeps step: pick another pin and it is that pin's
@@ -4502,54 +4451,53 @@ export default function App() {
                 onClose={() => setDirectionsMenu(null)}
               />
             )}
-
-            <PinPanel
-              open={panelOpen}
-              pins={pins}
-              cameras={cameras}
-              icons={icons}
-              iconShapes={config.iconShapes}
-              routes={routes}
-              region={regionInfo}
-              config={config}
-              highlightId={highlightId}
-              draggingId={draggingPinId}
-              selectedIds={selectedPinIds}
-              measuringIds={measuringPinIds}
-              onClearMeasure={clearPricingDistance}
-              onToggleSelect={togglePinSelected}
-              onToggleSelectAll={toggleSelectAllPins}
-              onClose={() => {
-                setPanelOpen(false);
-                setHoveredPinId(null);
-              }}
-              onClearAll={clearAllPins}
-              onPatchPin={patchPin}
-              onTypeChange={changePinType}
-              onDeletePin={deletePin}
-              onDeleteRoute={deleteRoute}
-              onAddRoutePin={addRoutePin}
-              // A route dot's marker id is as good as a pin's to the focus
-              // machinery, so the same pan-and-pulse serves all three.
-              onRouteDotFocus={focusPin}
-              onRenameCamera={renameCamera}
-              onDeleteCamera={deleteCameraFromList}
-              onRenameIcon={renameIcon}
-              onDeleteIcon={deleteIconFromList}
-              // Marker ids are one namespace across pins, cameras and icons, so
-              // the same pan-and-pulse serves a click on any of their cards.
-              onIconFocus={focusPin}
-              // The map focus machinery is keyed by marker id, and a camera's is
-              // as good as a pin's — so the same pan-and-pulse serves both.
-              onCameraFocus={focusPin}
-              onMoveEntry={moveEntryTo}
-              onMoveRoutePin={moveRoutePinTo}
-              onCommitNumbers={commitPinNumbers}
-              onPinHover={setHoveredPinId}
-              onPinFocus={focusPin}
-              onHighlightDone={() => setHighlightId(null)}
-            />
             </div>
+            <div className="legend-chips" aria-label="What's on the map">
+              {/* Only worth a chip once a file has brought some in. */}
+              {counts.SOURCE > 0 && (
+                <span className="chip">
+                  <i className="dot dot-source" /> Unassigned <b>{counts.SOURCE}</b>
+                </span>
+              )}
+              <span className={`chip ${counts.TMC ? "" : "chip-muted"}`}>
+                <i className="dot dot-tmc" /> TMC <b>{counts.TMC}</b>
+              </span>
+              <span className={`chip ${counts.ATR ? "" : "chip-muted"}`}>
+                <i className="dot dot-atr" /> ATR <b>{counts.ATR}</b>
+              </span>
+              <span className={`chip ${counts.OTHER ? "" : "chip-muted"}`}>
+                <i className="dot dot-other" /> Other <b>{counts.OTHER}</b>
+              </span>
+              <span className={`chip ${polygons.length ? "" : "chip-muted"}`}>
+                <i className="dot dot-area" /> Areas <b>{polygons.length}</b>
+              </span>
+              {/* Only worth a chip once there are some to count — most projects
+                  have none, and an always-on zero is just noise. */}
+              {paths.length > 0 && (
+                <span className="chip">
+                  <i className="dot dot-path" /> Paths <b>{paths.length}</b>
+                </span>
+              )}
+              {cameras.length > 0 && (
+                <span className="chip">
+                  <i className="dot dot-camera" /> Cameras <b>{cameras.length}</b>
+                </span>
+              )}
+              {icons.length > 0 && (
+                <span className="chip">
+                  <i className="dot dot-icon" /> Icons <b>{icons.length}</b>
+                </span>
+              )}
+              {/* Counted, but marked as what it is: routes are the working
+                  drawing, and the only part of one the export carries is the
+                  ATR pin already counted above. */}
+              {routes.length > 0 && (
+                <span className="chip" title="Routes are guides — they are not exported">
+                  <i className="dot dot-route" /> Routes <b>{routes.length}</b>
+                </span>
+              )}
+            </div>
+
           </div>
 
           <div className="name-strip" aria-hidden={pins.length === 0}>
@@ -4562,6 +4510,60 @@ export default function App() {
           </div>
         </section>
         </main>
+
+        {/* Docked, not floating: the drawer is a column of the workspace grid,
+            the sidebar's mirror image on the other edge. The map is genuinely
+            narrower while it is open rather than partly hidden under it, which
+            is why nothing here has to nudge the camera or shove the legend
+            chips sideways any more. The width itself is animated by
+            .workspace's grid-template-columns — the same transition the
+            sidebar collapses on. */}
+        <PinPanel
+          open={panelOpen}
+          pins={pins}
+          cameras={cameras}
+          icons={icons}
+          iconShapes={config.iconShapes}
+          routes={routes}
+          region={regionInfo}
+          config={config}
+          highlightId={highlightId}
+          draggingId={draggingPinId}
+          selectedIds={selectedPinIds}
+          measuringIds={measuringPinIds}
+          onClearMeasure={clearPricingDistance}
+          onToggleSelect={togglePinSelected}
+          onToggleSelectAll={toggleSelectAllPins}
+          onClose={() => {
+            setPanelOpen(false);
+            setHoveredPinId(null);
+          }}
+          onClearAll={clearAllPins}
+          onPatchPin={patchPin}
+          onTypeChange={changePinType}
+          onDeletePin={deletePin}
+          onDeleteRoute={deleteRoute}
+          onAddRoutePin={addRoutePin}
+          // A route dot's marker id is as good as a pin's to the focus
+          // machinery, so the same pan-and-pulse serves all three.
+          onRouteDotFocus={focusPin}
+          onRenameCamera={renameCamera}
+          onDeleteCamera={deleteCameraFromList}
+          onRenameIcon={renameIcon}
+          onDeleteIcon={deleteIconFromList}
+          // Marker ids are one namespace across pins, cameras and icons, so
+          // the same pan-and-pulse serves a click on any of their cards.
+          onIconFocus={focusPin}
+          // The map focus machinery is keyed by marker id, and a camera's is
+          // as good as a pin's — so the same pan-and-pulse serves both.
+          onCameraFocus={focusPin}
+          onMoveEntry={moveEntryTo}
+          onMoveRoutePin={moveRoutePinTo}
+          onCommitNumbers={commitPinNumbers}
+          onPinHover={setHoveredPinId}
+          onPinFocus={focusPin}
+          onHighlightDone={() => setHighlightId(null)}
+        />
       </div>
 
       <IconPicker
