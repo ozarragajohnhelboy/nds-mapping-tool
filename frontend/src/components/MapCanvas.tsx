@@ -3,6 +3,12 @@ import { basemapOverlays, basemapStyles, basemapType } from "../basemap";
 import type { LayerState } from "../layers";
 
 import { buildNames } from "../naming";
+import {
+  distanceMetres,
+  rulerVertices,
+  withoutTrailingDuplicates,
+  type RulerShape,
+} from "../ruler";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type {
   IconShape,
@@ -107,6 +113,33 @@ interface Props {
   cameraMode: boolean;
   /** Add-icon mode: a map click places the armed icon at that point. */
   iconMode: boolean;
+  /**
+   * Which ruler tab is armed, or null when the ruler is put away.
+   *
+   * The odd one out among the modes above: every other one places something the
+   * project keeps, and this one places nothing at all. A measurement is a
+   * question asked of the map — it is drawn so it can be read against the
+   * ground, and it leaves no trace unless the panel's Save is pressed, which
+   * hands it to the ordinary path and area work like anything drawn by hand.
+   */
+  rulerShape: RulerShape | null;
+  /** The measuring points placed so far. */
+  rulerPoints: LatLon[];
+  /** Whether the trace has been ended — the rubber band stops following the
+   *  cursor, and the numbers hold still to be read. */
+  rulerDone: boolean;
+  /** Whether a drag still pans the map while the ruler is armed (the panel's
+   *  "Mouse Navigation" box). */
+  rulerMouseNav: boolean;
+  /** A click placed a measuring point. */
+  onRulerPoint: (point: LatLon) => void;
+  /** Where the pointer is over the map, so the panel's readings can move with
+   *  it. Null when the pointer leaves the map. */
+  onRulerCursor: (point: LatLon | null) => void;
+  /** The trace was ended — right-click, double-click or Enter. */
+  onRulerFinish: () => void;
+  /** Ctrl+Z during a trace: take back the point just placed. */
+  onRulerUndo: () => void;
   sidebarCollapsed: boolean;
   panelOpen: boolean;
   hoveredPinId: string | null;
@@ -227,6 +260,52 @@ const POLYGON_SELECTED_STROKE = "#e2574c";
 // what an uploaded one carries no answer for.
 const pathStroke = (color: PathColor | undefined, presets: OtherPreset[]): string =>
   pathLineHex(color ?? DEFAULT_PATH_COLOR, presets);
+
+/**
+ * The measuring line, in white over a near-black casing.
+ *
+ * Deliberately not out of the app's palette. Amber is what a study area is
+ * drawn in, blue is what a route is, red is what being picked out looks like,
+ * and the path palette is the analyst's own to spend — a ruler that borrowed
+ * any of them would say "this is content" about the one thing on the map that
+ * is not. White cased in near-black belongs to no layer, reads over satellite
+ * imagery and over both map themes, and is what a tape measure looks like
+ * anyway.
+ */
+const RULER_INK = "#ffffff";
+const RULER_CASING = "#101d1a";
+/** The fill inside a measured ring — dark rather than white, because a pale
+ *  wash over a light roadmap is a shape you cannot see the edges of. */
+const RULER_FILL = "#0b2522";
+
+/**
+ * The two strokes every ruler shape is drawn with, laid one over the other.
+ *
+ * A white line on its own vanishes into a light roadmap, which is most of the
+ * map most of the time — so each shape is a dark, wide, half-transparent casing
+ * with the white core over it. Every shape wears both: a circle drawn as a bare
+ * white hairline is a circle you have to look for, and the point of it is that
+ * it turns up under the cursor by itself.
+ *
+ * The casing carries no fill, so a ring's tint is painted once, by the core.
+ */
+const RULER_CASING_STYLE = {
+  clickable: false,
+  strokeColor: RULER_CASING,
+  strokeOpacity: 0.55,
+  strokeWeight: 5,
+  fillOpacity: 0,
+  zIndex: 6,
+} as const;
+const RULER_CORE_STYLE = {
+  clickable: false,
+  strokeColor: RULER_INK,
+  strokeOpacity: 1,
+  strokeWeight: 2,
+  fillColor: RULER_FILL,
+  fillOpacity: 0.14,
+  zIndex: 7,
+} as const;
 
 // A route's dot, in screen pixels: its radius, and how far clear of it the
 // location chip hangs. Small enough to read as a mark on the map rather than as
@@ -773,6 +852,17 @@ const draftDotIcon = (stroke: string): google.maps.Symbol => ({
   strokeWeight: 2,
 });
 
+/** A measuring point. Smaller than a traced corner and ringed in the casing's
+ *  near-black, so a run of them reads as ticks on a tape rather than as work. */
+const rulerDotIcon = (): google.maps.Symbol => ({
+  path: google.maps.SymbolPath.CIRCLE,
+  scale: 4,
+  fillColor: RULER_INK,
+  fillOpacity: 1,
+  strokeColor: RULER_CASING,
+  strokeWeight: 1.5,
+});
+
 
 
 const DARK_MAP_STYLES: google.maps.MapTypeStyle[] = [
@@ -820,6 +910,14 @@ export function MapCanvas({
   pathColor,
   cameraMode,
   iconMode,
+  rulerShape,
+  rulerPoints,
+  rulerDone,
+  rulerMouseNav,
+  onRulerPoint,
+  onRulerCursor,
+  onRulerFinish,
+  onRulerUndo,
   sidebarCollapsed,
   panelOpen,
   hoveredPinId,
@@ -920,6 +1018,39 @@ export function MapCanvas({
   const draftDotsRef = useRef<google.maps.Marker[]>([]);
   // The colour those preview overlays are currently wearing — see renderDraft.
   const draftStrokeRef = useRef("");
+  // The measurement being taken, as overlays. Kept in its own set rather than
+  // sharing the draft's above: the two can never be up at once, but a ruler
+  // that reused the trace's line would be one clear() away from wiping a
+  // half-drawn study area, and these are the overlays most likely to be torn
+  // down at an awkward moment.
+  // Each shape is a casing and a core — see RULER_CASING_STYLE. They are made
+  // and destroyed together, so the core's ref alone says whether the pair is up.
+  const rulerCasingRef = useRef<google.maps.Polyline | null>(null);
+  const rulerLineRef = useRef<google.maps.Polyline | null>(null);
+  const rulerRingCasingRef = useRef<google.maps.Polygon | null>(null);
+  const rulerRingRef = useRef<google.maps.Polygon | null>(null);
+  const rulerCircleCasingRef = useRef<google.maps.Circle | null>(null);
+  const rulerCircleRef = useRef<google.maps.Circle | null>(null);
+  const rulerDotsRef = useRef<google.maps.Marker[]>([]);
+  /**
+   * Where the pointer is, for the rubber band.
+   *
+   * A ref and not state, because this changes on every mousemove and the map's
+   * overlays are drawn imperatively — putting it through React would re-render
+   * the whole workspace sixty times a second to move one line. React hears
+   * about it once a frame instead, through onRulerCursor, which is all the
+   * panel's readings need.
+   */
+  const rulerCursorRef = useRef<LatLon | null>(null);
+  const rulerFrameRef = useRef<number | null>(null);
+  // Read by the map listeners, which are bound once per armed tab and would
+  // otherwise measure against the points that existed when they were bound.
+  const rulerModeRef = useRef(rulerShape);
+  rulerModeRef.current = rulerShape;
+  const rulerPointsRef = useRef(rulerPoints);
+  rulerPointsRef.current = rulerPoints;
+  const rulerDoneRef = useRef(rulerDone);
+  rulerDoneRef.current = rulerDone;
   // Whether the shapes have been framed yet — only an import (0 → N with no
   // pins) fits the camera; interactive drawing/editing never moves it.
   const shapesFramedRef = useRef(false);
@@ -993,6 +1124,14 @@ export function MapCanvas({
   routeDotDragRef.current = onRouteDotDragged;
   const drawFinishRef = useRef(onDrawFinish);
   drawFinishRef.current = onDrawFinish;
+  const rulerPointCbRef = useRef(onRulerPoint);
+  rulerPointCbRef.current = onRulerPoint;
+  const rulerCursorCbRef = useRef(onRulerCursor);
+  rulerCursorCbRef.current = onRulerCursor;
+  const rulerFinishRef = useRef(onRulerFinish);
+  rulerFinishRef.current = onRulerFinish;
+  const rulerUndoRef = useRef(onRulerUndo);
+  rulerUndoRef.current = onRulerUndo;
   const polygonChangeRef = useRef(onPolygonChange);
   polygonChangeRef.current = onPolygonChange;
   const polygonRemoveRef = useRef(onPolygonRemove);
@@ -1131,7 +1270,11 @@ export function MapCanvas({
   // Every click-to-place mode wants a crosshair. Own the cursor in one place so
   // switching between them never leaves another's effect resetting it back to
   // the default in a later pass.
-  const anyClickMode = dropMode || drawMode || pathMode || cameraMode || iconMode;
+  // The ruler counts as one: a click meant for a measuring point must not be
+  // caught by an area or a route dot lying under it, exactly as a click meant
+  // for a pin must not be.
+  const anyClickMode =
+    dropMode || drawMode || pathMode || cameraMode || iconMode || rulerShape !== null;
   useEffect(() => {
     mapRef.current?.setOptions({
       draggableCursor: anyClickMode ? "crosshair" : null,
@@ -2334,12 +2477,9 @@ export function MapCanvas({
   // way the gesture ends the drawing session: the parent disarms the mode so
   // the click after a finish can't quietly start a second shape.
   function finishDraft(kind: "polygon" | "path") {
-    const corners = draftRef.current.slice();
-    const same = (a: LatLon, b: LatLon) =>
-      Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lon - b.lon) < 1e-6;
-    while (corners.length >= 2 && same(corners[corners.length - 1], corners[corners.length - 2])) {
-      corners.pop();
-    }
+    // Shared with the ruler, which ends its traces the same way and had the
+    // same double-click to undo — see withoutTrailingDuplicates.
+    const corners = withoutTrailingDuplicates(draftRef.current);
     clearDraft();
     if (kind === "polygon") {
       if (corners.length >= 3) polygonAddRef.current(corners);
@@ -2406,6 +2546,221 @@ export function MapCanvas({
       clearDraft();
     };
   }, [tracing, mapsStatus]);
+
+  // ── The ruler ───────────────────────────────────────────────────────────
+
+  /** Take the measurement off the map. */
+  function clearRulerOverlays() {
+    dropRulerLine();
+    dropRulerRing();
+    dropRulerCircle();
+    rulerDotsRef.current.forEach((dot) => dot.setMap(null));
+    rulerDotsRef.current = [];
+  }
+
+  // Each shape goes as a pair, because it is drawn as one — a casing left
+  // behind after its core would be a dark outline around nothing.
+  function dropRulerLine() {
+    rulerCasingRef.current?.setMap(null);
+    rulerCasingRef.current = null;
+    rulerLineRef.current?.setMap(null);
+    rulerLineRef.current = null;
+  }
+  function dropRulerRing() {
+    rulerRingCasingRef.current?.setMap(null);
+    rulerRingCasingRef.current = null;
+    rulerRingRef.current?.setMap(null);
+    rulerRingRef.current = null;
+  }
+  function dropRulerCircle() {
+    rulerCircleCasingRef.current?.setMap(null);
+    rulerCircleCasingRef.current = null;
+    rulerCircleRef.current?.setMap(null);
+    rulerCircleRef.current = null;
+  }
+
+  /**
+   * Draw what is being measured: the shape through the points placed, the
+   * rubber band out to the cursor while the trace is still open, and a tick on
+   * every point.
+   *
+   * Overlays are moved rather than remade. This runs on every mousemove, and
+   * building a fresh Polyline per frame is the difference between a line that
+   * follows the cursor and one that chases it.
+   */
+  function renderRuler() {
+    const map = mapRef.current;
+    const shape = rulerModeRef.current;
+    if (!map || !shape) return;
+    const cursor = rulerDoneRef.current ? null : rulerCursorRef.current;
+    const vertices = rulerVertices(shape, rulerPointsRef.current, cursor);
+    const path = vertices.map((point) => ({ lat: point.lat, lng: point.lon }));
+    const ring = shape === "polygon" || shape === "polygon3d";
+
+    // A circle gets a real circle overlay — a ring of points would be a lie
+    // about what was measured, and the radius line is what says where the
+    // second click landed.
+    if (shape === "circle") {
+      const radius = vertices.length >= 2 ? distanceMetres(vertices[0], vertices[1]) : 0;
+      if (path.length > 0 && radius > 0) {
+        if (!rulerCircleRef.current) {
+          rulerCircleCasingRef.current = new google.maps.Circle({ map, ...RULER_CASING_STYLE });
+          rulerCircleRef.current = new google.maps.Circle({ map, ...RULER_CORE_STYLE });
+        }
+        rulerCircleCasingRef.current?.setOptions({ center: path[0], radius });
+        rulerCircleRef.current.setOptions({ center: path[0], radius });
+      } else {
+        dropRulerCircle();
+      }
+      dropRulerRing();
+    } else if (ring) {
+      if (path.length >= 3) {
+        if (!rulerRingRef.current) {
+          rulerRingCasingRef.current = new google.maps.Polygon({ map, ...RULER_CASING_STYLE });
+          rulerRingRef.current = new google.maps.Polygon({ map, ...RULER_CORE_STYLE });
+        }
+        rulerRingCasingRef.current?.setPath(path);
+        rulerRingRef.current.setPath(path);
+      } else {
+        dropRulerRing();
+      }
+      dropRulerCircle();
+    }
+
+    // The line itself. A ring already draws its own edges, so the polyline is
+    // only what a ring of fewer than three corners has instead — and, on the
+    // circle tab, the radius.
+    const lineNeeded = shape === "circle" ? path.length >= 2 : !ring || path.length < 3;
+    if (lineNeeded && path.length >= 2) {
+      if (!rulerCasingRef.current) {
+        rulerCasingRef.current = new google.maps.Polyline({ map, ...RULER_CASING_STYLE });
+        rulerLineRef.current = new google.maps.Polyline({ map, ...RULER_CORE_STYLE });
+      }
+      rulerCasingRef.current.setPath(path);
+      rulerLineRef.current?.setPath(path);
+    } else {
+      dropRulerLine();
+    }
+
+    // A tick per point, the cursor's included while it is being followed — the
+    // dot under the pointer is what says a click would land there.
+    const dots = rulerDotsRef.current;
+    while (dots.length < path.length) {
+      dots.push(new google.maps.Marker({ map, clickable: false, zIndex: 8, icon: rulerDotIcon() }));
+    }
+    while (dots.length > path.length) dots.pop()?.setMap(null);
+    dots.forEach((dot, i) => dot.setPosition(path[i]));
+  }
+
+  /** The shape the overlays on the map were last built for, so a tab switch can
+   *  be told from a click. */
+  const rulerDrawnShapeRef = useRef<RulerShape | null>(null);
+
+  // Redraw when the points change — a click, an undo, a clear, or the tab.
+  useEffect(() => {
+    if (mapsStatus !== "ready") return;
+    // A tab switch changes which overlay the points belong in — a ring where
+    // there was a line — so the ones they have left go first. A click does not,
+    // and tearing the line down to rebuild it every time one landed would be a
+    // flicker on the one gesture this has to keep up with.
+    if (rulerDrawnShapeRef.current !== rulerShape) {
+      clearRulerOverlays();
+      rulerDrawnShapeRef.current = rulerShape;
+    }
+    if (rulerShape) renderRuler();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rulerShape, rulerPoints, rulerDone, mapsStatus]);
+
+  /**
+   * The measuring session: a click places a point, the cursor trails a rubber
+   * band, and right-click / double-click / Enter ends the trace.
+   *
+   * The same gesture the drawing tools use, deliberately — an analyst who has
+   * traced a study area already knows how to measure one. What is different is
+   * what it leaves behind: nothing, until Save is pressed.
+   */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapsStatus !== "ready" || !rulerShape) return;
+
+    // Measuring is aiming, so the pointer says so, and a double-click has to
+    // mean "that's the end of it" rather than "zoom in". Panning is the one
+    // thing left to the analyst: the panel's Mouse Navigation box is what
+    // decides whether a drag still moves the map out from under the tape.
+    //
+    // Through gestureHandling rather than `draggable`/`scrollwheel`, which the
+    // API treats as superseded once gestureHandling is set — and "none" is the
+    // right switch anyway: it takes drag, wheel and touch together, and leaves
+    // the zoom buttons working, so there is still a way to change the view
+    // without a gesture that could be a measurement.
+    map.setOptions({
+      disableDoubleClickZoom: true,
+      draggableCursor: "crosshair",
+      draggingCursor: "crosshair",
+      gestureHandling: rulerMouseNav ? "greedy" : "none",
+    });
+
+    // The cursor reaches React once a frame. The overlays are drawn straight
+    // away, so the line keeps up with the mouse either way.
+    const reportCursor = (point: LatLon | null) => {
+      rulerCursorRef.current = point;
+      renderRuler();
+      if (rulerFrameRef.current !== null) return;
+      rulerFrameRef.current = window.requestAnimationFrame(() => {
+        rulerFrameRef.current = null;
+        rulerCursorCbRef.current(rulerCursorRef.current);
+      });
+    };
+
+    const listeners = [
+      map.addListener("click", (event: google.maps.MapMouseEvent) => {
+        if (!event.latLng) return;
+        rulerPointCbRef.current({ lat: event.latLng.lat(), lon: event.latLng.lng() });
+      }),
+      map.addListener("mousemove", (event: google.maps.MapMouseEvent) => {
+        if (event.latLng) reportCursor({ lat: event.latLng.lat(), lon: event.latLng.lng() });
+      }),
+      // Off the map, so the rubber band stops rather than freezing wherever it
+      // was when the pointer left.
+      map.addListener("mouseout", () => reportCursor(null)),
+      map.addListener("rightclick", () => rulerFinishRef.current()),
+      map.addListener("dblclick", () => rulerFinishRef.current()),
+    ];
+
+    const onKey = (event: KeyboardEvent) => {
+      // The panel is full of dropdowns and checkboxes; a key pressed in one of
+      // them belongs to it, not to the shape on the ground.
+      const target = event.target as HTMLElement | null;
+      if (target?.closest?.("input, textarea, select, [contenteditable='true']")) return;
+      if (event.key === "Enter") {
+        rulerFinishRef.current();
+        return;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
+        if (rulerPointsRef.current.length === 0) return;
+        event.preventDefault();
+        rulerUndoRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+
+    return () => {
+      listeners.forEach((listener) => listener.remove());
+      window.removeEventListener("keydown", onKey);
+      if (rulerFrameRef.current !== null) {
+        window.cancelAnimationFrame(rulerFrameRef.current);
+        rulerFrameRef.current = null;
+      }
+      rulerCursorRef.current = null;
+      map.setOptions({
+        disableDoubleClickZoom: false,
+        draggableCursor: null,
+        draggingCursor: null,
+        gestureHandling: "greedy",
+      });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rulerShape, rulerMouseNav, mapsStatus]);
 
   // Tracing an area from inside Street View. The panorama has no click event
   // that carries a coordinate — a photo has no depth — so this listens on the
@@ -2740,6 +3095,8 @@ export function MapCanvas({
     referencePointsRef.current = [];
     draftLineRef.current?.setMap(null);
     draftDotsRef.current.forEach((dot) => dot.setMap(null));
+    clearRulerOverlays();
+    if (rulerFrameRef.current !== null) window.cancelAnimationFrame(rulerFrameRef.current);
     streetViewDotsRef.current.forEach((dot) => dot.setMap(null));
     polygonDotsRef.current.forEach((dot) => dot.setMap(null));
     if (markerRevealAnimationRef.current !== null) {
