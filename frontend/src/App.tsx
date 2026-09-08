@@ -4220,6 +4220,20 @@ export default function App() {
           <div className="map-shell">
             <div className="map-toolbar">
               <div className="map-toolbar-actions">
+                {/* First in the row, ahead of the tools. Searching is how most
+                    sessions start — you go to the place before you do anything
+                    to it — and it used to float over the map's top-left corner,
+                    covering the very ground it had just found. In the toolbar it
+                    covers nothing, and the controls that act on what it finds
+                    read left to right after it. */}
+                <SearchPanel
+                  mapsStatus={mapsStatus}
+                  mapsError={mapsError}
+                  clearSignal={searchClearSignal}
+                  mapTick={mapTick}
+                  getMap={getMap}
+                  onAddPlace={addPlace}
+                />
                 <MapToolsMenu tools={mapTools} />
                 {/* Walks the map back a change at a time, and forward again.
                     Named after the step it would reverse, so it is clear what
@@ -4510,15 +4524,6 @@ export default function App() {
               streetViewDraft={streetViewDraft}
               onStreetViewPoint={addStreetViewCorner}
               onNotice={(text) => toast("info", text)}
-            />
-
-            <SearchPanel
-              mapsStatus={mapsStatus}
-              mapsError={mapsError}
-              clearSignal={searchClearSignal}
-              mapTick={mapTick}
-              getMap={getMap}
-              onAddPlace={addPlace}
             />
 
             {dropMode && (
