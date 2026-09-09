@@ -15,6 +15,8 @@ const config: AppConfig = {
   iconShapes: [],
   defaultIconShape: "marker-dot",
   defaultIconColor: "red",
+  exportFormats: ["kmz", "kml"],
+  defaultExportFormat: "kmz",
   regions: [],
 };
 

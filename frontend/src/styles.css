@@ -717,10 +717,66 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .route-file-copy small { overflow: hidden; color: var(--ink-faint); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 
 .field-group + .field-group { margin-top: 11px; }
-.field-group > label, .extra-field > label, .name-field-label > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.field-group > label, .field-group > .field-label, .extra-field > label, .name-field-label > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .bulk-row, .filename-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .btn-generate { width: 100%; min-height: 44px; margin-top: 16px; }
 .mini-input, .mini-select { min-height: 36px; padding-block: 7px; font-size: var(--fs-sm); }
+
+/* One shared track, with a sliding selection and fixed label/check spacing.
+   Sized to sit *under* the controls it belongs to rather than over them: the
+   track comes to 36px against the 40px filename field above it and the 44px
+   Generate button below, so the panel reads name → format → export in
+   descending weight. Picking a format is a smaller decision than either. */
+.format-toggle {
+  position: relative;
+  display: flex;
+  margin-top: 8px;
+  padding: 3px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+}
+.format-toggle-selection {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  pointer-events: none;
+  transition: transform 180ms var(--ease-out);
+}
+.format-toggle button {
+  position: relative;
+  display: grid;
+  grid-template-columns: 13px auto 13px;
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 28px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-soft);
+  font: 600 var(--fs-sm) var(--sans);
+  cursor: pointer;
+  transition: color 160ms;
+}
+.format-toggle button::after { content: ""; width: 13px; }
+.format-toggle button:hover:not(:disabled), .format-toggle button.is-active { color: var(--ink); }
+.format-toggle-check { display: flex; visibility: hidden; color: #8c6015; }
+.format-toggle button.is-active .format-toggle-check { visibility: visible; }
+.format-toggle button:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
+.format-toggle button:disabled { cursor: not-allowed; opacity: 0.55; }
+html[data-theme="dark"] .format-toggle-selection { background: #344363; }
+html[data-theme="dark"] .format-toggle-check { color: var(--amber-400); }
+@media (prefers-reduced-motion: reduce) {
+  .format-toggle-selection { transition: none; }
+}
 
 .swatch-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
 .swatch { width: 24px; height: 24px; padding: 0; border: 2px solid var(--surface); border-radius: 50%; cursor: pointer; box-shadow: 0 0 0 1px var(--border-strong); transition: transform 160ms var(--ease-out), box-shadow 160ms; }

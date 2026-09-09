@@ -35,6 +35,18 @@ KML_PATH_WIDTH = "3"
 # none of ours: green, which is what every path in the app used to be.
 DEFAULT_PATH_COLOR = "grn"
 
+# What an export gets written as. Both carry the same document: a KMZ is that
+# document zipped up as doc.kml, which is what Google Earth saves by default and
+# what the app has always produced, and a KML is the plain XML on its own, which
+# is what a client whose system reads the file without unzipping it first needs
+# to be sent. Each key is the extension the download takes and maps to the media
+# type it is served under.
+EXPORT_MEDIA_TYPES = {
+    "kmz": "application/vnd.google-earth.kmz",
+    "kml": "application/vnd.google-earth.kml+xml",
+}
+DEFAULT_EXPORT_FORMAT = "kmz"
+
 DEFAULT_FILENAME_TEMPLATE = "MAP-[mm.dd.yyyy] [client name]- [email subject] [city, state]"
 SOUTH_CENTRAL_FILENAME_TEMPLATE = "MAP_(Firm)_(Client)_(City, State)_(yyyy-mm-dd)_v#"
 

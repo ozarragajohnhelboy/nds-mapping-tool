@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { AppConfig, PinType } from "../types";
+import type { AppConfig, ExportFormat, PinType } from "../types";
 import type { ExportScope } from "../places";
 import {
   IconCheck,
@@ -28,6 +28,9 @@ interface Props {
   /** Which of them is chosen, and the picker that changes it. */
   scopeId: string;
   onScopeChange: (id: string) => void;
+  /** Which form that export is written in, and the toggle that changes it. */
+  exportFormat: ExportFormat;
+  onExportFormatChange: (format: ExportFormat) => void;
 }
 
 export function SettingsPanel({
@@ -46,6 +49,8 @@ export function SettingsPanel({
   scopes,
   scopeId,
   onScopeChange,
+  exportFormat,
+  onExportFormatChange,
 }: Props) {
   const [bulkType, setBulkType] = useState<"" | PinType>("");
   const [bulkColor, setBulkColor] = useState(config.defaultOtherKey);
@@ -190,13 +195,56 @@ export function SettingsPanel({
         </div>
       </div>
 
+      {/* Keep both formats visible and the selection aligned with config order. */}
+      <div className="field-group">
+        <span className="field-label" id="exportFormatLabel">
+          Export format
+        </span>
+        <div
+          className="format-toggle"
+          role="group"
+          aria-labelledby="exportFormatLabel"
+          aria-describedby="exportFormatHint"
+        >
+          <span
+            className="format-toggle-selection"
+            aria-hidden="true"
+            style={{
+              width: `calc((100% - 8px) / ${config.exportFormats.length})`,
+              transform: `translateX(${Math.max(0, config.exportFormats.indexOf(exportFormat)) * 100}%)`,
+            }}
+          />
+          {config.exportFormats.map((format) => {
+            const chosen = exportFormat === format;
+            return (
+              <button
+                key={format}
+                type="button"
+                className={chosen ? "is-active" : ""}
+                aria-pressed={chosen}
+                disabled={locked}
+                onClick={() => onExportFormatChange(format)}
+              >
+                <span className="format-toggle-check" aria-hidden="true">
+                  <IconCheck size={13} />
+                </span>
+                {format.toUpperCase()}
+              </button>
+            );
+          })}
+        </div>
+        <p className="hint" id="exportFormatHint">
+          Same map either way — .kmz is zipped, .kml is the plain XML.
+        </p>
+      </div>
+
       <button
         className="btn btn-gold btn-generate"
         disabled={locked || generating || !region}
         onClick={onGenerate}
       >
         {generating ? <IconSpinner size={15} /> : <IconDownload size={15} />}
-        {generating ? "Generating…" : "Generate & Download KMZ"}
+        {generating ? "Generating…" : `Generate & Download ${exportFormat.toUpperCase()}`}
       </button>
 
       {!locked && !region && (

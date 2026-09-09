@@ -3,6 +3,7 @@ import type {
   AppConfig,
   CsvRow,
   CurrentUser,
+  ExportFormat,
   MapCamera,
   MapIcon,
   MapPath,
@@ -86,6 +87,13 @@ export async function parseRouteFile(file: File): Promise<{ pairs: RoutePair[] }
   return response.json();
 }
 
+/**
+ * Build the export and hand back the file as a blob.
+ *
+ * `format` says whether that file is the zipped KMZ or the plain KML inside it.
+ * It is optional and defaults to the KMZ this has always returned, so the one
+ * caller that has a choice to pass makes it and nothing else has to change.
+ */
 export async function generateKmz(
   pins: Pin[],
   polygons: MapPolygon[],
@@ -94,6 +102,7 @@ export async function generateKmz(
   icons: MapIcon[],
   region: string,
   fileName: string,
+  format: ExportFormat = "kmz",
 ): Promise<Blob> {
   // The client-side ids are presentation-only — send just what the backend
   // needs: the geometry, plus the folder each shape has to be put back into.
@@ -140,6 +149,7 @@ export async function generateKmz(
       icons: wireIcons,
       region,
       fileName,
+      exportFormat: format,
     }),
   });
   if (!response.ok) await fail(response);

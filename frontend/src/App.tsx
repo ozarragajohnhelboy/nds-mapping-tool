@@ -73,6 +73,7 @@ import type {
   AppConfig,
   CsvRow,
   CurrentUser,
+  ExportFormat,
   LatLon,
   MapCamera,
   MapIcon,
@@ -785,6 +786,16 @@ export default function App() {
   const [selectedCameraId, setSelectedCameraId] = useState<string | null>(null);
   const [selectedIconId, setSelectedIconId] = useState<string | null>(null);
   const [fileName, setFileName] = useState("");
+  // Which form the next export is written in, once somebody has said. Empty
+  // until then and resolved against the config's default at the point of use,
+  // the way the armed icon shape is: nothing to seed on config arriving, and
+  // nothing to keep in step afterwards.
+  //
+  // Deliberately not remembered across reloads. Which of the two a file has to
+  // be is a fact about who is being sent it, not a preference about how this
+  // analyst works, so every session opens on the KMZ that suits almost every
+  // recipient rather than on whatever one client needed a fortnight ago.
+  const [exportFormat, setExportFormat] = useState<ExportFormat | "">("");
 
   // The national pricing map: a reference backdrop, not part of the document
   // above. It lives outside `doc` on purpose — that is what keeps it out of the
@@ -1851,6 +1862,10 @@ export default function App() {
     config.iconShapes[0] ??
     null;
   const armedColor = iconColor || config.defaultIconColor;
+
+  // And which form the export takes, resolved the same way: what was picked, or
+  // the default the backend serves until something is.
+  const outFormat: ExportFormat = exportFormat || config.defaultExportFormat;
 
   /**
    * The Layers panel: Google's map, not ours.
@@ -3781,8 +3796,9 @@ export default function App() {
         scoped.icons,
         region,
         outName,
+        outFormat,
       );
-      downloadBlob(blob, `${outName}.kmz`);
+      downloadBlob(blob, `${outName}.${outFormat}`);
       // What went into the file. The study counts are the headline, but a map
       // exported with no pins at all would otherwise report "0 TMC, 0 ATR" and
       // read as a failure, so the tally names whatever is actually in there.
@@ -3803,8 +3819,8 @@ export default function App() {
       if (tally.length === 0) {
         tally.push(`${scoped.polygons.length} area${scoped.polygons.length !== 1 ? "s" : ""}`);
       }
-      setSuccessMessage(`✓ Saved as ${outName}.kmz — ${tally.join(", ")}`);
-      toast("success", "KMZ generated and downloaded.");
+      setSuccessMessage(`✓ Saved as ${outName}.${outFormat} — ${tally.join(", ")}`);
+      toast("success", `${outFormat.toUpperCase()} generated and downloaded.`);
     } catch (err) {
       toast("error", `Generate failed: ${errText(err)}`);
     } finally {
@@ -4109,7 +4125,7 @@ export default function App() {
                   <span className="step-num">2</span>
                   <div>
                     <strong>Configure &amp; export</strong>
-                    <small>Set the region, tags and output name</small>
+                    <small>Set the region, tags, output name and format</small>
                   </div>
                 </div>
                 <SettingsPanel
@@ -4130,6 +4146,8 @@ export default function App() {
                   scopes={scopeChoices}
                   scopeId={exportScope?.id ?? PLACE_ROOT.mine}
                   onScopeChange={setExportScopeId}
+                  exportFormat={outFormat}
+                  onExportFormatChange={setExportFormat}
                 />
               </div>
               {!mapHasContent && (

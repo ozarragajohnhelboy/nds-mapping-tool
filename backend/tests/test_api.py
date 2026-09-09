@@ -111,6 +111,8 @@ def test_config_exposes_domain_constants(client):
     assert south["allowSpeedToggle"] is True
     assert south["filenameTemplate"].startswith("MAP_(Firm)")
     assert len(body["otherPinPresets"]) == 8
+    assert body["exportFormats"] == ["kmz", "kml"]
+    assert body["defaultExportFormat"] == "kmz"
     assert "googleMapsApiKey" in body
 
 
@@ -266,6 +268,53 @@ def test_generate_endpoint_returns_kmz(client):
     assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
     assert "<name>ATR-001 48-HR VOLUME</name>" in kml
     assert "#atrPinGreen" in kml
+
+
+def test_generate_endpoint_returns_plain_kml_when_asked(client):
+    """The same document, unzipped, under a .kml name and its own media type."""
+    payload = {
+        "pins": [
+            {"lat": 40.6, "lon": -73.9, "origName": "A", "type": "TMC",
+             "tmcDuration": "6HR", "persons": 2},
+        ],
+        "region": "SOUTH_CENTRAL",
+        "fileName": "My Map",
+        "exportFormat": "kml",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith(
+        "application/vnd.google-earth.kml+xml"
+    )
+    assert "My%20Map.kml" in response.headers["content-disposition"]
+    kml = response.content.decode("utf-8")
+    assert kml.startswith("<?xml")
+    assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
+
+
+def test_generate_kml_and_kmz_carry_the_same_document(client):
+    """A KMZ is the KML zipped — the choice is packaging, never content."""
+    payload = {
+        "pins": [
+            {"lat": 40.6, "lon": -73.9, "origName": "A", "type": "TMC",
+             "tmcDuration": "6HR", "persons": 2},
+        ],
+        "region": "SOUTH_CENTRAL",
+        "fileName": "Same",
+    }
+    zipped = client.post("/api/generate", json={**payload, "exportFormat": "kmz"})
+    plain = client.post("/api/generate", json={**payload, "exportFormat": "kml"})
+    with zipfile.ZipFile(io.BytesIO(zipped.content)) as archive:
+        assert archive.read("doc.kml").decode("utf-8") == plain.content.decode("utf-8")
+
+
+def test_generate_rejects_a_format_it_cannot_write(client):
+    payload = {
+        "pins": [{"lat": 40.6, "lon": -73.9, "origName": "A", "type": "TMC"}],
+        "region": "SOUTH_CENTRAL",
+        "exportFormat": "geojson",
+    }
+    assert client.post("/api/generate", json=payload).status_code == 422
 
 
 def test_successful_uploads_and_downloads_are_recorded(client, sample_input_kmz):
