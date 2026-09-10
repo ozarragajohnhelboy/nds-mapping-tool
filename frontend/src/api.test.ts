@@ -222,7 +222,17 @@ describe("generateKmz", () => {
       ],
       region: "OHIO",
       fileName: "study.kmz",
+      // Unasked for, so the format the app has always written.
+      exportFormat: "kmz",
     });
+  });
+
+  it("asks for a plain KML when that is the format chosen", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
+    await generateKmz(pins, [], [], [], [], "OHIO", "study", "kml");
+
+    const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
+    expect(body.exportFormat).toBe("kml");
   });
 
   it("leaves an analyst's measurement behind — the export has no field for it", async () => {

@@ -13,11 +13,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from .config import APP_VERSION, get_settings
 from .ad_client import lookup_ad_user
 from .constants import (
+    DEFAULT_EXPORT_FORMAT,
     DEFAULT_FILENAME_TEMPLATE,
     DEFAULT_ICON_COLOR,
     DEFAULT_ICON_SHAPE,
     DEFAULT_OTHER_KEY,
     DEFAULT_REGION,
+    EXPORT_MEDIA_TYPES,
     ICON_SHAPES,
     OTHER_PIN_PRESETS,
     REGIONS,
@@ -29,7 +31,7 @@ from .database import (
     save_my_places,
 )
 from .kml_io import ParseError, parse_location_file, parse_route_file, parse_upload
-from .kmz_builder import build_kmz
+from .kmz_builder import build_kml, build_kmz
 from .models import (
     GenerateRequest,
     MyPlacesDocument,
@@ -89,6 +91,12 @@ def config() -> dict:
         "defaultFilenameTemplate": DEFAULT_FILENAME_TEMPLATE,
         "defaultOtherKey": DEFAULT_OTHER_KEY,
         "otherPinPresets": OTHER_PIN_PRESETS,
+        # What an export may be written as, and which one the picker opens on.
+        # Served for the reason the lists above are: the browser offers the
+        # choice and the backend acts on it, so a format either side knew about
+        # alone would be an option that exports nothing.
+        "exportFormats": list(EXPORT_MEDIA_TYPES),
+        "defaultExportFormat": DEFAULT_EXPORT_FORMAT,
         # The icon picker's catalogue. Served rather than typed out again in the
         # frontend because both sides need it and they must agree: the browser
         # draws the icon, the export writes the href, and a shape key that meant
@@ -267,7 +275,7 @@ async def parse_route_list(request: Request, file: UploadFile = File(...)) -> Pa
 
 @router.post("/generate")
 def generate(payload: GenerateRequest, request: Request) -> Response:
-    """Build the KMZ and return it as a download."""
+    """Build the KMZ or KML and return it as a download."""
     # Pins are the usual content, but a map carrying only cameras, icons, paths
     # or study areas is still a map worth a file — only an empty one has nothing
     # to say.
@@ -279,24 +287,33 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
         or payload.paths
     ):
         raise HTTPException(status_code=422, detail="Nothing to export.")
-    kmz = build_kmz(
+    # The same document either way — build_kmz is build_kml zipped — so the
+    # choice is only how it is packaged, and nothing downstream of here has to
+    # know which was asked for beyond the extension and the media type.
+    export_format = payload.export_format
+    args = (
         payload.pins,
         payload.polygons,
         payload.cameras,
         payload.paths,
         payload.icons,
     )
-    filename = f"{payload.file_name or 'Output'}.kmz"
+    content = (
+        build_kmz(*args)
+        if export_format == "kmz"
+        else build_kml(*args).encode("utf-8")
+    )
+    filename = f"{payload.file_name or 'Output'}.{export_format}"
     _record_file_activity(
         request,
         filename=filename,
-        file_type="KMZ",
+        file_type=export_format.upper(),
         action="download",
-        content=kmz,
+        content=content,
     )
     return Response(
-        content=kmz,
-        media_type="application/vnd.google-earth.kmz",
+        content=content,
+        media_type=EXPORT_MEDIA_TYPES[export_format],
         headers={
             # RFC 5987 encoding — filenames contain spaces/brackets/commas
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"

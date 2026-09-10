@@ -473,6 +473,16 @@ export interface OtherPreset {
   hex: string;
 }
 
+/**
+ * Which of the two forms an export is written in.
+ *
+ * The same document either way — a KMZ is the KML zipped up as doc.kml, which
+ * is what Google Earth saves by default and what the app has always produced.
+ * A plain KML is for the client whose system reads the file without unzipping
+ * it first, which is the whole of why the choice exists.
+ */
+export type ExportFormat = "kmz" | "kml";
+
 export interface AppConfig {
   version: string;
   googleMapsApiKey: string;
@@ -485,6 +495,11 @@ export interface AppConfig {
   defaultIconShape: string;
   defaultIconColor: string;
   regions: RegionInfo[];
+  /** What an export may be written as, and which the picker opens on. Served
+   *  rather than typed out here so the browser cannot offer a format the
+   *  backend would turn away. */
+  exportFormats: ExportFormat[];
+  defaultExportFormat: ExportFormat;
 }
 
 /**

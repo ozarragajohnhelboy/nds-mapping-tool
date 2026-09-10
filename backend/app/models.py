@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 from .constants import (
+    DEFAULT_EXPORT_FORMAT,
     DEFAULT_FILENAME_TEMPLATE,
     DEFAULT_ICON_COLOR,
     DEFAULT_ICON_SHAPE,
@@ -34,6 +35,10 @@ IconShape = str
 # And what Google Earth multiplies into that icon's artwork: the same palette an
 # OTHER pin and a path pick from, keying KML_ICON_COLORS in constants.py.
 IconColor = OtherColorKey
+# Which of the two forms an export is asked for in, keying EXPORT_MEDIA_TYPES in
+# constants.py. A Literal rather than a plain str because the value picks the
+# extension and the media type of a file being handed to a browser.
+ExportFormat = Literal["kmz", "kml"]
 
 
 class CamelModel(BaseModel):
@@ -248,6 +253,10 @@ class GenerateRequest(CamelModel):
     icons: list[MapIcon] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE
+    # Zipped or plain. Defaults to the KMZ the app has always written, so a
+    # caller that predates the choice — an older tab still open, a saved
+    # request — keeps getting the file it asked for.
+    export_format: ExportFormat = DEFAULT_EXPORT_FORMAT
 
 
 class SavedPin(Pin):

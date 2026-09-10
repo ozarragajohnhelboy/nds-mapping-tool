@@ -70,6 +70,8 @@ const CONFIG: AppConfig = {
   ],
   defaultIconShape: "marker-dot",
   defaultIconColor: "blue",
+  exportFormats: ["kmz", "kml"],
+  defaultExportFormat: "kmz",
   regions: [
     {
       key: "ne",
@@ -1500,6 +1502,36 @@ describe("placed icons", () => {
     expect(icons).toEqual([
       expect.objectContaining({ name: "Car 1", shape: "car", color: "red" }),
     ]);
+    // Nothing was said about the format, so it is the KMZ the app has always
+    // written — the eighth argument, after the filename.
+    expect(vi.mocked(generateKmz).mock.calls[0][7]).toBe("kmz");
+  });
+
+  it("exports a plain KML once that is the format chosen", async () => {
+    const user = userEvent.setup();
+    vi.mocked(generateKmz).mockResolvedValue(new Blob(["kml"]));
+    // jsdom has no object URLs at all, and handing the blob to the browser is
+    // the last thing the export does before it reports what it wrote.
+    URL.createObjectURL = vi.fn(() => "blob:export");
+    URL.revokeObjectURL = vi.fn();
+    await importIcons(1);
+    await user.selectOptions(screen.getByLabelText("Region"), "ne");
+
+    const formats = screen.getByRole("group", { name: "Export format" });
+    expect(within(formats).getByRole("button", { name: "KMZ" })).toHaveAttribute("aria-pressed", "true");
+    await user.click(within(formats).getByRole("button", { name: "KML" }));
+    expect(within(formats).getByRole("button", { name: "KML" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(formats).getByRole("button", { name: "KMZ" })).toHaveAttribute("aria-pressed", "false");
+    // The button says what it is about to write, so the choice is readable
+    // without opening anything.
+    await user.click(screen.getByRole("button", { name: /Generate & Download KML/ }));
+
+    await waitFor(() => expect(generateKmz).toHaveBeenCalled());
+    // The last call — this suite's mock keeps the earlier tests' calls too.
+    expect(vi.mocked(generateKmz).mock.calls.at(-1)?.[7]).toBe("kml");
+    // And what it reports having written is named for what it is, not for what
+    // the app used to write.
+    await screen.findByText(/Saved as .*\.kml/);
   });
 });
 
