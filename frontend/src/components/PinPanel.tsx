@@ -762,18 +762,21 @@ function RouteCard({
  */
 function CameraCard({
   camera,
+  highlighted,
   onRename,
   onDelete,
   onFocus,
 }: {
   camera: MapCamera;
+  /** Its row was just picked in the Places panel. */
+  highlighted: boolean;
   onRename: (name: string) => void;
   onDelete: () => void;
   onFocus: () => void;
 }) {
   return (
     <div
-      className="camera-card"
+      className={`camera-card ${highlighted ? "flash" : ""}`}
       data-camera-id={camera.id}
       title="Click to focus this camera on the map"
       onClick={(event) => {
@@ -825,6 +828,7 @@ function IconCard({
   icon,
   shape,
   presets,
+  highlighted,
   onRename,
   onDelete,
   onFocus,
@@ -832,13 +836,15 @@ function IconCard({
   icon: MapIcon;
   shape: IconShape | undefined;
   presets: OtherPreset[];
+  /** Its row was just picked in the Places panel. */
+  highlighted: boolean;
   onRename: (name: string) => void;
   onDelete: () => void;
   onFocus: () => void;
 }) {
   return (
     <div
-      className="camera-card icon-card"
+      className={`camera-card icon-card ${highlighted ? "flash" : ""}`}
       data-icon-id={icon.id}
       title="Click to focus this icon on the map"
       onClick={(event) => {
@@ -1210,11 +1216,20 @@ export function PinPanel({
 
   // Scroll the clicked marker's card into view, flash it, then clear. A pin
   // standing on a route has no card of its own, so the route's card answers for
-  // it — which is where that pin is read and edited.
+  // it — which is where that pin is read and edited. Cameras, icons and routes
+  // are looked up here as well as pins: a row picked in the Places panel
+  // deserves the same scroll-and-flash a marker click gives a pin, and ids are
+  // one namespace across all of them, so the id alone says which card.
   useEffect(() => {
     if (!open || !highlightId) return;
     const card = listRef.current?.querySelector(
-      `[data-pin-id="${highlightId}"], [data-pin-ids~="${highlightId}"]`,
+      [
+        `[data-pin-id="${highlightId}"]`,
+        `[data-pin-ids~="${highlightId}"]`,
+        `[data-route-id="${highlightId}"]`,
+        `[data-camera-id="${highlightId}"]`,
+        `[data-icon-id="${highlightId}"]`,
+      ].join(", "),
     );
     card?.scrollIntoView({ behavior: "smooth", block: "center" });
     const timer = window.setTimeout(onHighlightDone, 1600);
@@ -1335,7 +1350,10 @@ export function PinPanel({
               region={region}
               presets={config.otherPinPresets}
               defaultOtherKey={config.defaultOtherKey}
-              highlighted={entry.pins.some((pin) => pin.id === highlightId)}
+              highlighted={
+                entry.route.id === highlightId ||
+                entry.pins.some((pin) => pin.id === highlightId)
+              }
               reordering={dragId === entry.key}
               dragStyle={dragStyleFor(index)}
               onDragPointerDown={(event) => beginDrag(entry.key, event)}
@@ -1412,6 +1430,7 @@ export function PinPanel({
           <CameraCard
             key={camera.id}
             camera={camera}
+            highlighted={highlightId === camera.id}
             onRename={(name) => onRenameCamera(camera.id, name)}
             onDelete={() => onDeleteCamera(camera.id)}
             onFocus={() => onCameraFocus(camera.id)}
@@ -1429,6 +1448,7 @@ export function PinPanel({
             icon={icon}
             shape={iconShapes.find((entry) => entry.key === icon.shape)}
             presets={config.otherPinPresets}
+            highlighted={highlightId === icon.id}
             onRename={(name) => onRenameIcon(icon.id, name)}
             onDelete={() => onDeleteIcon(icon.id)}
             onFocus={() => onIconFocus(icon.id)}

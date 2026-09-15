@@ -66,11 +66,90 @@ export interface LayerNode {
   draggable?: boolean;
   /** The row accepts a dropped one. Only My Places does. */
   dropTarget?: boolean;
+  /**
+   * How much is under the row, drawn after its name — "Pins (12)" — so a
+   * group that is rolled up still says what it is keeping out of sight.
+   * Only the Places panel's groups carry one; a basemap folder has nothing to
+   * count.
+   */
+  count?: number;
+  /**
+   * The row starts rolled up rather than open.
+   *
+   * A group of item rows — every pin under a file, say — can be a few hundred
+   * rows long, and a panel that unrolled all of them on sight would be a wall
+   * of pins with the headings somewhere above it. So those groups start shut,
+   * and the `collapsed` set the panel is handed reads the other way round for
+   * them: membership means *opened*. See `isExpanded`.
+   */
+  collapsedByDefault?: boolean;
+  /**
+   * The row stands for one thing on the map — a pin, an area, a route — that
+   * can be picked. Its name is a button rather than part of the checkbox's
+   * label: a click picks the item, the checkbox alone shows or hides it, which
+   * is how Google Earth's Places tree tells the two gestures apart.
+   */
+  selectable?: boolean;
   children?: LayerNode[];
 }
 
 /** Which leaves are showing. Absent means showing — see `isLayerOn`. */
 export type LayerState = Record<string, boolean>;
+
+/**
+ * Whether a group is unrolled, given the set of groups whose roll-up has been
+ * flipped from its default.
+ *
+ * One set serves both kinds of group. A group that starts open is in the set
+ * when it has been shut; a group that starts shut (`collapsedByDefault`) is in
+ * the set when it has been opened. Reading it this way is what lets the set
+ * start empty and stay small — the rows that come and go (an uploaded file's
+ * pins) need no entry until somebody touches them.
+ */
+export function isExpanded(node: LayerNode, flipped: ReadonlySet<string>): boolean {
+  return flipped.has(node.id) === (node.collapsedByDefault === true);
+}
+
+/**
+ * The groups standing over a row, outermost first — what has to be unrolled
+ * for the row to be on screen. Empty for a top-level row, or one not in the
+ * tree at all.
+ */
+export function ancestorsOf(tree: LayerNode[], id: string): LayerNode[] {
+  const walk = (nodes: LayerNode[], trail: LayerNode[]): LayerNode[] | null => {
+    for (const node of nodes) {
+      if (node.id === id) return trail;
+      if (!node.children?.length) continue;
+      const found = walk(node.children, [...trail, node]);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(tree, []) ?? [];
+}
+
+/**
+ * Unroll every group over a row, so the row can be scrolled to.
+ *
+ * What the panel does when something is picked on the map: Google Earth opens
+ * the branch the picked item sits in rather than leaving it shut with the
+ * highlight somewhere inside. Hands back the very same set when every group is
+ * already open, so a pick on a row that is in view records no change.
+ */
+export function expandTo(
+  tree: LayerNode[],
+  id: string,
+  flipped: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const shut = ancestorsOf(tree, id).filter((node) => !isExpanded(node, flipped));
+  if (shut.length === 0) return flipped;
+  const next = new Set(flipped);
+  for (const node of shut) {
+    if (node.collapsedByDefault) next.add(node.id);
+    else next.delete(node.id);
+  }
+  return next;
+}
 
 /**
  * The basemap's leaves, in one place because two files depend on them: the

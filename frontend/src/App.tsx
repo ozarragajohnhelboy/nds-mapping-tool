@@ -111,7 +111,14 @@ import {
   withPathClientId,
   withPolygonClientId,
 } from "./types";
-import { BASE_LAYER, DEFAULT_LAYERS, hiddenCount, LAYER_GROUP, toggleLayer } from "./layers";
+import {
+  BASE_LAYER,
+  DEFAULT_LAYERS,
+  expandTo,
+  hiddenCount,
+  LAYER_GROUP,
+  toggleLayer,
+} from "./layers";
 import type { LayerNode, LayerState } from "./layers";
 import {
   clearTemporary,
@@ -123,6 +130,8 @@ import {
   moveFileHome,
   newPlaceId,
   placeFileId,
+  placeItemNodeId,
+  placeItemOfNode,
   placesTree,
   PLACE_KINDS,
   PLACE_ROOT,
@@ -273,6 +282,20 @@ const withRestoredId = <T extends { id?: string }>(item: T): T & { id: string } 
   ...item,
   id: item.id || newId(),
 });
+
+/** The glyphs the Places tree draws at the head of its rows — the same one on a
+ *  kind's group and on every item under it. A module constant so the memoized
+ *  tree is not rebuilt for a fresh set of identical factories every render. */
+const PLACE_TREE_ICONS = {
+  folder: () => <IconFolder size={13} />,
+  file: () => <IconLayers size={13} />,
+  pins: () => <IconPin size={13} />,
+  polygons: () => <IconPolygon size={13} />,
+  paths: () => <IconPath size={13} />,
+  cameras: () => <IconCamera size={13} />,
+  icons: () => <IconSticker size={13} />,
+  routes: () => <IconPath size={13} />,
+};
 
 const IDLE_UPLOAD: UploadState = {
   loaded: false,
@@ -846,10 +869,13 @@ export default function App() {
   const [restoredTemporary] = useState(loadTemporary);
   const [placeFiles, setPlaceFiles] = useState<PlaceFile[]>(restoredTemporary.files);
   const [placeVis, setPlaceVis] = useState<LayerState>(restoredTemporary.visibility);
-  // Both headings open. There are only ever two of them and a handful of rows
-  // beneath, so nothing is gained by hiding either — and My Places shut would
-  // hide the one thing somebody unrolls this panel to check: whether the file
-  // they dragged there actually landed. Earth opens both too.
+  // Both headings open, and every file under them. There are only ever two
+  // headings and a handful of files beneath, so nothing is gained by hiding
+  // either — and My Places shut would hide the one thing somebody unrolls this
+  // panel to check: whether the file they dragged there actually landed. Earth
+  // opens both too. The groups of item rows *inside* a file start shut instead
+  // (see places.placesTree), which is why this set is not "what is collapsed"
+  // but "what has been flipped from its default" — see layers.isExpanded.
   const [collapsedPlaces, setCollapsedPlaces] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
@@ -906,6 +932,51 @@ export default function App() {
       if (!next.delete(id)) next.add(id);
       return next;
     });
+  /**
+   * The Places panel's rows: the working document under My Places, the opened
+   * files under Temporary Places, and a row for every pin, area, path, camera,
+   * icon and route beneath its group.
+   *
+   * Memoized because it is now a row per item rather than a row per kind: a
+   * project of several hundred pins is several hundred nodes, each named the
+   * way its card is, and rebuilding those on every keystroke in the pin list
+   * for a panel that has not changed would be work for nothing. The tree only
+   * moves when the document or the files do.
+   */
+  const placesRows: LayerNode[] = useMemo(
+    () => placesTree(placeFiles, placeDoc, PLACE_TREE_ICONS),
+    [placeFiles, placeDoc],
+  );
+  // Read by the reveal effect below without being a dependency of it: the
+  // effect answers a *pick*, and re-running it whenever the tree is rebuilt
+  // would pop a group back open every time a name was typed into.
+  const placesRowsRef = useRef(placesRows);
+  placesRowsRef.current = placesRows;
+  /**
+   * The picked item's row in the Places tree, or null.
+   *
+   * Whatever the map has picked — a pin, an area, a path, a camera, an icon;
+   * only ever one of them, see selectOnly — named by the row that stands for
+   * it. A route is never here because the map has no way to pick one: its line
+   * is unclickable scaffolding, and its card in Location details is where it
+   * is reached.
+   */
+  const placeSelectedId =
+    (selectedPinId && placeItemNodeId(placeFiles, "pins", selectedPinId)) ||
+    (selectedPolygonId && placeItemNodeId(placeFiles, "polygons", selectedPolygonId)) ||
+    (selectedPathId && placeItemNodeId(placeFiles, "paths", selectedPathId)) ||
+    (selectedCameraId && placeItemNodeId(placeFiles, "cameras", selectedCameraId)) ||
+    (selectedIconId && placeItemNodeId(placeFiles, "icons", selectedIconId)) ||
+    null;
+  // Unroll the groups over the picked row, so the row the panel lights up is
+  // one that is actually on screen — Earth opens the branch a picked placemark
+  // sits in rather than leaving it shut with the highlight somewhere inside.
+  // Answers the pick alone: a group the analyst rolls up afterwards stays
+  // rolled up until the next one.
+  useEffect(() => {
+    if (!placeSelectedId) return;
+    setCollapsedPlaces((was) => expandTo(placesRowsRef.current, placeSelectedId, was));
+  }, [placeSelectedId]);
   const [pricingMap, setPricingMap] = useState<ReferenceLayer | null>(null);
   const [pricingMapState, setPricingMapState] = useState<"idle" | "loading" | "missing" | "error">(
     "idle",
@@ -1960,25 +2031,6 @@ export default function App() {
       ],
     },
   ];
-  // The Places panel's rows: the working document under My Places, the opened
-  // files under Temporary Places. Rebuilt each render because both halves move
-  // — a dropped pin changes a count, an opened file adds a row — and it is a
-  // dozen objects, not a computation.
-  const placesRows: LayerNode[] = placesTree(
-    placeFiles,
-    placeDoc,
-    {
-      folder: () => <IconFolder size={13} />,
-      file: () => <IconLayers size={13} />,
-      pins: () => <IconPin size={13} />,
-      polygons: () => <IconPolygon size={13} />,
-      paths: () => <IconPath size={13} />,
-      cameras: () => <IconCamera size={13} />,
-      icons: () => <IconSticker size={13} />,
-      routes: () => <IconPath size={13} />,
-    },
-  );
-
   /**
    * What can be exported, and which of those is chosen.
    *
@@ -3393,6 +3445,69 @@ export default function App() {
   };
 
   /**
+   * An item's row clicked in the Places panel: pick it, the way clicking it on
+   * the map would.
+   *
+   * A pin, a camera or an icon is picked on the map *and* has its card in
+   * Location details brought into view and flashed — the same two things a
+   * click on its marker does, and by the same path, so the panel cannot drift
+   * from the map on what picking means. An area or a path is picked on the map
+   * alone, having no card. A route is the other way round: the map cannot pick
+   * one (its line is unclickable scaffolding), so its card is what a click
+   * reaches.
+   */
+  const pickPlaceItem = (node: LayerNode) => {
+    const item = placeItemOfNode(node.id);
+    if (!item) return;
+    switch (item.kind) {
+      case "pins":
+        setPanelOpen(true);
+        setHighlightId(item.id);
+        selectPin(item.id);
+        return;
+      case "cameras":
+        setPanelOpen(true);
+        setHighlightId(item.id);
+        selectCamera(item.id);
+        return;
+      case "icons":
+        setPanelOpen(true);
+        setHighlightId(item.id);
+        selectIcon(item.id);
+        return;
+      case "routes":
+        setPanelOpen(true);
+        setHighlightId(item.id);
+        return;
+      case "polygons":
+        selectPolygon(item.id);
+        return;
+      case "paths":
+        selectPath(item.id);
+        return;
+    }
+  };
+
+  /**
+   * An item's row double-clicked: fly the map to it — Earth's gesture for
+   * "take me there".
+   *
+   * A point gets the pan-and-pulse a card click gives it; anything with an
+   * extent — an area, a path, a route's line — is framed instead, since a
+   * rooftop zoom onto one corner of a study area is not "there".
+   */
+  const flyToPlaceItem = (node: LayerNode) => {
+    const item = placeItemOfNode(node.id);
+    if (!item) return;
+    if (item.kind === "pins" || item.kind === "cameras" || item.kind === "icons") {
+      focusPin(item.id);
+      return;
+    }
+    setFitItemIds([item.id]);
+    setFitItemsSignal((n) => n + 1);
+  };
+
+  /**
    * Close a file: its row and everything it brought, off the map.
    *
    * Earth's own word, and the honest one — the file on disk is untouched, and
@@ -3446,9 +3561,12 @@ export default function App() {
    * to be asked, and now nobody is: opening a file takes nothing away, so a
    * second file is a second row rather than a decision about the first.
    *
-   * A CSV or XLSX still goes straight into the document. It is a list of
-   * locations to geocode and number, not a drawing to lay behind them, and
-   * there is no such thing as "opening" one to look at.
+   * A CSV or XLSX lands there too, once its rows have been geocoded and
+   * numbered. It is a list of locations rather than a drawing, but the pins it
+   * produces are still one upload's worth of work — filed under the file's
+   * name so they can be hidden, kept and closed together, the way a route
+   * list's are — and not a handful of loose pins indistinguishable from ones
+   * dropped by hand.
    */
   const handleFile = (file: File) => {
     if (uploadState.busy || placesBusy) return; // one import at a time (CSV geocoding is long-running)
@@ -3529,6 +3647,21 @@ export default function App() {
         await sleep(200);
       }
       if (added.length > 0) {
+        // The list gets a row in Temporary Places, exactly as a KMZ does: it is
+        // a file somebody uploaded, and the panel is where uploaded files are
+        // listed, kept and let go. The row groups every pin the list placed,
+        // so keeping it keeps the whole list and closing it takes the whole
+        // list away — and a second list is a second row, not more loose pins.
+        setPlaceFiles((was) => [
+          ...was,
+          {
+            id: newPlaceId(),
+            name: file.name,
+            openedAt: Date.now(),
+            home: "temporary",
+            items: added.map((pin) => pin.id),
+          },
+        ]);
         commit(`adding ${added.length} location${added.length !== 1 ? "s" : ""}`, (d) => {
           let seq = nextSeq(d.pins, "TMC") - 1; // imported locations default to TMC
           return { ...d, pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))] };
@@ -3546,8 +3679,15 @@ export default function App() {
       if (failed.length > 0) {
         message += ` ${failed.length} failed: ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? "…" : ""}`;
       }
-      setUploadState({ loaded: added.length > 0, busy: false, error: failed.length > 0, message });
       toast(failed.length > 0 ? "info" : "success", message.replace(/^✓ /, ""));
+      if (added.length > 0) {
+        // The sidebar line also says where the pins went and what to do next,
+        // the way the KMZ line does — a list that vanished from the sidebar
+        // into a panel the analyst has not unrolled would look like an upload
+        // that went nowhere.
+        message += ` Drag ${file.name} onto My Places to keep it.`;
+      }
+      setUploadState({ loaded: added.length > 0, busy: false, error: failed.length > 0, message });
     } catch (err) {
       setUploadState({ loaded: false, busy: false, error: true, message: `⚠ ${errText(err)}` });
       toast("error", errText(err));
@@ -4166,7 +4306,9 @@ export default function App() {
             open={placesOpen} onToggle={() => setPlacesOpen((open) => !open)}
             hiddenCount={hiddenCount(placesRows, placeVis)} busy={placesBusy}
             hiddenNote="Rows switched off — your files and exports are unchanged">
-            <p className="workspace-panel-note">Drag files onto My Places to keep them.</p>
+            <p className="workspace-panel-note">
+              Drag files onto My Places to keep them. Click a row to pick it, double-click to go there.
+            </p>
             <PlacesPanel
               tree={placesRows}
               state={placeVis}
@@ -4175,6 +4317,9 @@ export default function App() {
               onCollapse={collapsePlaceGroup}
               onRemove={closePlaceFile}
               onDropNode={movePlaceFile}
+              selectedId={placeSelectedId}
+              onSelect={pickPlaceItem}
+              onActivate={flyToPlaceItem}
             />
           </WorkspacePanel>
           <WorkspacePanel id="layers-panel" title="Layers" icon={<IconLayers size={15} />}

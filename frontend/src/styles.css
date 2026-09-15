@@ -1748,6 +1748,9 @@ html[data-theme="dark"] .route-atr-tag { color: #f08d8d; }
   transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms;
 }
 .camera-card:hover { transform: translate3d(0, -2px, 0); border-color: #d9be4a; box-shadow: var(--shadow-md); }
+/* Picked from its row in the Places panel — the same flash a pin card gives a
+   marker click, so the two lists answer a pick the same way. */
+.camera-card.flash { animation: pin-flash 1.35s var(--ease-out); }
 .camera-card-icon {
   display: grid;
   width: 30px;
@@ -2138,6 +2141,23 @@ html[data-theme="dark"] .layer-twisty:hover { background: rgba(255, 255, 255, 0.
 .layer-label:has(.layer-check:disabled) { cursor: default; opacity: 0.5; }
 .layer-icon { display: inline-flex; width: 14px; flex: 0 0 auto; align-items: center; justify-content: center; color: var(--ink-soft); }
 .layer-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* How much a group holds — "Pins (12)". A shade back from the name, and never
+   the part that is cut short: a rolled-up group of three hundred pins has the
+   number as the one thing it can still say about itself. */
+.layer-count { flex: 0 0 auto; margin-left: -3px; color: var(--ink-soft); font-weight: 500; }
+
+/* One item's row: the name is a button beside the checkbox rather than a label
+   over it. Same footprint as the label so the two kinds of row line up, and
+   the whole of the row's remaining width, so it is as easy to hit as the name
+   on a group row is. */
+.layer-pick { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 7px; padding: 3px 4px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink); font: inherit; font-size: var(--fs-sm); font-weight: 600; text-align: left; cursor: pointer; }
+.layer-pick:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+/* Picked. Lit the way the map lights the marker — one row, and only ever one,
+   the row the map's pick stands for. */
+.layer-row.is-selected { background: var(--amber-100); }
+.layer-row.is-selected .layer-pick { color: var(--ink); font-weight: 750; }
+.layer-row.is-selected .layer-icon { color: var(--ink); }
+html[data-theme="dark"] .layer-row.is-selected { background: var(--pine-800); }
 
 /* Closing an opened file. Faint until the row is under the cursor — it sits on
    every file in Temporary Places, and a column of × down the panel would read

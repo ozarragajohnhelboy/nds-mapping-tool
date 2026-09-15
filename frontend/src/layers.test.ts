@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  ancestorsOf,
   BASE_LAYER,
   DEFAULT_LAYERS,
+  expandTo,
   hiddenCount,
+  isExpanded,
   isLayerOn,
   layerCheck,
   leafIds,
@@ -153,6 +156,73 @@ describe("hiddenCount", () => {
     expect(hiddenCount([more], DEFAULT_LAYERS)).toBe(0);
     expect(hiddenCount([more], { ...DEFAULT_LAYERS, [BASE_LAYER.traffic]: true })).toBe(0);
     expect(hiddenCount([more], { ...DEFAULT_LAYERS, [BASE_LAYER.traffic]: false })).toBe(0);
+  });
+});
+
+/**
+ * Rolling groups up and down. One set records what has been flipped from its
+ * default, and a group that starts shut reads it the other way round — see
+ * `LayerNode.collapsedByDefault`.
+ */
+describe("isExpanded", () => {
+  const open: LayerNode = { id: "open", label: "Starts open", children: [{ id: "a", label: "A" }] };
+  const shut: LayerNode = {
+    id: "shut",
+    label: "Starts shut",
+    collapsedByDefault: true,
+    children: [{ id: "b", label: "B" }],
+  };
+
+  it("unrolls a group that starts open until it is put in the set", () => {
+    expect(isExpanded(open, new Set())).toBe(true);
+    expect(isExpanded(open, new Set(["open"]))).toBe(false);
+  });
+
+  it("keeps a group that starts shut rolled up until it is put in the set", () => {
+    expect(isExpanded(shut, new Set())).toBe(false);
+    expect(isExpanded(shut, new Set(["shut"]))).toBe(true);
+  });
+});
+
+describe("finding a row's way up the tree", () => {
+  const pins: LayerNode = {
+    id: "pins",
+    label: "Pins",
+    collapsedByDefault: true,
+    children: [{ id: "pin-1", label: "TMC-001" }],
+  };
+  const file: LayerNode = { id: "file", label: "a.kmz", children: [pins] };
+  const forest: LayerNode[] = [
+    { id: "mine", label: "My Places", children: [] },
+    { id: "temporary", label: "Temporary Places", children: [file] },
+  ];
+
+  it("names every group over a row, outermost first", () => {
+    expect(ancestorsOf(forest, "pin-1").map((node) => node.id)).toEqual(["temporary", "file", "pins"]);
+  });
+
+  it("names none over a top-level row, or a row that is not there", () => {
+    expect(ancestorsOf(forest, "mine")).toEqual([]);
+    expect(ancestorsOf(forest, "nowhere")).toEqual([]);
+  });
+
+  it("unrolls what stands shut over a row, each group its own way round", () => {
+    // The file has been rolled up by hand; the pins group starts shut.
+    const flipped = expandTo(forest, "pin-1", new Set(["file"]));
+    expect(flipped.has("file")).toBe(false);
+    expect(flipped.has("pins")).toBe(true);
+    expect(isExpanded(file, flipped)).toBe(true);
+    expect(isExpanded(pins, flipped)).toBe(true);
+  });
+
+  it("hands back the very same set when the row is already in view", () => {
+    const already = new Set(["pins"]);
+    expect(expandTo(forest, "pin-1", already)).toBe(already);
+  });
+
+  it("leaves a row that is not in the tree without a trace", () => {
+    const untouched = new Set<string>();
+    expect(expandTo(forest, "nowhere", untouched)).toBe(untouched);
   });
 });
 

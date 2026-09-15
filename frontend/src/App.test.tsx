@@ -126,8 +126,18 @@ function dragData() {
   };
 }
 
-const placesRow = (label: string) =>
-  screen.getByRole("checkbox", { name: label }).closest(".layer-row") as HTMLElement;
+/**
+ * A Places row's checkbox by the name the row reads — "study.kmz", "My Places".
+ * A group's checkbox is named with its count on the end ("study.kmz (2)"), and
+ * the count is the document's business, not the test's, so it is matched
+ * loosely.
+ */
+const placesBox = (label: string) =>
+  screen.getByRole("checkbox", {
+    name: (name) => name === label || name.startsWith(`${label} (`),
+  });
+
+const placesRow = (label: string) => placesBox(label).closest(".layer-row") as HTMLElement;
 
 /**
  * Upload a KMZ, which opens it into Temporary Places.
@@ -427,6 +437,32 @@ describe("importing a prepped location list", () => {
       "TMC-002 ABC-12346",
       "TMC-003",
     ]);
+  });
+
+  /**
+   * A list is an upload like a KMZ, and lands where a KMZ lands: a row of its
+   * own in Temporary Places with its pins grouped beneath, not a handful of
+   * loose pins under My Places indistinguishable from ones dropped by hand.
+   */
+  it("files the list under its own name in Temporary Places", async () => {
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [
+        prepped("W. Belleview Ave and S. Hawthorn", 39.624046, -105.027586),
+        prepped("3600 W Berry Ave", 39.61685, -105.036116),
+      ],
+    });
+    uploadCsv("test coordinates.csv");
+    await screen.findAllByText(/2 locations added/);
+    // And the sidebar says what to do with it next.
+    await screen.findByText(/Drag test coordinates\.csv onto My Places to keep it/);
+    openPlacesPanel();
+
+    const temporary = placesBox("Temporary Places").closest(".layer-item") as HTMLElement;
+    expect(within(temporary).getByRole("checkbox", { name: "test coordinates.csv (2)" })).toBeChecked();
+    expect(within(temporary).getByRole("checkbox", { name: "Pins (2)" })).toBeInTheDocument();
+    // Nothing of it is loose under My Places.
+    const mine = placesBox("My Places").closest(".layer-item") as HTMLElement;
+    expect(within(mine).queryByRole("checkbox", { name: /^Pins? \(/ })).toBeNull();
   });
 
   // What the numbering is for: the card that moves takes the number of the slot
@@ -1566,12 +1602,69 @@ describe("places", () => {
     await screen.findByText(/Drag it onto My Places to keep it/);
   });
 
-  it("lists the opened file under Temporary Places", async () => {
+  it("lists the opened file under Temporary Places, counted", async () => {
     await renderApp();
     await openStudyFile();
     openPlacesPanel();
 
-    expect(screen.getByRole("checkbox", { name: "study.kmz" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "study.kmz (2)" })).toBeInTheDocument();
+  });
+
+  /**
+   * The rows under a file: one per pin, reading the name its card reads, and
+   * wired to the map the way a click on the marker is — the pin is picked, the
+   * drawer opens on its card, and the row lights up.
+   */
+  it("lists each of the file's pins as a row of its own, named as its card is", async () => {
+    await renderApp();
+    await openStudyFile();
+    openPlacesPanel();
+
+    // Shut to start — a file of a few hundred pins is a row saying so, not a
+    // wall — and opened from its triangle.
+    expect(screen.queryByRole("button", { name: "TMC-001" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+    expect(screen.getByRole("button", { name: "TMC-001" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "TMC-002" })).toBeInTheDocument();
+    expect(placesBox("TMC-002")).toBeChecked();
+  });
+
+  it("picks a pin from its row — the drawer opens on its card and the row lights up", async () => {
+    await renderApp();
+    await openStudyFile();
+    openPlacesPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+    // The drawer is open after an upload; shut it so the click has to open it.
+    // By id rather than by role: a shut drawer is aria-hidden, and hidden is
+    // exactly what the role query leaves out.
+    const drawer = () => document.getElementById("location-details")!;
+    fireEvent.click(within(pinDrawer()).getByRole("button", { name: "Close pin list" }));
+    expect(drawer()).toHaveAttribute("aria-hidden", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "TMC-002" }));
+
+    expect(drawer()).toHaveAttribute("aria-hidden", "false");
+    expect(screen.getByRole("button", { name: "TMC-002" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: "TMC-001" })).not.toHaveAttribute("aria-current");
+    // And its card is the one flashed — the same path a marker click takes.
+    expect(drawer().querySelector(".pin-card.flash .pin-name")?.textContent).toBe("TMC-002");
+  });
+
+  it("hides one pin from its row without touching the pin beside it", async () => {
+    await renderApp();
+    await openStudyFile();
+    openPlacesPanel();
+    fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+    fireEvent.click(placesBox("TMC-001"));
+
+    expect(placesBox("TMC-001")).not.toBeChecked();
+    expect(placesBox("TMC-002")).toBeChecked();
+    // The group above says so, and so does the panel's header.
+    expect(placesBox("Pins")).toBePartiallyChecked();
+    expect(screen.getByRole("button", { name: "Places 1 hidden" })).toBeInTheDocument();
+    // Hiding is a way of looking, never of editing: the card is still there.
+    expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
   });
 
   it("keeps a second file alongside the first instead of replacing it", async () => {
@@ -1593,8 +1686,8 @@ describe("places", () => {
     await screen.findAllByText(/Opened second\.kmz/);
     openPlacesPanel();
 
-    expect(screen.getByRole("checkbox", { name: "study.kmz" })).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: "second.kmz" })).toBeInTheDocument();
+    expect(placesBox("study.kmz")).toBeInTheDocument();
+    expect(placesBox("second.kmz")).toBeInTheDocument();
   });
 
   it("never asks to replace what is on the map", async () => {

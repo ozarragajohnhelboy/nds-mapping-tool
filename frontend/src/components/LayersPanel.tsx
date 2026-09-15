@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, DragEvent, JSX } from "react";
-import { layerCheck } from "../layers";
-import type { LayerNode, LayerState } from "../layers";
+import { useStableHandlers } from "../hooks/useStableHandlers";
+import { isExpanded, layerCheck } from "../layers";
+import type { LayerCheck, LayerNode, LayerState } from "../layers";
 import { IconChevronDown, IconChevronRight, IconX } from "./icons";
 
 interface Props {
@@ -23,8 +24,10 @@ interface Props {
   tree: LayerNode[];
   /** Which leaves are showing. Groups are derived from it — see layerCheck. */
   state: LayerState;
-  /** Groups that are rolled up, by id — so a group that comes and goes (an
-   *  imported route folder, say) comes back the way it was left. */
+  /** Groups whose roll-up has been flipped from its default, by id: shut for a
+   *  group that starts open, opened for one that starts shut (see
+   *  `LayerNode.collapsedByDefault`). Kept by id so a group that comes and goes
+   *  (an imported route folder, say) comes back the way it was left. */
   collapsed: ReadonlySet<string>;
   /** A row's checkbox was clicked. The node, not the id: a group click writes
    *  every leaf beneath it, and the node is what knows where those are. */
@@ -45,19 +48,55 @@ interface Props {
    * `dropTarget`, so a panel that marks neither (Layers) can never see it.
    */
   onDropNode?: (draggedId: string, targetId: string) => void;
+  /**
+   * Which selectable row is the picked one, by id — drawn lit, and scrolled
+   * into view when it changes, so a pin picked on the map is found in the
+   * tree without hunting for it.
+   */
+  selectedId?: string | null;
+  /** A selectable row's name was clicked: pick the thing it stands for. */
+  onSelect?: (node: LayerNode) => void;
+  /** A selectable row's name was double-clicked: go to it on the map. */
+  onActivate?: (node: LayerNode) => void;
+}
+
+/**
+ * What a row can do, and who to tell.
+ *
+ * One object for all of it, built once per panel and never rebuilt — see
+ * `useStableHandlers`. A row is memoized on its props, and a fresh set of
+ * callbacks every render would make that memo worthless: the whole point is
+ * that ticking one of four hundred pins redraws one row, not four hundred.
+ */
+interface RowHandlers {
+  onToggle: (node: LayerNode) => void;
+  onCollapse: (id: string) => void;
+  onRemove: ((node: LayerNode) => void) | null;
+  onDropNode: ((draggedId: string, targetId: string) => void) | null;
+  onSelect: ((node: LayerNode) => void) | null;
+  onActivate: ((node: LayerNode) => void) | null;
+  removeLabel: string;
 }
 
 interface RowProps {
   node: LayerNode;
   /** How deep the row sits, from 1. Drawn as indentation, nothing else. */
   depth: number;
-  state: LayerState;
-  collapsed: ReadonlySet<string>;
-  onToggle: (node: LayerNode) => void;
-  onCollapse: (id: string) => void;
-  onRemove?: (node: LayerNode) => void;
-  removeLabel: string;
-  onDropNode?: (draggedId: string, targetId: string) => void;
+  /** How the row's checkbox is drawn. Worked out by the parent, so a leaf's
+   *  props are all primitives and it can skip a render when none has moved. */
+  check: LayerCheck;
+  /** Whether the branch beneath is drawn. Always false for a leaf. */
+  expanded: boolean;
+  /** Whether this is the picked row. */
+  selected: boolean;
+  /**
+   * What a group needs to draw its children, and what a leaf is not given:
+   * handed only to rows with a branch beneath them, so that the hundreds of
+   * leaves in a long list are untouched by a change to any of these — a
+   * checkbox ticked elsewhere, a group rolled up, a different row picked.
+   */
+  branch: { state: LayerState; collapsed: ReadonlySet<string>; selectedId: string | null } | null;
+  handlers: RowHandlers;
 }
 
 /**
@@ -70,6 +109,25 @@ interface RowProps {
  */
 const NODE_MIME = "application/x-layer-node";
 
+/** A child's props, from what its parent knows. */
+function rowPropsFor(
+  node: LayerNode,
+  depth: number,
+  branch: NonNullable<RowProps["branch"]>,
+  handlers: RowHandlers,
+): RowProps {
+  const group = (node.children?.length ?? 0) > 0;
+  return {
+    node,
+    depth,
+    check: layerCheck(node, branch.state),
+    expanded: group && isExpanded(node, branch.collapsed),
+    selected: node.selectable === true && branch.selectedId === node.id,
+    branch: group ? branch : null,
+    handlers,
+  };
+}
+
 /**
  * One row, and the branch under it.
  *
@@ -81,39 +139,61 @@ const NODE_MIME = "application/x-layer-node";
  * The triangle is a button of its own, and only a folder has one. A leaf gets
  * an empty slot the same width instead, so every checkbox down a branch lines
  * up whether or not its neighbours can be opened.
+ *
+ * A selectable row — one pin, one area — is put together differently: the
+ * checkbox stands alone, named by the row, and the name beside it is a button.
+ * The two gestures Google Earth's Places tree keeps apart are kept apart here
+ * too — the box shows or hides the thing, the name picks it — and a click on
+ * "TMC-004" that quietly hid TMC-004 would be the wrong one of the two.
+ *
+ * Memoized, and the props are shaped for it: a leaf gets primitives and one
+ * stable handlers object, so of a few hundred pin rows only the one whose
+ * checkbox was ticked, or whose pick changed, is drawn again. The inner
+ * function is named differently from the memoized constant on purpose: a
+ * named function expression's own name shadows the outer binding, and a row
+ * recursing under *that* name would draw its children unmemoized.
  */
-function LayerRow({
+const LayerRow = memo(function LayerRowBody({
   node,
   depth,
-  state,
-  collapsed,
-  onToggle,
-  onCollapse,
-  onRemove,
-  removeLabel,
-  onDropNode,
+  check,
+  expanded,
+  selected,
+  branch,
+  handlers,
 }: RowProps): JSX.Element {
-  const check = layerCheck(node, state);
   const children = node.children ?? [];
   const group = children.length > 0;
-  const expanded = group && !collapsed.has(node.id);
   // Whether a droppable row currently has something over it. Per row, and only
   // ever true on the row under the pointer, so the panel shows exactly one
   // place the file would land.
   const [over, setOver] = useState(false);
-  const takesDrop = node.dropTarget === true && onDropNode !== undefined;
-  const canDrag = node.draggable === true && onDropNode !== undefined;
+  const { onDropNode, onRemove, onSelect, onActivate, removeLabel } = handlers;
+  const takesDrop = node.dropTarget === true && onDropNode !== null;
+  const canDrag = node.draggable === true && onDropNode !== null;
   // A removable node with nothing in it is still a row that can be closed — an
   // opened file that turned out to hold nothing this map can draw is exactly
   // the file somebody most wants to be rid of.
-  const removable = node.removable === true && onRemove !== undefined;
+  const removable = node.removable === true && onRemove !== null;
+  const selectable = node.selectable === true && onSelect !== null;
+
+  // Brought into view when it becomes the picked row — a pin clicked on the
+  // map is somewhere in a list this long, and the row lighting up off-screen
+  // would light up for nobody. "nearest" rather than "center", so a row that
+  // is already on screen (the one just clicked, say) does not move the list.
+  const rowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!selected) return;
+    rowRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  }, [selected]);
 
   return (
     <li className="layer-item">
       <div
+        ref={rowRef}
         className={`layer-row ${check === "off" ? "is-off" : ""} ${
           canDrag ? "is-draggable" : ""
-        } ${over ? "is-drop-over" : ""}`}
+        } ${over ? "is-drop-over" : ""} ${selected ? "is-selected" : ""}`}
         style={{ "--layer-depth": depth } as CSSProperties}
         draggable={canDrag || undefined}
         onDragStart={
@@ -158,7 +238,7 @@ function LayerRow({
             className="layer-twisty"
             aria-expanded={expanded}
             aria-label={`${expanded ? "Collapse" : "Expand"} ${node.label}`}
-            onClick={() => onCollapse(node.id)}
+            onClick={() => handlers.onCollapse(node.id)}
           >
             {expanded ? <IconChevronDown size={11} /> : <IconChevronRight size={11} />}
           </button>
@@ -166,23 +246,58 @@ function LayerRow({
           <span className="layer-twisty is-leaf" aria-hidden="true" />
         )}
 
-        <label className="layer-label" title={node.hint}>
-          <input
-            type="checkbox"
-            className="layer-check"
-            checked={check === "on"}
-            disabled={node.disabled}
-            // The in-between state is a property, not an attribute — there is no
-            // markup for it — so it is written onto the element each render
-            // rather than passed as a prop.
-            ref={(el) => {
-              if (el) el.indeterminate = check === "mixed";
-            }}
-            onChange={() => onToggle(node)}
-          />
-          {node.icon ? <span className="layer-icon">{node.icon}</span> : null}
-          <span className="layer-name">{node.label}</span>
-        </label>
+        {selectable ? (
+          <>
+            <input
+              type="checkbox"
+              className="layer-check"
+              aria-label={node.label}
+              checked={check === "on"}
+              disabled={node.disabled}
+              onChange={() => handlers.onToggle(node)}
+            />
+            <button
+              type="button"
+              className="layer-pick"
+              title={node.hint}
+              aria-current={selected || undefined}
+              onClick={() => onSelect(node)}
+              onDoubleClick={onActivate ? () => onActivate(node) : undefined}
+            >
+              {node.icon ? <span className="layer-icon">{node.icon}</span> : null}
+              <span className="layer-name">{node.label}</span>
+            </button>
+          </>
+        ) : (
+          <label className="layer-label" title={node.hint}>
+            <input
+              type="checkbox"
+              className="layer-check"
+              checked={check === "on"}
+              disabled={node.disabled}
+              // The in-between state is a property, not an attribute — there is
+              // no markup for it — so it is written onto the element each render
+              // rather than passed as a prop.
+              ref={(el) => {
+                if (el) el.indeterminate = check === "mixed";
+              }}
+              onChange={() => handlers.onToggle(node)}
+            />
+            {node.icon ? <span className="layer-icon">{node.icon}</span> : null}
+            <span className="layer-name">{node.label}</span>
+            {/* Part of the label, so the checkbox is named "Pins (12)" the way
+                the row reads, and a click on the number toggles like a click on
+                the name. Its own span so it can step back a shade; the space
+                before it is what keeps the accessible name from reading
+                "Pins(12)", and the flex label never draws it. */}
+            {node.count !== undefined && (
+              <>
+                {" "}
+                <span className="layer-count">({node.count})</span>
+              </>
+            )}
+          </label>
+        )}
 
         {removable && (
           <button
@@ -197,27 +312,16 @@ function LayerRow({
         )}
       </div>
 
-      {group && expanded && (
+      {group && expanded && branch && (
         <ul className="layer-children">
           {children.map((child) => (
-            <LayerRow
-              key={child.id}
-              node={child}
-              depth={depth + 1}
-              state={state}
-              collapsed={collapsed}
-              onToggle={onToggle}
-              onCollapse={onCollapse}
-              onRemove={onRemove}
-              onDropNode={onDropNode}
-              removeLabel={removeLabel}
-            />
+            <LayerRow key={child.id} {...rowPropsFor(child, depth + 1, branch, handlers)} />
           ))}
         </ul>
       )}
     </li>
   );
-}
+});
 
 /**
  * The layers panel — Google Earth's, over this map's own contents.
@@ -234,6 +338,10 @@ function LayerRow({
  * every row, Space toggles it, Enter opens a group: no roving focus to get
  * wrong, and the grouping is still announced.
  *
+ * A selectable row (see `LayerNode.selectable`) adds a second control beside
+ * the box — its name, as a button that picks the item — so a row for one pin
+ * is reached by Tab twice: once for whether it shows, once for picking it.
+ *
  * The dock section owns the header, collapse control, scrolling and hidden count.
  */
 export function LayersPanel({
@@ -247,22 +355,25 @@ export function LayersPanel({
   onRemove,
   removeLabel = "Remove",
   onDropNode,
+  selectedId = null,
+  onSelect,
+  onActivate,
 }: Props): JSX.Element {
+  // The app writes these inline — a fresh function every render — and a fresh
+  // function would redraw every memoized row. So the rows get stable wrappers
+  // instead, rebuilt only when a callback appears or disappears (which is what
+  // decides whether a row draws its × at all, or its name as a button), and
+  // the label rides along so that a row's handlers are still one object.
+  const stable = useStableHandlers({ onToggle, onCollapse, onRemove, onDropNode, onSelect, onActivate });
+  const handlers = useMemo<RowHandlers>(() => ({ ...stable, removeLabel }), [stable, removeLabel]);
+  // One object while none of the three has moved, so a render of the app that
+  // touched none of them — a keystroke in a name field, say — leaves every
+  // row, group and leaf alike, exactly as it was.
+  const branch = useMemo(() => ({ state, collapsed, selectedId }), [state, collapsed, selectedId]);
   return (
     <ul className="layers-tree" id={`${id}-tree`} aria-label={title}>
       {tree.map((node) => (
-        <LayerRow
-          key={node.id}
-          node={node}
-          depth={1}
-          state={state}
-          collapsed={collapsed}
-          onToggle={onToggle}
-          onCollapse={onCollapse}
-          onRemove={onRemove}
-          onDropNode={onDropNode}
-          removeLabel={removeLabel}
-        />
+        <LayerRow key={node.id} {...rowPropsFor(node, 1, branch, handlers)} />
       ))}
     </ul>
   );
