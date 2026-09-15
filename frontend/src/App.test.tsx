@@ -1737,6 +1737,30 @@ describe("places", () => {
     const dialog = () => screen.getByRole("alertdialog");
     const menuItem = (name: string) => screen.getByRole("menuitem", { name });
 
+    it("deletes a pin from the × on its row, the way its card does", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete TMC-002" }));
+
+      expect(pinNames()).toEqual(["TMC-001"]);
+      expect(undoButton()).toHaveAccessibleName("Undo deleting TMC-002");
+    });
+
+    it("asks before deleting a folder from its ×", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete Pins (2)" }));
+
+      expect(dialog()).toHaveAccessibleName("Delete 2 pins?");
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Delete" }));
+      expect(pinNames()).toEqual([]);
+    });
+
     it("deletes a pin from its row's menu, the way its card does", async () => {
       await renderApp();
       await openStudyFile();

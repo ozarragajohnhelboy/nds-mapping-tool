@@ -511,3 +511,42 @@ describe("a row's menu", () => {
     expect(onDelete).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * The × on the right of every item and folder — the same control the cards
+ * in Location details carry. A file's × still says Close; the headings have
+ * none at all.
+ */
+describe("the × on a row", () => {
+  it("deletes an item", async () => {
+    const user = userEvent.setup();
+    const onDelete = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} onDelete={onDelete} />);
+    await expand("Pin");
+    await user.click(screen.getByRole("button", { name: "Delete TMC-001" }));
+    expect(onDelete).toHaveBeenCalledWith(
+      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+    );
+  });
+
+  it("deletes a folder, and says how much it is about to take", async () => {
+    const user = userEvent.setup();
+    const onDelete = vi.fn();
+    const loose = newPin(1, 2, "Loose", "ylw");
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} onDelete={onDelete} />);
+    await user.click(screen.getByRole("button", { name: "Delete Pin (1)" }));
+    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: MINE_LAYER.pins }));
+  });
+
+  it("closes a file rather than deleting it", () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    expect(screen.getByRole("button", { name: "Close a.kmz" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Delete a\.kmz/ })).not.toBeInTheDocument();
+  });
+
+  it("is missing from the two headings", () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    expect(screen.queryByRole("button", { name: /^(Delete|Close) (My|Temporary) Places/ })).not.toBeInTheDocument();
+  });
+});

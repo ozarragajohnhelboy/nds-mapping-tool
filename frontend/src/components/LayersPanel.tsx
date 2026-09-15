@@ -43,9 +43,9 @@ interface Props {
   /** What the × says it will do, for its accessible name ("Close"/"Remove"). */
   removeLabel?: string;
   /**
-   * Delete a row and whatever is under it. Offered in the context menu of
-   * every node marked `deletable`; what it does to the map, and whether it
-   * asks first, is the caller's — see App. The Delete key is the caller's too,
+   * Delete a row and whatever is under it. Offered as a × on every node
+   * marked `deletable` and in its context menu; what it does to the map, and
+   * whether it asks first, is the caller's — see App. The Delete key is the caller's too,
    * since it acts on the picked row and the pick is the caller's state.
    */
   onDelete?: (node: LayerNode) => void;
@@ -202,13 +202,14 @@ const LayerRow = memo(function LayerRowBody({
   // ever true on the row under the pointer, so the panel shows exactly one
   // place the file would land.
   const [over, setOver] = useState(false);
-  const { onDropNode, onRemove, onSelect, onActivate, removeLabel } = handlers;
+  const { onDropNode, onRemove, onDelete, onSelect, onActivate, removeLabel } = handlers;
   const takesDrop = node.dropTarget === true && onDropNode !== null;
   const canDrag = node.draggable === true && onDropNode !== null;
   // A removable node with nothing in it is still a row that can be closed — an
   // opened file that turned out to hold nothing this map can draw is exactly
   // the file somebody most wants to be rid of.
   const removable = node.removable === true && onRemove !== null;
+  const deletable = node.deletable === true && onDelete !== null;
   const selectable = node.selectable === true && onSelect !== null;
   const hasMenu = menuItemsFor(node, handlers).length > 0;
 
@@ -359,6 +360,22 @@ const LayerRow = memo(function LayerRowBody({
             title={`${removeLabel} ${node.label}`}
             aria-label={`${removeLabel} ${node.label}`}
             onClick={() => onRemove(node)}
+          >
+            <IconX size={12} />
+          </button>
+        )}
+        {/* The same × the cards in Location details carry, on every item and
+            folder — the menu and the Delete key are the fast roads, but a
+            control you can see is the one an analyst reaches for first. */}
+        {deletable && (
+          <button
+            type="button"
+            className="layer-remove"
+            // With the count, on a folder: "Delete Pins (8)" says what the ×
+            // is about to take before it is pressed.
+            title={`Delete ${rowName(node)}`}
+            aria-label={`Delete ${rowName(node)}`}
+            onClick={() => onDelete(node)}
           >
             <IconX size={12} />
           </button>

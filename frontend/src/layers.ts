@@ -91,8 +91,8 @@ export interface LayerNode {
    */
   selectable?: boolean;
   /**
-   * The row, and everything under it, can be deleted — from its context menu,
-   * or with Delete while it is picked. Distinct from `removable`: that is the
+   * The row, and everything under it, can be deleted — from its own ×, from
+   * its context menu, or with Delete while it is picked. Distinct from `removable`: that is the
    * × that *closes* an opened file, which takes its contents off the map by a
    * road of its own; this is the plain deletion of an item or a folder of
    * them. Never true for the two fixed headings, which are the panel's
