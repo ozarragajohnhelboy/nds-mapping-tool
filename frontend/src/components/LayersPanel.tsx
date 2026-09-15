@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, DragEvent, JSX, MouseEvent } from "react";
+import { useStableHandlers } from "../hooks/useStableHandlers";
 import { isExpanded, layerCheck } from "../layers";
 import type { LayerCheck, LayerNode, LayerState } from "../layers";
 import { IconChevronDown, IconChevronRight, IconX } from "./icons";
@@ -394,50 +395,6 @@ const LayerRow = memo(function LayerRowBody({
 });
 
 /**
- * The panel's callbacks as one object that never changes identity.
- *
- * The rows are memoized, and the callbacks the app hands this panel are
- * ordinarily written inline — a fresh function every render, which would make
- * every row a fresh render too. So the latest ones are kept in a ref and the
- * rows are handed thin wrappers that read it, rebuilt only when a callback
- * appears or disappears altogether (which is what decides whether a row draws
- * its × at all, or its name as a button).
- */
-function useStableHandlers(
-  onToggle: Props["onToggle"],
-  onCollapse: Props["onCollapse"],
-  onRemove: Props["onRemove"],
-  onDelete: Props["onDelete"],
-  onDropNode: Props["onDropNode"],
-  onSelect: Props["onSelect"],
-  onActivate: Props["onActivate"],
-  onMenu: RowHandlers["onMenu"],
-  removeLabel: string,
-): RowHandlers {
-  const latest = useRef({ onToggle, onCollapse, onRemove, onDelete, onDropNode, onSelect, onActivate, onMenu });
-  latest.current = { onToggle, onCollapse, onRemove, onDelete, onDropNode, onSelect, onActivate, onMenu };
-  const hasRemove = onRemove !== undefined;
-  const hasDelete = onDelete !== undefined;
-  const hasDrop = onDropNode !== undefined;
-  const hasSelect = onSelect !== undefined;
-  const hasActivate = onActivate !== undefined;
-  return useMemo(
-    () => ({
-      onToggle: (node) => latest.current.onToggle(node),
-      onCollapse: (id) => latest.current.onCollapse(id),
-      onRemove: hasRemove ? (node) => latest.current.onRemove?.(node) : null,
-      onDelete: hasDelete ? (node) => latest.current.onDelete?.(node) : null,
-      onDropNode: hasDrop ? (dragged, target) => latest.current.onDropNode?.(dragged, target) : null,
-      onSelect: hasSelect ? (node) => latest.current.onSelect?.(node) : null,
-      onActivate: hasActivate ? (node) => latest.current.onActivate?.(node) : null,
-      onMenu: (node, at) => latest.current.onMenu(node, at),
-      removeLabel,
-    }),
-    [hasRemove, hasDelete, hasDrop, hasSelect, hasActivate, removeLabel],
-  );
-}
-
-/**
  * The layers panel — Google Earth's, over this map's own contents.
  *
  * A nested list of checkboxes: a leaf switches one kind of thing on the map, a
@@ -480,7 +437,12 @@ export function LayersPanel({
   // tree — without taking a menu's state with it.
   const [menu, setMenu] = useState<{ node: LayerNode; at: { x: number; y: number } } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
-  const handlers = useStableHandlers(
+  // The app writes these inline — a fresh function every render — and a fresh
+  // function would redraw every memoized row. So the rows get stable wrappers
+  // instead, rebuilt only when a callback appears or disappears (which is what
+  // decides whether a row draws its × at all, or its name as a button), and
+  // the label rides along so that a row's handlers are still one object.
+  const stable = useStableHandlers({
     onToggle,
     onCollapse,
     onRemove,
@@ -488,9 +450,9 @@ export function LayersPanel({
     onDropNode,
     onSelect,
     onActivate,
-    (node, at) => setMenu({ node, at }),
-    removeLabel,
-  );
+    onMenu: (node: LayerNode, at: { x: number; y: number }) => setMenu({ node, at }),
+  });
+  const handlers = useMemo<RowHandlers>(() => ({ ...stable, removeLabel }), [stable, removeLabel]);
   // One object while none of the three has moved, so a render of the app that
   // touched none of them — a keystroke in a name field, say — leaves every
   // row, group and leaf alike, exactly as it was.
