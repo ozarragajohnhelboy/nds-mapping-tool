@@ -13,6 +13,12 @@ interface Props {
   onRemove: (node: LayerNode) => void;
   /** A row was dragged onto another — an opened file onto My Places. */
   onDropNode: (draggedId: string, targetId: string) => void;
+  /** The item row that is picked on the map, by row id — see places.placeItemNodeId. */
+  selectedId: string | null;
+  /** An item's row was clicked: pick it on the map and in Location details. */
+  onSelect: (node: LayerNode) => void;
+  /** An item's row was double-clicked: fly the map to it. */
+  onActivate: (node: LayerNode) => void;
 }
 
 /**
@@ -21,7 +27,9 @@ interface Props {
  * The tree, the checkboxes, the × and the drag are all `LayersPanel` — the same
  * component that draws the basemap's layers, because these are the same rows
  * obeying the same rules, which is what the two workspace panels are
- * supposed to look like.
+ * supposed to look like. What this panel has that Layers does not is a row per
+ * item, and the two gestures Earth gives such a row: click it to pick the
+ * thing it stands for, double-click to go there.
  *
  * There is no "open a file" control here, and that is deliberate. Earth has one
  * (File ▸ Open) because Earth has a menu bar; this app already has an upload
@@ -44,6 +52,9 @@ export function PlacesPanel({
   onCollapse,
   onRemove,
   onDropNode,
+  selectedId,
+  onSelect,
+  onActivate,
 }: Props): JSX.Element {
   return (
     <LayersPanel
@@ -56,6 +67,9 @@ export function PlacesPanel({
       onCollapse={onCollapse}
       onRemove={onRemove}
       onDropNode={onDropNode}
+      selectedId={selectedId}
+      onSelect={onSelect}
+      onActivate={onActivate}
       // "Close" rather than "Delete": Earth's own word for taking a file out of
       // Temporary Places, and the honest one — the file on disk is not touched,
       // and uploading it again brings the row straight back.

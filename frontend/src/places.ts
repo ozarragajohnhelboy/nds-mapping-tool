@@ -30,6 +30,18 @@
  *                  a tab closed by a stray Ctrl+W is not the deliberate quit
  *                  Earth gets to ask a question during.
  *
+ * ## Rows
+ *
+ * Under each heading, and under each file, the contents are grouped by kind —
+ * Pins, Areas, Paths, Cameras, Icons, Routes — and every item is a row of its
+ * own beneath its group, the way Earth's Places tree lists each placemark under
+ * its folder. A row carries the item's kind and its current name (the name
+ * Location details shows — a pin's export name, a route's "Route 001"), a
+ * checkbox that hides that one item, and it can be picked: a click on the name
+ * picks the item on the map and in Location details, a double-click flies to
+ * it. The groups start rolled up, so a few hundred pins are a row saying
+ * "Pins (300)" until somebody asks to see them.
+ *
  * ## Export
  *
  * Earth's Save Place As exports *the selected node and everything beneath it* —
@@ -42,6 +54,8 @@
  */
 import { isLayerOn } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
+import { buildNames } from "./naming";
+import { orderedPins, panelEntries } from "./panelOrder";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
 /** Which heading a file sits under — and so whether it is kept. */
@@ -105,6 +119,9 @@ export const EMPTY_PLACE_DOC: PlaceDoc = {
 /** The six kinds a row can count. */
 export type PlaceKind = keyof PlaceDoc;
 
+/** Anything in the document that gets a row. */
+type PlaceItem = PlaceDoc[PlaceKind][number];
+
 /**
  * The kinds in the order their rows appear, with what each row is called.
  *
@@ -127,12 +144,13 @@ export const PLACE_ROOT = {
 } as const;
 
 /**
- * The loose rows under My Places — everything the analyst made here rather than
- * uploaded: a pin dropped on the map, an area drawn, a camera placed.
+ * The loose groups under My Places — everything the analyst made here rather
+ * than uploaded: a pin dropped on the map, an area drawn, a camera placed.
  *
- * Per kind rather than per item. A hundred pins do not want a hundred rows, and
- * what an analyst reaches this panel to do is get a whole category out of the
- * way so they can see what is underneath it.
+ * One group per kind, with a row per item beneath it (see `placeItemId`). The
+ * group is still the thing most clicks land on — getting a whole category out
+ * of the way to see what is underneath it — but renaming, filing and deleting
+ * are done to one pin at a time, and those need the pin to have a row.
  */
 export const MINE_LAYER = {
   pins: "places.mine.pins",
@@ -157,14 +175,58 @@ export const newPlaceId = (): string =>
 /** A file's own row id. */
 export const placeFileId = (fileId: string): string => `places.file.${fileId}`;
 
-/** One kind's row within a file. */
+/** One kind's group within a file. */
 export const placeKindId = (fileId: string, kind: PlaceKind): string =>
   `places.file.${fileId}.${kind}`;
+
+/**
+ * One item's row: under its file's group of that kind, or under the loose
+ * group when no file brought it.
+ *
+ * The group's id with the item's own on the end, which is what makes a file's
+ * every checkbox share the file's prefix — `isPlaceKeyOf` finds them all when
+ * the file is closed — and what makes the leaf the tree stores visibility on
+ * the item itself. Hiding is per item now; the group above it is derived, the
+ * way every folder in layers.ts is.
+ */
+export const placeItemId = (
+  file: PlaceFile | undefined,
+  kind: PlaceKind,
+  itemId: string,
+): string => `${file ? placeKindId(file.id, kind) : MINE_LAYER[kind]}.${itemId}`;
+
+/** The row of an item in the document, wherever the panel is filing it. */
+export function placeItemNodeId(files: PlaceFile[], kind: PlaceKind, itemId: string): string {
+  return placeItemId(fileByItem(files).get(itemId), kind, itemId);
+}
+
+const isPlaceKind = (value: string): value is PlaceKind =>
+  PLACE_KINDS.some((entry) => entry.kind === value);
+
+/**
+ * The item behind a row id, or null for a row that is not an item's — a
+ * heading, a file, a group.
+ *
+ * Read back out of the id rather than kept in a side table so a row can be
+ * answered for from its id alone, which is all a click hands over. The kind
+ * sits at a fixed place — third segment under My Places, fourth under a file,
+ * since a file's id is a uuid with no dots in it — and whatever follows the
+ * kind is the item's id, dots and all.
+ */
+export function placeItemOfNode(nodeId: string): { kind: PlaceKind; id: string } | null {
+  const parts = nodeId.split(".");
+  if (parts[0] !== "places") return null;
+  const at = parts[1] === "mine" ? 2 : parts[1] === "file" ? 3 : -1;
+  if (at < 0 || parts.length < at + 2) return null;
+  const kind = parts[at];
+  if (!isPlaceKind(kind)) return null;
+  return { kind, id: parts.slice(at + 1).join(".") };
+}
 
 /** The file id back out of a row id, or "" when the row is not a file's. */
 export function fileIdFromNode(nodeId: string): string {
   const rest = nodeId.startsWith("places.file.") ? nodeId.slice("places.file.".length) : "";
-  // A kind row carries a suffix; a file row does not.
+  // A group or item row carries a suffix; a file row does not.
   return rest.includes(".") ? rest.slice(0, rest.indexOf(".")) : rest;
 }
 
@@ -210,21 +272,18 @@ export function fileItems<K extends PlaceKind>(
   return (doc[kind] as Identified[]).filter((item) => held.has(item.id)) as PlaceDoc[K];
 }
 
-/** How many of each kind, for the row labels. */
+/** How many of each kind — only the kinds there are any of. */
 function countsFor(pick: (kind: PlaceKind) => Identified[]) {
   return PLACE_KINDS.map(({ kind, one, many }) => {
     const n = pick(kind).length;
-    return { kind, n, label: `${n === 1 ? one : many} (${n})` };
+    return { kind, n, label: n === 1 ? one : many };
   }).filter(({ n }) => n > 0);
 }
 
 /** "8 pins, 1 area" — what a file brought, in words. */
 export function describeFile(doc: PlaceDoc, file: PlaceFile): string {
   return countsFor((kind) => fileItems(doc, kind, file) as Identified[])
-    .map(({ kind, n }) => {
-      const label = PLACE_KINDS.find((entry) => entry.kind === kind)!;
-      return `${n} ${(n === 1 ? label.one : label.many).toLowerCase()}`;
-    })
+    .map(({ n, label }) => `${n} ${label.toLowerCase()}`)
     .join(", ");
 }
 
@@ -245,6 +304,54 @@ interface TreeIcons {
 }
 
 /**
+ * The document in the order Location details lists it.
+ *
+ * The pins as the cards read down the drawer — a route's pins together at the
+ * route's place in the list, everything else in its numbered order — and the
+ * routes in the order their cards come. Taken from panelOrder rather than
+ * re-derived here, so the two panels cannot disagree about which pin stands
+ * above which. The other four kinds have no cards to answer to and keep the
+ * order they were made in.
+ */
+function inPanelOrder(doc: PlaceDoc): PlaceDoc {
+  const entries = panelEntries(doc.pins, doc.routes);
+  return {
+    ...doc,
+    pins: orderedPins(entries),
+    routes: entries.flatMap((entry) => (entry.kind === "route" ? [entry.route] : [])),
+  };
+}
+
+/**
+ * What one item's row reads: the name Location details shows for it, and the
+ * tooltip under it.
+ *
+ * A pin's name is its export name — "TMC-001", or whatever the client's file
+ * called it — never the address it was dropped at, which is what its card
+ * says too. The address is the tooltip while the two differ, the way the card
+ * carries it as a "Source:" line.
+ */
+function describeItem(
+  kind: PlaceKind,
+  item: PlaceItem,
+  pinName: ReadonlyMap<string, string>,
+): { label: string; hint?: string } {
+  switch (kind) {
+    case "pins": {
+      const pin = item as Pin;
+      const label = pinName.get(pin.id) ?? pin.origName;
+      return { label, hint: pin.origName !== label ? `Source: ${pin.origName}` : undefined };
+    }
+    case "routes": {
+      const route = item as MapRoute;
+      return { label: route.name, hint: `${route.beginning.label} to ${route.ending.label}` };
+    }
+    default:
+      return { label: (item as MapPolygon | MapPath | MapCamera | MapIcon).name };
+  }
+}
+
+/**
  * The panel's rows.
  *
  * Both headings are always drawn, empty or not, because they are the panel's
@@ -254,38 +361,71 @@ interface TreeIcons {
  * Every file row is draggable and both headings take a drop, so a file moves
  * either way — into My Places to keep it, back out to Temporary to stop.
  *
- * A kind with nothing in it gets no row. A checkbox governing zero pins is a
- * control with nothing on the other end of it.
+ * Under a heading or a file the contents are grouped by kind, and every item
+ * is a row beneath its group: its kind's glyph, its current name, its own
+ * checkbox, and pickable — see `LayerNode.selectable`. The groups start rolled
+ * up (`collapsedByDefault`) and carry a count, so a file of three hundred pins
+ * is one row saying so until it is opened. A kind with nothing in it gets no
+ * group. A checkbox governing zero pins is a control with nothing on the other
+ * end of it.
+ *
+ * The rows come in Location details' order, and a pin's row reads the name
+ * its card does — see inPanelOrder and describeItem — so an analyst looking
+ * from one panel to the other finds the same list.
  */
 export function placesTree(files: PlaceFile[], doc: PlaceDoc, icons: TreeIcons): LayerNode[] {
   const kindIcon = (kind: PlaceKind) => icons[kind]();
+  // Over the document as it stands, not as it is reordered below: the names
+  // are the ones Location details builds from the same array.
+  const pinName = new Map(buildNames(doc.pins).map((name, index) => [doc.pins[index].id, name]));
+  const ordered = inPanelOrder(doc);
+
+  const itemRow = (owner: PlaceFile | undefined, kind: PlaceKind, item: PlaceItem): LayerNode => ({
+    id: placeItemId(owner, kind, item.id),
+    ...describeItem(kind, item, pinName),
+    icon: kindIcon(kind),
+    selectable: true,
+  });
+
+  /** One heading's or file's groups: a row per kind with the items beneath. */
+  const groups = (owner: PlaceFile | undefined, pick: (kind: PlaceKind) => PlaceItem[]): LayerNode[] =>
+    PLACE_KINDS.flatMap(({ kind, one, many }) => {
+      const items = pick(kind);
+      if (items.length === 0) return [];
+      return [
+        {
+          id: owner ? placeKindId(owner.id, kind) : MINE_LAYER[kind],
+          label: items.length === 1 ? one : many,
+          count: items.length,
+          icon: kindIcon(kind),
+          collapsedByDefault: true,
+          hint:
+            !owner && kind === "routes"
+              ? "Uploaded routes — working drawings, never exported"
+              : undefined,
+          children: items.map((item) => itemRow(owner, kind, item)),
+        },
+      ];
+    });
 
   const fileRow = (file: PlaceFile): LayerNode => {
     const summary = describeFile(doc, file);
+    const children = groups(file, (kind) => fileItems(ordered, kind, file) as PlaceItem[]);
     return {
       id: placeFileId(file.id),
       label: file.name,
+      count: children.reduce((n, group) => n + (group.count ?? 0), 0),
       icon: icons.file(),
       removable: true,
       // Picked up and dropped on the other heading — Earth's own gesture, and
       // the only way a file crosses between them.
       draggable: true,
       hint: summary === "" ? `${file.name} — nothing left on the map` : `${file.name} — ${summary}`,
-      children: countsFor((kind) => fileItems(doc, kind, file) as Identified[]).map(
-        ({ kind, label }) => ({ id: placeKindId(file.id, kind), label, icon: kindIcon(kind) }),
-      ),
+      children,
     };
   };
 
-  const looseRows: LayerNode[] = countsFor((kind) => looseItems(doc, kind, files) as Identified[]).map(({ kind, label }) => ({
-    id: MINE_LAYER[kind],
-    label,
-    icon: kindIcon(kind),
-    hint:
-      kind === "routes"
-        ? "Uploaded routes — working drawings, never exported"
-        : undefined,
-  }));
+  const looseRows = groups(undefined, (kind) => looseItems(ordered, kind, files) as PlaceItem[]);
 
   const under = (home: PlaceHome) => files.filter((file) => file.home === home).map(fileRow);
 
@@ -326,9 +466,10 @@ export function hiddenItemIds(
   const owner = fileByItem(files);
   for (const { kind } of PLACE_KINDS) {
     for (const item of doc[kind] as Identified[]) {
-      const file = owner.get(item.id);
-      const leaf = file ? placeKindId(file.id, kind) : MINE_LAYER[kind];
-      if (!isLayerOn(state, leaf)) hidden.add(item.id);
+      // Each item answers for itself. A group's checkbox writes every row
+      // beneath it (toggleLayer), so "hide this file's pins" still lands here,
+      // one leaf at a time.
+      if (!isLayerOn(state, placeItemId(owner.get(item.id), kind, item.id))) hidden.add(item.id);
     }
   }
   return hidden;
@@ -374,10 +515,7 @@ export function exportScopes(files: PlaceFile[], doc: PlaceDoc): ExportScope[] {
   const describe = (contents: PlaceDoc) =>
     countsFor((kind) => contents[kind] as Identified[])
       .filter(({ kind }) => kind !== "routes")
-      .map(({ kind, n }) => {
-        const label = PLACE_KINDS.find((entry) => entry.kind === kind)!;
-        return `${n} ${(n === 1 ? label.one : label.many).toLowerCase()}`;
-      })
+      .map(({ n, label }) => `${n} ${label.toLowerCase()}`)
       .join(", ");
 
   for (const root of [PLACE_ROOT.mine, PLACE_ROOT.temporary] as const) {
@@ -512,12 +650,53 @@ export function loadTemporary(): TemporaryStore {
     return {
       files,
       contents,
-      visibility:
+      visibility: carryDownKindRows(
         parsed.visibility && typeof parsed.visibility === "object" ? parsed.visibility : {},
+        files,
+        contents,
+      ),
     };
   } catch {
     return NO_TEMPORARY;
   }
+}
+
+/**
+ * Visibility written by a build whose rows were one per kind.
+ *
+ * Before the tree listed every item, a file's pins were one row with one
+ * checkbox, stored under the id that is now the *group* over those pins. A
+ * group stores nothing — its leaves do — so left as it is the entry would mean
+ * nothing, and a file somebody had switched off would spring back onto the map
+ * at the next sign-in. Its answer is carried down instead: every item the row
+ * governed takes the row's own setting, and the row's entry goes.
+ *
+ * The loose groups under My Places were per kind too, but what stood under
+ * them comes back from the server rather than from here, so there is nothing
+ * to carry their answer down to. Those entries are simply dropped rather than
+ * left to sit in the cache for good.
+ */
+function carryDownKindRows(
+  visibility: LayerState,
+  files: PlaceFile[],
+  contents: PlaceDoc,
+): LayerState {
+  const next: LayerState = { ...visibility };
+  for (const file of files) {
+    for (const { kind } of PLACE_KINDS) {
+      const row = placeKindId(file.id, kind);
+      if (!(row in next)) continue;
+      const on = next[row];
+      delete next[row];
+      for (const item of fileItems(contents, kind, file) as Identified[]) {
+        const leaf = placeItemId(file, kind, item.id);
+        // A per-item answer already written wins over the row it sat under.
+        if (!(leaf in next)) next[leaf] = on;
+      }
+    }
+  }
+  for (const { kind } of PLACE_KINDS) delete next[MINE_LAYER[kind]];
+  return next;
 }
 
 /** A cache entry we can actually draw — anything else is dropped rather than

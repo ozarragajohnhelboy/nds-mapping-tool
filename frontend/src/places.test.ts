@@ -14,6 +14,9 @@ import {
   newPlaceId,
   PLACE_ROOT,
   placeFileId,
+  placeItemId,
+  placeItemNodeId,
+  placeItemOfNode,
   placeKindId,
   placesTree,
   saveTemporary,
@@ -22,7 +25,8 @@ import {
 import type { PlaceDoc, PlaceFile } from "./places";
 import { toggleLayer } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
-import { newCamera, newPath, newPin, newPolygon } from "./types";
+import { orderedPins, panelEntries } from "./panelOrder";
+import { newCamera, newPath, newPin, newPolygon, newRoute } from "./types";
 
 function doc(over: Partial<PlaceDoc> = {}): PlaceDoc {
   return { ...EMPTY_PLACE_DOC, ...over };
@@ -80,34 +84,43 @@ describe("the shape of the panel", () => {
     expect(temporary.children?.map((node) => node.label)).toEqual(["first.kmz", "second.kmz"]);
   });
 
-  it("opens a file onto what it brought, counted", () => {
+  it("opens a file onto what it brought, grouped by kind and counted", () => {
     const [a, b] = [pin(), pin()];
     const line = path();
     const row = rootNamed(
       tree([file("mixed.kmz", [a.id, b.id, line.id])], doc({ pins: [a, b], paths: [line] })),
       PLACE_ROOT.temporary,
     ).children![0];
-    expect(row.children?.map((node) => node.label)).toEqual(["Pins (2)", "Path (1)"]);
+    expect(row.children?.map((node) => `${node.label} (${node.count})`)).toEqual([
+      "Pins (2)",
+      "Path (1)",
+    ]);
+    // And the file itself says how much is in it, for when it is rolled up.
+    expect(row.count).toBe(3);
   });
 
-  it("gives no row to a kind the file brought none of", () => {
+  it("gives no group to a kind the file brought none of", () => {
     const p = pin();
     const row = rootNamed(
       tree([file("pins.kmz", [p.id])], doc({ pins: [p] })),
       PLACE_ROOT.temporary,
     ).children![0];
-    expect(row.children?.some((node) => node.label.startsWith("Areas"))).toBe(false);
+    expect(row.children?.some((node) => node.label.startsWith("Area"))).toBe(false);
   });
 
   it("counts the analyst's own loose work under My Places", () => {
     const mine = rootNamed(tree([], doc({ pins: [pin(), pin()], cameras: [camera()] })), PLACE_ROOT.mine);
-    expect(mine.children?.map((node) => node.label)).toEqual(["Pins (2)", "Camera (1)"]);
+    expect(mine.children?.map((node) => `${node.label} (${node.count})`)).toEqual([
+      "Pins (2)",
+      "Camera (1)",
+    ]);
   });
 
   it("does not count a file's contents as loose work as well", () => {
     const [mineOwn, theirs] = [pin(), pin()];
     const rows = tree([file("client.kmz", [theirs.id])], doc({ pins: [mineOwn, theirs] }));
-    expect(rootNamed(rows, PLACE_ROOT.mine).children?.[0].label).toBe("Pin (1)");
+    const loose = rootNamed(rows, PLACE_ROOT.mine).children![0];
+    expect(`${loose.label} (${loose.count})`).toBe("Pin (1)");
   });
 
   it("puts a kept file under My Places rather than Temporary", () => {
@@ -121,7 +134,116 @@ describe("the shape of the panel", () => {
   it("keeps a file's row even once nothing of it is left on the map", () => {
     const row = rootNamed(tree([file("gone.kmz", ["deleted"])]), PLACE_ROOT.temporary).children![0];
     expect(row.label).toBe("gone.kmz");
+    expect(row.count).toBe(0);
     expect(row.children).toEqual([]);
+  });
+});
+
+/**
+ * The rows under a group: one per item, reading the name Location details
+ * gives it, in the order Location details lists it.
+ */
+describe("one row per item", () => {
+  /** The rows of one kind's group under a heading or file. */
+  const groupOf = (node: LayerNode, label: string): LayerNode =>
+    node.children!.find((child) => child.label === label)!;
+
+  it("lists every pin under its group, as a row that can be picked", () => {
+    const [a, b] = [pin("First"), pin("Second")];
+    const pins = groupOf(rootNamed(tree([], doc({ pins: [a, b] })), PLACE_ROOT.mine), "Pins");
+    expect(pins.children?.map((node) => node.id)).toEqual([
+      placeItemId(undefined, "pins", a.id),
+      placeItemId(undefined, "pins", b.id),
+    ]);
+    expect(pins.children?.every((node) => node.selectable)).toBe(true);
+  });
+
+  it("names a pin the way its card is named, not by where it was dropped", () => {
+    const p = { ...pin("Bon Air St"), seq: 4 };
+    const pins = groupOf(rootNamed(tree([], doc({ pins: [p] })), PLACE_ROOT.mine), "Pin");
+    expect(pins.children![0].label).toBe("TMC-004");
+    // The address is still there, as the tooltip — the card's "Source:" line.
+    expect(pins.children![0].hint).toBe("Source: Bon Air St");
+  });
+
+  it("keeps a client's own name on a pin that still wears it", () => {
+    const theirs = { ...pin("Junction 12"), type: "SOURCE" as const, sourceName: "Junction 12" };
+    const row = rootNamed(tree([file("client.kmz", [theirs.id])], doc({ pins: [theirs] })), PLACE_ROOT.temporary)
+      .children![0];
+    expect(groupOf(row, "Pin").children![0].label).toBe("Junction 12");
+    expect(groupOf(row, "Pin").children![0].hint).toBeUndefined();
+  });
+
+  it("names the other kinds by their own labels", () => {
+    const [ring, line, cam] = [area(), path(), camera()];
+    const mine = rootNamed(
+      tree([], doc({ polygons: [ring], paths: [line], cameras: [cam] })),
+      PLACE_ROOT.mine,
+    );
+    expect(groupOf(mine, "Area").children![0].label).toBe("An area");
+    expect(groupOf(mine, "Path").children![0].label).toBe("A path");
+    expect(groupOf(mine, "Camera").children![0].label).toBe("A camera");
+  });
+
+  it("names a route by its own name, with its two ends underneath", () => {
+    const route = newRoute(
+      "Route 001",
+      { at: { lat: 0, lon: 0 }, label: "Main St", address: "1 Main St" },
+      { at: { lat: 1, lon: 1 }, label: "High St", address: "2 High St" },
+      [],
+      "",
+    );
+    const mine = rootNamed(tree([], doc({ routes: [route] })), PLACE_ROOT.mine);
+    expect(groupOf(mine, "Route").children![0].label).toBe("Route 001");
+    expect(groupOf(mine, "Route").children![0].hint).toBe("Main St to High St");
+  });
+
+  it("starts every group rolled up, and only the groups", () => {
+    const p = pin();
+    const rows = tree([file("a.kmz", [p.id])], doc({ pins: [p] }));
+    const temporary = rootNamed(rows, PLACE_ROOT.temporary);
+    const fileRow = temporary.children![0];
+    expect(temporary.collapsedByDefault).toBeUndefined();
+    expect(fileRow.collapsedByDefault).toBeUndefined();
+    expect(groupOf(fileRow, "Pin").collapsedByDefault).toBe(true);
+  });
+
+  it("lists pins in the order Location details lists them — a route's pins together", () => {
+    // Three ATR pins: two on a route, with a lone one numbered between them.
+    // The drawer draws the route's card where its first pin stands and carries
+    // both its pins on it, so the lone pin comes after both — and so does the
+    // panel, whatever order the pin array holds them in.
+    const [onRoute1, lone, onRoute2] = [pin("r1"), pin("lone"), pin("r2")].map((p, i) => ({
+      ...p,
+      type: "ATR" as const,
+      seq: i + 1,
+    }));
+    const route = newRoute(
+      "Route 001",
+      { at: { lat: 0, lon: 0 }, label: "A", address: "A" },
+      { at: { lat: 1, lon: 1 }, label: "B", address: "B" },
+      [],
+      onRoute1.id,
+    );
+    route.stops.push({ pinId: onRoute2.id, moved: false });
+    const contents = doc({ pins: [onRoute1, lone, onRoute2], routes: [route] });
+    const expected = orderedPins(panelEntries(contents.pins, contents.routes)).map((p) => p.origName);
+    expect(expected).toEqual(["r1", "r2", "lone"]);
+
+    const pins = groupOf(rootNamed(tree([], contents), PLACE_ROOT.mine), "Pins");
+    expect(pins.children?.map((node) => node.hint)).toEqual(
+      expected.map((name) => `Source: ${name}`),
+    );
+  });
+
+  it("orders a file's pins by the same list, not by the file", () => {
+    const [first, second] = [pin("first"), pin("second")].map((p, i) => ({ ...p, seq: i + 1 }));
+    // The file lists them the other way round; the map's list wins.
+    const row = rootNamed(
+      tree([file("a.kmz", [second.id, first.id])], doc({ pins: [first, second] })),
+      PLACE_ROOT.temporary,
+    ).children![0];
+    expect(groupOf(row, "Pins").children?.map((node) => node.label)).toEqual(["TMC-001", "TMC-002"]);
   });
 });
 
@@ -168,18 +290,28 @@ describe("what the panel is hiding", () => {
     expect(hiddenItemIds([], doc({ pins: [p] }), {})).toEqual(new Set());
   });
 
-  it("hides one file's pins without touching the file beside it", () => {
+  it("hides one pin from its own row, without touching the pin beside it", () => {
     const [a, b] = [pin(), pin()];
-    const files = [file("a.kmz", [a.id]), file("b.kmz", [b.id])];
-    const state: LayerState = { [placeKindId("a.kmz", "pins")]: false };
-    expect(hiddenItemIds(files, doc({ pins: [a, b] }), state)).toEqual(new Set([a.id]));
+    const state: LayerState = { [placeItemId(undefined, "pins", a.id)]: false };
+    expect(hiddenItemIds([], doc({ pins: [a, b] }), state)).toEqual(new Set([a.id]));
   });
 
-  it("hides the analyst's loose pins without touching an uploaded file's", () => {
+  it("hides one file's pins from their group, without touching the file beside it", () => {
+    const [a, b] = [pin(), pin()];
+    const files = [file("a.kmz", [a.id]), file("b.kmz", [b.id])];
+    const contents = doc({ pins: [a, b] });
+    const group = rootNamed(tree(files, contents), PLACE_ROOT.temporary).children![0].children![0];
+    expect(group.id).toBe(placeKindId("a.kmz", "pins"));
+    expect(hiddenItemIds(files, contents, toggleLayer(group, {}))).toEqual(new Set([a.id]));
+  });
+
+  it("hides the analyst's loose pins from their group, without touching an uploaded file's", () => {
     const [loose, theirs] = [pin(), pin()];
     const files = [file("a.kmz", [theirs.id])];
-    const state: LayerState = { [MINE_LAYER.pins]: false };
-    expect(hiddenItemIds(files, doc({ pins: [loose, theirs] }), state)).toEqual(new Set([loose.id]));
+    const contents = doc({ pins: [loose, theirs] });
+    const group = rootNamed(tree(files, contents), PLACE_ROOT.mine).children![0];
+    expect(group.id).toBe(MINE_LAYER.pins);
+    expect(hiddenItemIds(files, contents, toggleLayer(group, {}))).toEqual(new Set([loose.id]));
   });
 
   it("clears a whole file from its own row, the way a folder clears its branch", () => {
@@ -192,8 +324,23 @@ describe("what the panel is hiding", () => {
 
   it("hides a route by its own row", () => {
     const route = { id: "r1" } as PlaceDoc["routes"][number];
-    const state: LayerState = { [MINE_LAYER.routes]: false };
+    const state: LayerState = { [placeItemId(undefined, "routes", "r1")]: false };
     expect(hiddenItemIds([], doc({ routes: [route] }), state)).toEqual(new Set(["r1"]));
+  });
+
+  it("ignores a group's own id in the state — a group stores nothing, its rows do", () => {
+    const p = pin();
+    const state: LayerState = { [MINE_LAYER.pins]: false };
+    expect(hiddenItemIds([], doc({ pins: [p] }), state)).toEqual(new Set());
+  });
+
+  it("brings the whole group back from the group's box after one row was hidden", () => {
+    const [a, b] = [pin(), pin()];
+    const contents = doc({ pins: [a, b] });
+    const group = rootNamed(tree([], contents), PLACE_ROOT.mine).children![0];
+    const oneOff: LayerState = { [placeItemId(undefined, "pins", a.id)]: false };
+    // Mixed resolves upward — everything shown — the way layers.ts promises.
+    expect(hiddenItemIds([], contents, toggleLayer(group, oneOff))).toEqual(new Set());
   });
 });
 
@@ -267,27 +414,61 @@ describe("what the export writes — Earth's Save Place As", () => {
 });
 
 describe("row ids", () => {
-  it("finds the file behind a row, and behind one of its kind rows", () => {
+  it("finds the file behind a row, and behind one of its groups or items", () => {
     expect(fileIdFromNode(placeFileId("abc"))).toBe("abc");
     expect(fileIdFromNode(placeKindId("abc", "pins"))).toBe("abc");
+    expect(fileIdFromNode(placeItemId(file("abc", []), "pins", "p1"))).toBe("abc");
   });
 
   it("finds none behind a row that is not a file's", () => {
     expect(fileIdFromNode(MINE_LAYER.pins)).toBe("");
+    expect(fileIdFromNode(placeItemId(undefined, "pins", "p1"))).toBe("");
   });
 
   it("recognises every checkbox belonging to one file", () => {
     expect(isPlaceKeyOf("abc", placeFileId("abc"))).toBe(true);
     expect(isPlaceKeyOf("abc", placeKindId("abc", "pins"))).toBe(true);
+    expect(isPlaceKeyOf("abc", placeItemId(file("abc", []), "pins", "p1"))).toBe(true);
   });
 
   it("leaves another file's alone, even one whose id starts the same", () => {
     expect(isPlaceKeyOf("abc", placeKindId("abcd", "pins"))).toBe(false);
     expect(isPlaceKeyOf("abc", MINE_LAYER.pins)).toBe(false);
+    expect(isPlaceKeyOf("abc", placeItemId(undefined, "pins", "p1"))).toBe(false);
   });
 
   it("gives each file its own id, so the same KMZ uploaded twice is two rows", () => {
     expect(newPlaceId()).not.toBe(newPlaceId());
+  });
+
+  it("reads the item back out of its row — under a file, or loose", () => {
+    expect(placeItemOfNode(placeItemId(file("abc", []), "cameras", "c1"))).toEqual({
+      kind: "cameras",
+      id: "c1",
+    });
+    expect(placeItemOfNode(placeItemId(undefined, "routes", "r1"))).toEqual({
+      kind: "routes",
+      id: "r1",
+    });
+  });
+
+  it("reads an item id with dots in it back whole", () => {
+    expect(placeItemOfNode(placeItemId(undefined, "pins", "pin.1.2"))?.id).toBe("pin.1.2");
+  });
+
+  it("answers null for a row that is not an item's", () => {
+    expect(placeItemOfNode(PLACE_ROOT.mine)).toBeNull();
+    expect(placeItemOfNode(MINE_LAYER.pins)).toBeNull();
+    expect(placeItemOfNode(placeFileId("abc"))).toBeNull();
+    expect(placeItemOfNode(placeKindId("abc", "pins"))).toBeNull();
+    expect(placeItemOfNode("base.borders")).toBeNull();
+  });
+
+  it("finds an item's row wherever the panel is filing it", () => {
+    const p = pin();
+    expect(placeItemNodeId([], "pins", p.id)).toBe(placeItemId(undefined, "pins", p.id));
+    const owner = file("a.kmz", [p.id]);
+    expect(placeItemNodeId([owner], "pins", p.id)).toBe(placeItemId(owner, "pins", p.id));
   });
 });
 
@@ -313,13 +494,53 @@ describe("remembering Temporary Places in this browser", () => {
   });
 
   it("brings the checkboxes back — an unticked row stays unticked", () => {
-    const p = pin();
-    const files = [file("client.kmz", [p.id])];
-    const state = { [placeKindId("client.kmz", "pins")]: false };
-    saveTemporary(files, doc({ pins: [p] }), state);
+    const [a, b] = [pin(), pin()];
+    const files = [file("client.kmz", [a.id, b.id])];
+    const state = { [placeItemId(files[0], "pins", a.id)]: false };
+    saveTemporary(files, doc({ pins: [a, b] }), state);
 
     const back = loadTemporary();
-    expect(hiddenItemIds(back.files, back.contents, back.visibility)).toEqual(new Set([p.id]));
+    expect(hiddenItemIds(back.files, back.contents, back.visibility)).toEqual(new Set([a.id]));
+  });
+
+  /**
+   * A cache written before the tree had a row per item kept one entry per
+   * kind, under the id that is now the *group* — and a group stores nothing.
+   * Carried down on the way in, so a file switched off last session does not
+   * spring back onto the map this one.
+   */
+  it("carries a per-kind entry from an older cache down to the rows under it", () => {
+    const [a, b] = [pin(), pin()];
+    const cam = camera();
+    const files = [file("client.kmz", [a.id, b.id, cam.id])];
+    saveTemporary(files, doc({ pins: [a, b], cameras: [cam] }), {
+      [placeKindId("client.kmz", "pins")]: false,
+    });
+
+    const back = loadTemporary();
+    expect(hiddenItemIds(back.files, back.contents, back.visibility)).toEqual(
+      new Set([a.id, b.id]),
+    );
+    // The old entry itself is gone, not left to sit in the cache for good.
+    expect(back.visibility).not.toHaveProperty(placeKindId("client.kmz", "pins"));
+  });
+
+  it("lets a per-row entry win over the older per-kind one it sat under", () => {
+    const [a, b] = [pin(), pin()];
+    const files = [file("client.kmz", [a.id, b.id])];
+    saveTemporary(files, doc({ pins: [a, b] }), {
+      [placeKindId("client.kmz", "pins")]: false,
+      [placeItemId(files[0], "pins", b.id)]: true,
+    });
+
+    const back = loadTemporary();
+    expect(hiddenItemIds(back.files, back.contents, back.visibility)).toEqual(new Set([a.id]));
+  });
+
+  it("drops an older per-kind entry for the loose rows, whose contents are not cached here", () => {
+    const p = pin();
+    saveTemporary([file("client.kmz", [p.id])], doc({ pins: [p] }), { [MINE_LAYER.pins]: false });
+    expect(loadTemporary().visibility).not.toHaveProperty(MINE_LAYER.pins);
   });
 
   it("forgets everything once the last file is kept or closed", () => {

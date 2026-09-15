@@ -3,11 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PlacesPanel } from "./PlacesPanel";
-import { EMPTY_PLACE_DOC, placeFileId, placesTree, PLACE_ROOT } from "../places";
+import { EMPTY_PLACE_DOC, placeFileId, placeItemId, placesTree, PLACE_ROOT } from "../places";
 import type { PlaceDoc, PlaceFile, PlaceHome } from "../places";
 import { toggleLayer } from "../layers";
 import type { LayerNode, LayerState } from "../layers";
-import { newPin } from "../types";
+import { newPath, newPin } from "../types";
 
 /**
  * A file and the one pin it brought.
@@ -45,13 +45,19 @@ const ICONS = {
 function Harness({
   files = [],
   doc,
+  selectedId = null,
   onRemove = () => {},
   onDropNode = () => {},
+  onSelect = () => {},
+  onActivate = () => {},
 }: {
   files?: ReturnType<typeof opened>[];
   doc?: PlaceDoc;
+  selectedId?: string | null;
   onRemove?: (node: LayerNode) => void;
   onDropNode?: (draggedId: string, targetId: string) => void;
+  onSelect?: (node: LayerNode) => void;
+  onActivate?: (node: LayerNode) => void;
 }) {
   const [state, setState] = useState<LayerState>({});
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -74,12 +80,27 @@ function Harness({
       }
       onRemove={onRemove}
       onDropNode={onDropNode}
+      selectedId={selectedId}
+      onSelect={onSelect}
+      onActivate={onActivate}
     />
   );
 }
 
-const box = (name: string) => screen.getByRole("checkbox", { name });
+/**
+ * A row's checkbox by the name the row reads. A group's is named with its
+ * count on the end — "a.kmz (1)", "Pins (2)" — and the count is the
+ * document's business rather than the test's, so a bare name matches it too.
+ */
+const box = (name: string) =>
+  screen.getByRole("checkbox", {
+    name: (found) => found === name || found.startsWith(`${name} (`),
+  });
 const row = (name: string) => box(name).closest(".layer-row") as HTMLElement;
+/** An item row's name — the button that picks it. */
+const pick = (name: string) => screen.getByRole("button", { name });
+const expand = (name: string) =>
+  userEvent.click(screen.getByRole("button", { name: `Expand ${name}` }));
 
 /** A dataTransfer good enough for the handlers under test. */
 function transfer() {
@@ -128,6 +149,126 @@ describe("the places panel", () => {
   /* "Reading file…" is said under the drawer's title now rather than in a
      header strip this panel no longer has — see PinPanel's tests for the note a
      tab puts there. */
+
+  it("says how much a file and each of its groups hold", () => {
+    const a = opened("a.kmz");
+    const line = newPath([{ lat: 0, lon: 0 }], "Fence line");
+    a.file.items.push(line.id);
+    render(<Harness files={[a]} doc={{ ...docOf([a]), paths: [line] }} />);
+    expect(box("a.kmz")).toHaveAccessibleName("a.kmz (2)");
+    expect(box("Pin")).toHaveAccessibleName("Pin (1)");
+    expect(box("Path")).toHaveAccessibleName("Path (1)");
+  });
+});
+
+/**
+ * The rows under a group: one per pin, area, path, camera, icon and route,
+ * each its own checkbox and its own name. The tree is places.ts's and the
+ * arithmetic layers.ts's; what these check is that the panel draws a row that
+ * can be picked, and that picking and hiding are two different gestures.
+ */
+describe("item rows", () => {
+  it("keeps a group's rows put away until it is opened", async () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    expect(box("a.kmz")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "TMC-001" })).not.toBeInTheDocument();
+
+    await expand("Pin");
+    // The file's one pin — read by the name its card reads.
+    expect(pick("TMC-001")).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "TMC-001" })).toBeChecked();
+  });
+
+  it("names a pin the way Location details does", async () => {
+    // Two pins the app made itself, numbered as the drawer numbers them.
+    const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
+    const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} />);
+    await expand("Pins");
+    expect(pick("TMC-001")).toHaveAttribute("title", "Source: First St");
+    expect(pick("TMC-002")).toBeInTheDocument();
+  });
+
+  it("hands back the row that was clicked, so the caller knows which item", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} onSelect={onSelect} />);
+    await expand("Pin");
+    await user.click(pick("TMC-001"));
+    expect(onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+    );
+  });
+
+  it("hands a double-click to the fly-to, not only to the pick", async () => {
+    const user = userEvent.setup();
+    const onActivate = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} onActivate={onActivate} />);
+    await expand("Pin");
+    await user.dblClick(pick("TMC-001"));
+    expect(onActivate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+    );
+  });
+
+  it("lights the picked row, and only that one", async () => {
+    const a = opened("a.kmz", "id-a");
+    const b = opened("b.kmz", "id-b");
+    render(<Harness files={[a, b]} selectedId={placeItemId(b.file, "pins", b.pin.id)} />);
+    // Both files hold one pin, so both groups are called "Pin" — and the pins
+    // are numbered across the whole map, so the second file's is TMC-002.
+    for (const button of screen.getAllByRole("button", { name: "Expand Pin" })) {
+      await userEvent.click(button);
+    }
+    expect(pick("TMC-002")).toHaveAttribute("aria-current", "true");
+    expect(pick("TMC-002").closest(".layer-row")).toHaveClass("is-selected");
+    expect(pick("TMC-001")).not.toHaveAttribute("aria-current");
+  });
+
+  it("hides one pin from its own box, leaving the pin beside it and the group half-lit", async () => {
+    const user = userEvent.setup();
+    const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
+    const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} />);
+    await expand("Pins");
+
+    await user.click(screen.getByRole("checkbox", { name: "TMC-001" }));
+
+    expect(screen.getByRole("checkbox", { name: "TMC-001" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "TMC-002" })).toBeChecked();
+    expect(box("Pins")).toBePartiallyChecked();
+    expect(box("My Places")).toBePartiallyChecked();
+  });
+
+  it("clears every pin from the group's box, and brings them all back", async () => {
+    const user = userEvent.setup();
+    const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
+    const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} />);
+    await expand("Pins");
+
+    await user.click(box("Pins"));
+    expect(screen.getByRole("checkbox", { name: "TMC-001" })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "TMC-002" })).not.toBeChecked();
+
+    await user.click(box("Pins"));
+    expect(screen.getByRole("checkbox", { name: "TMC-001" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "TMC-002" })).toBeChecked();
+  });
+
+  it("does not pick a pin when its name is clicked to toggle — the box alone hides it", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const a = opened("a.kmz");
+    render(<Harness files={[a]} onSelect={onSelect} />);
+    await expand("Pin");
+
+    await user.click(screen.getByRole("checkbox", { name: "TMC-001" }));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole("checkbox", { name: "TMC-001" })).not.toBeChecked();
+  });
 });
 
 describe("switching a row off", () => {
