@@ -439,6 +439,32 @@ describe("importing a prepped location list", () => {
     ]);
   });
 
+  /**
+   * A list is an upload like a KMZ, and lands where a KMZ lands: a row of its
+   * own in Temporary Places with its pins grouped beneath, not a handful of
+   * loose pins under My Places indistinguishable from ones dropped by hand.
+   */
+  it("files the list under its own name in Temporary Places", async () => {
+    vi.mocked(parseCsvFile).mockResolvedValue({
+      rows: [
+        prepped("W. Belleview Ave and S. Hawthorn", 39.624046, -105.027586),
+        prepped("3600 W Berry Ave", 39.61685, -105.036116),
+      ],
+    });
+    uploadCsv("test coordinates.csv");
+    await screen.findAllByText(/2 locations added/);
+    // And the sidebar says what to do with it next.
+    await screen.findByText(/Drag test coordinates\.csv onto My Places to keep it/);
+    openPlacesPanel();
+
+    const temporary = placesBox("Temporary Places").closest(".layer-item") as HTMLElement;
+    expect(within(temporary).getByRole("checkbox", { name: "test coordinates.csv (2)" })).toBeChecked();
+    expect(within(temporary).getByRole("checkbox", { name: "Pins (2)" })).toBeInTheDocument();
+    // Nothing of it is loose under My Places.
+    const mine = placesBox("My Places").closest(".layer-item") as HTMLElement;
+    expect(within(mine).queryByRole("checkbox", { name: /^Pins? \(/ })).toBeNull();
+  });
+
   // What the numbering is for: the card that moves takes the number of the slot
   // it lands in, and the client's id goes with the card rather than the slot.
   it("renumbers a moved card and leaves its Custom ID on it", async () => {

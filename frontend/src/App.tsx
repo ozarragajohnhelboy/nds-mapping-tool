@@ -3561,9 +3561,12 @@ export default function App() {
    * to be asked, and now nobody is: opening a file takes nothing away, so a
    * second file is a second row rather than a decision about the first.
    *
-   * A CSV or XLSX still goes straight into the document. It is a list of
-   * locations to geocode and number, not a drawing to lay behind them, and
-   * there is no such thing as "opening" one to look at.
+   * A CSV or XLSX lands there too, once its rows have been geocoded and
+   * numbered. It is a list of locations rather than a drawing, but the pins it
+   * produces are still one upload's worth of work — filed under the file's
+   * name so they can be hidden, kept and closed together, the way a route
+   * list's are — and not a handful of loose pins indistinguishable from ones
+   * dropped by hand.
    */
   const handleFile = (file: File) => {
     if (uploadState.busy || placesBusy) return; // one import at a time (CSV geocoding is long-running)
@@ -3644,6 +3647,21 @@ export default function App() {
         await sleep(200);
       }
       if (added.length > 0) {
+        // The list gets a row in Temporary Places, exactly as a KMZ does: it is
+        // a file somebody uploaded, and the panel is where uploaded files are
+        // listed, kept and let go. The row groups every pin the list placed,
+        // so keeping it keeps the whole list and closing it takes the whole
+        // list away — and a second list is a second row, not more loose pins.
+        setPlaceFiles((was) => [
+          ...was,
+          {
+            id: newPlaceId(),
+            name: file.name,
+            openedAt: Date.now(),
+            home: "temporary",
+            items: added.map((pin) => pin.id),
+          },
+        ]);
         commit(`adding ${added.length} location${added.length !== 1 ? "s" : ""}`, (d) => {
           let seq = nextSeq(d.pins, "TMC") - 1; // imported locations default to TMC
           return { ...d, pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))] };
@@ -3661,8 +3679,15 @@ export default function App() {
       if (failed.length > 0) {
         message += ` ${failed.length} failed: ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? "…" : ""}`;
       }
-      setUploadState({ loaded: added.length > 0, busy: false, error: failed.length > 0, message });
       toast(failed.length > 0 ? "info" : "success", message.replace(/^✓ /, ""));
+      if (added.length > 0) {
+        // The sidebar line also says where the pins went and what to do next,
+        // the way the KMZ line does — a list that vanished from the sidebar
+        // into a panel the analyst has not unrolled would look like an upload
+        // that went nowhere.
+        message += ` Drag ${file.name} onto My Places to keep it.`;
+      }
+      setUploadState({ loaded: added.length > 0, busy: false, error: failed.length > 0, message });
     } catch (err) {
       setUploadState({ loaded: false, busy: false, error: true, message: `⚠ ${errText(err)}` });
       toast("error", errText(err));
