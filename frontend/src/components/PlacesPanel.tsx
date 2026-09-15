@@ -9,15 +9,18 @@ interface Props {
   collapsed: ReadonlySet<string>;
   onToggle: (node: LayerNode) => void;
   onCollapse: (id: string) => void;
-  /** A file row's × was pressed. */
+  /** A file row's × was pressed, or "Close" picked from its menu. */
   onRemove: (node: LayerNode) => void;
+  /** "Delete" picked from an item's or a group's menu. */
+  onDelete: (node: LayerNode) => void;
   /** A row was dragged onto another — an opened file onto My Places. */
   onDropNode: (draggedId: string, targetId: string) => void;
-  /** The item row that is picked on the map, by row id — see places.placeItemNodeId. */
+  /** The picked row, by row id — see places.placeItemNodeId. */
   selectedId: string | null;
-  /** An item's row was clicked: pick it on the map and in Location details. */
+  /** A row was clicked: pick it — on the map and in Location details, where
+   *  the thing it stands for can be picked there. */
   onSelect: (node: LayerNode) => void;
-  /** An item's row was double-clicked: fly the map to it. */
+  /** A row was double-clicked: fly the map to it. */
   onActivate: (node: LayerNode) => void;
 }
 
@@ -28,8 +31,9 @@ interface Props {
  * component that draws the basemap's layers, because these are the same rows
  * obeying the same rules, which is what the two workspace panels are
  * supposed to look like. What this panel has that Layers does not is a row per
- * item, and the two gestures Earth gives such a row: click it to pick the
- * thing it stands for, double-click to go there.
+ * item, and the gestures Earth gives such a row: click it to pick the thing it
+ * stands for, double-click to go there, right-click to delete it — or close
+ * it, when the row is an opened file.
  *
  * There is no "open a file" control here, and that is deliberate. Earth has one
  * (File ▸ Open) because Earth has a menu bar; this app already has an upload
@@ -51,6 +55,7 @@ export function PlacesPanel({
   onToggle,
   onCollapse,
   onRemove,
+  onDelete,
   onDropNode,
   selectedId,
   onSelect,
@@ -66,6 +71,7 @@ export function PlacesPanel({
       onToggle={onToggle}
       onCollapse={onCollapse}
       onRemove={onRemove}
+      onDelete={onDelete}
       onDropNode={onDropNode}
       selectedId={selectedId}
       onSelect={onSelect}

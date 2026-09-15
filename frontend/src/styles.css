@@ -2431,6 +2431,18 @@ select {
 .map-menu-item.is-pending { box-shadow: inset 2px 0 0 var(--blue); }
 .map-menu-note { flex: 0 0 auto; color: var(--ink-soft); font: 600 var(--fs-micro)/1 var(--mono); text-transform: uppercase; letter-spacing: 0.05em; }
 
+/* A row's own menu in the Places tree — the map menu's twin, over a row rather
+   than a marker. Its one destructive entry is drawn in the warning colour the
+   way the cards' remove buttons are, and lit in the same soft red under the
+   pointer rather than the blue the map menu's harmless rows take. */
+.row-menu .map-menu-head > svg { color: var(--ink-soft); }
+.map-menu-item.is-danger { color: var(--red); }
+.map-menu-item.is-danger:hover, .map-menu-item.is-danger:focus-visible { background: var(--red-soft); }
+/* The warning red is tuned for paper; on the navy panel it lands at 4.2:1,
+   under the bar for 12px text, so the dark theme lifts it — the same lift the
+   route cards' ATR tag takes. */
+html[data-theme="dark"] .map-menu-item.is-danger { color: #f08d8d; }
+
 
 /* ── The icon picker ────────────────────────────────────────────────────────
  *

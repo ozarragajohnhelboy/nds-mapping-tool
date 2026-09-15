@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PlacesPanel } from "./PlacesPanel";
-import { EMPTY_PLACE_DOC, placeFileId, placeItemId, placesTree, PLACE_ROOT } from "../places";
+import { EMPTY_PLACE_DOC, MINE_LAYER, placeFileId, placeItemId, placesTree, PLACE_ROOT } from "../places";
 import type { PlaceDoc, PlaceFile, PlaceHome } from "../places";
 import { toggleLayer } from "../layers";
 import type { LayerNode, LayerState } from "../layers";
@@ -47,6 +47,7 @@ function Harness({
   doc,
   selectedId = null,
   onRemove = () => {},
+  onDelete = () => {},
   onDropNode = () => {},
   onSelect = () => {},
   onActivate = () => {},
@@ -55,6 +56,7 @@ function Harness({
   doc?: PlaceDoc;
   selectedId?: string | null;
   onRemove?: (node: LayerNode) => void;
+  onDelete?: (node: LayerNode) => void;
   onDropNode?: (draggedId: string, targetId: string) => void;
   onSelect?: (node: LayerNode) => void;
   onActivate?: (node: LayerNode) => void;
@@ -79,6 +81,7 @@ function Harness({
         })
       }
       onRemove={onRemove}
+      onDelete={onDelete}
       onDropNode={onDropNode}
       selectedId={selectedId}
       onSelect={onSelect}
@@ -387,5 +390,124 @@ describe("closing a file", () => {
     );
     await user.click(screen.getByRole("button", { name: "Close b.kmz" }));
     expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ label: "b.kmz" }));
+  });
+});
+
+/**
+ * Picking a folder or a file. Their names are buttons like an item's, so a
+ * click picks the row rather than toggling its box — Google Earth's split of
+ * the two gestures — and the box keeps its count in its name.
+ */
+describe("picking a folder or a file", () => {
+  it("picks a folder from its name, and leaves its box alone", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const loose = newPin(1, 2, "Loose", "ylw");
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} onSelect={onSelect} />);
+    await user.click(screen.getByRole("button", { name: "Pin (1)" }));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: MINE_LAYER.pins }));
+    expect(box("Pin")).toBeChecked();
+    expect(box("Pin")).toHaveAccessibleName("Pin (1)");
+  });
+
+  it("picks a file from its name", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(<Harness files={[opened("a.kmz", "id-a")]} onSelect={onSelect} />);
+    await user.click(screen.getByRole("button", { name: "a.kmz (1)" }));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: placeFileId("id-a") }));
+  });
+
+  it("lights a picked folder", () => {
+    const loose = newPin(1, 2, "Loose", "ylw");
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} selectedId={MINE_LAYER.pins} />);
+    expect(screen.getByRole("button", { name: "Pin (1)" })).toHaveAttribute("aria-current", "true");
+  });
+
+  it("gives the headings no name to pick — they toggle, as they always did", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onSelect={onSelect} />);
+    expect(screen.queryByRole("button", { name: "My Places" })).not.toBeInTheDocument();
+    await user.click(screen.getByText("Temporary Places"));
+    expect(box("Temporary Places")).not.toBeChecked();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The right-click menu: "Delete" on an item or a folder, "Close" on a file,
+ * nothing at all on the two headings. What each does to the map is App's;
+ * these check that the menu offers the right word and hands back the right
+ * row.
+ */
+describe("a row's menu", () => {
+  const menu = () => screen.queryByRole("menu");
+
+  it("offers Delete on an item, and picks the row on the way", async () => {
+    const user = userEvent.setup();
+    const onDelete = vi.fn();
+    const onSelect = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} onDelete={onDelete} onSelect={onSelect} />);
+    await expand("Pin");
+
+    fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
+    expect(onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+    );
+    expect(menu()).toHaveAccessibleName("TMC-001");
+    expect(screen.queryByRole("menuitem", { name: "Close" })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    expect(onDelete).toHaveBeenCalledWith(
+      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+    );
+    // Picked, the menu is put away.
+    expect(menu()).not.toBeInTheDocument();
+  });
+
+  it("offers Delete on a folder", async () => {
+    const user = userEvent.setup();
+    const onDelete = vi.fn();
+    const loose = newPin(1, 2, "Loose", "ylw");
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} onDelete={onDelete} />);
+
+    fireEvent.contextMenu(row("Pin"), { clientX: 40, clientY: 40 });
+    expect(menu()).toHaveAccessibleName("Pin (1)");
+    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: MINE_LAYER.pins }));
+  });
+
+  it("offers Close on a file, in the ×'s own words, and never Delete", async () => {
+    const user = userEvent.setup();
+    const onRemove = vi.fn();
+    const onDelete = vi.fn();
+    render(<Harness files={[opened("a.kmz", "id-a")]} onRemove={onRemove} onDelete={onDelete} />);
+
+    fireEvent.contextMenu(row("a.kmz"), { clientX: 40, clientY: 40 });
+    expect(screen.queryByRole("menuitem", { name: "Delete" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("menuitem", { name: "Close" }));
+    expect(onRemove).toHaveBeenCalledWith(expect.objectContaining({ id: placeFileId("id-a") }));
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("opens nothing on the two headings", () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    fireEvent.contextMenu(row("My Places"), { clientX: 40, clientY: 40 });
+    fireEvent.contextMenu(row("Temporary Places"), { clientX: 40, clientY: 40 });
+    expect(menu()).not.toBeInTheDocument();
+  });
+
+  it("is put away by Esc, leaving the row picked", async () => {
+    const onDelete = vi.fn();
+    const loose = newPin(1, 2, "Loose", "ylw");
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} onDelete={onDelete} />);
+    fireEvent.contextMenu(row("Pin"), { clientX: 40, clientY: 40 });
+    expect(menu()).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(menu()).not.toBeInTheDocument());
+    expect(onDelete).not.toHaveBeenCalled();
   });
 });

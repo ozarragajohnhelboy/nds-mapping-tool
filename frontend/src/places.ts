@@ -42,6 +42,13 @@
  * it. The groups start rolled up, so a few hundred pins are a row saying
  * "Pins (300)" until somebody asks to see them.
  *
+ * Every row but the two headings can be deleted — from its right-click menu,
+ * or with Delete while it is picked. An item goes the way its card's remove
+ * button takes it; a group goes with everything in it, after a word of
+ * confirmation; a file is *closed*, Earth's word for it, by the same road its
+ * × takes. The rows only say what they are (`deletable`, `removable`); what
+ * deleting does to the map is App's, and every one of them is one undo step.
+ *
  * ## Export
  *
  * Earth's Save Place As exports *the selected node and everything beneath it* —
@@ -223,6 +230,25 @@ export function placeItemOfNode(nodeId: string): { kind: PlaceKind; id: string }
   return { kind, id: parts.slice(at + 1).join(".") };
 }
 
+/**
+ * The group behind a row id — one kind under a file, or one kind of loose
+ * work — or null for any other row.
+ *
+ * The item parser's sibling: a group's id is an item's id with nothing after
+ * the kind, so it is the same walk stopping one segment sooner.
+ */
+export function placeGroupOfNode(
+  nodeId: string,
+): { kind: PlaceKind; fileId: string | null } | null {
+  const parts = nodeId.split(".");
+  if (parts[0] !== "places") return null;
+  const at = parts[1] === "mine" ? 2 : parts[1] === "file" ? 3 : -1;
+  if (at < 0 || parts.length !== at + 1) return null;
+  const kind = parts[at];
+  if (!isPlaceKind(kind)) return null;
+  return { kind, fileId: parts[1] === "file" ? parts[2] : null };
+}
+
 /** The file id back out of a row id, or "" when the row is not a file's. */
 export function fileIdFromNode(nodeId: string): string {
   const rest = nodeId.startsWith("places.file.") ? nodeId.slice("places.file.".length) : "";
@@ -385,9 +411,12 @@ export function placesTree(files: PlaceFile[], doc: PlaceDoc, icons: TreeIcons):
     ...describeItem(kind, item, pinName),
     icon: kindIcon(kind),
     selectable: true,
+    deletable: true,
   });
 
-  /** One heading's or file's groups: a row per kind with the items beneath. */
+  /** One heading's or file's groups: a row per kind with the items beneath.
+   *  A group can be picked and deleted like the items in it — deleting it is
+   *  deleting all of them, after a word of confirmation (see App). */
   const groups = (owner: PlaceFile | undefined, pick: (kind: PlaceKind) => PlaceItem[]): LayerNode[] =>
     PLACE_KINDS.flatMap(({ kind, one, many }) => {
       const items = pick(kind);
@@ -399,6 +428,8 @@ export function placesTree(files: PlaceFile[], doc: PlaceDoc, icons: TreeIcons):
           count: items.length,
           icon: kindIcon(kind),
           collapsedByDefault: true,
+          selectable: true,
+          deletable: true,
           hint:
             !owner && kind === "routes"
               ? "Uploaded routes — working drawings, never exported"
@@ -416,7 +447,10 @@ export function placesTree(files: PlaceFile[], doc: PlaceDoc, icons: TreeIcons):
       label: file.name,
       count: children.reduce((n, group) => n + (group.count ?? 0), 0),
       icon: icons.file(),
+      // Closed rather than deleted — Earth's word, and the × that says it.
+      // Picked like any other row, so Delete on a picked file closes it too.
       removable: true,
+      selectable: true,
       // Picked up and dropped on the other heading — Earth's own gesture, and
       // the only way a file crosses between them.
       draggable: true,

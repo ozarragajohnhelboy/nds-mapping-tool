@@ -14,6 +14,7 @@ import {
   newPlaceId,
   PLACE_ROOT,
   placeFileId,
+  placeGroupOfNode,
   placeItemId,
   placeItemNodeId,
   placeItemOfNode,
@@ -469,6 +470,57 @@ describe("row ids", () => {
     expect(placeItemNodeId([], "pins", p.id)).toBe(placeItemId(undefined, "pins", p.id));
     const owner = file("a.kmz", [p.id]);
     expect(placeItemNodeId([owner], "pins", p.id)).toBe(placeItemId(owner, "pins", p.id));
+  });
+
+  it("reads the group back out of its row — under a file, or loose", () => {
+    expect(placeGroupOfNode(placeKindId("abc", "cameras"))).toEqual({ kind: "cameras", fileId: "abc" });
+    expect(placeGroupOfNode(MINE_LAYER.routes)).toEqual({ kind: "routes", fileId: null });
+  });
+
+  it("answers null for a row that is not a group's", () => {
+    expect(placeGroupOfNode(PLACE_ROOT.mine)).toBeNull();
+    expect(placeGroupOfNode(placeFileId("abc"))).toBeNull();
+    expect(placeGroupOfNode(placeItemId(undefined, "pins", "p1"))).toBeNull();
+    expect(placeGroupOfNode(placeItemId(file("abc", []), "pins", "p1"))).toBeNull();
+    expect(placeGroupOfNode("places.mine.nonsense")).toBeNull();
+  });
+});
+
+/**
+ * What each row lets you do to it. The headings are the panel's structure and
+ * can be neither picked nor deleted; a file is closed, never deleted; an item
+ * or a folder of them is deleted outright — see App for what that does.
+ */
+describe("what a row offers", () => {
+  const p = pin();
+  const rows = tree([file("a.kmz", [p.id])], doc({ pins: [p, pin()] }));
+  const mine = rootNamed(rows, PLACE_ROOT.mine);
+  const temporary = rootNamed(rows, PLACE_ROOT.temporary);
+  const fileRow = temporary.children![0];
+
+  it("keeps the two headings out of reach", () => {
+    for (const heading of [mine, temporary]) {
+      expect(heading.selectable).toBeUndefined();
+      expect(heading.deletable).toBeUndefined();
+      expect(heading.removable).toBeUndefined();
+    }
+  });
+
+  it("lets a file be picked and closed, never deleted", () => {
+    expect(fileRow.selectable).toBe(true);
+    expect(fileRow.removable).toBe(true);
+    expect(fileRow.deletable).toBeUndefined();
+  });
+
+  it("lets a folder and each item in it be picked and deleted", () => {
+    const group = fileRow.children![0];
+    expect(group.selectable).toBe(true);
+    expect(group.deletable).toBe(true);
+    expect(group.removable).toBeUndefined();
+    expect(group.children![0].deletable).toBe(true);
+    // The loose work under My Places is filed the same way.
+    expect(mine.children![0].deletable).toBe(true);
+    expect(mine.children![0].children![0].deletable).toBe(true);
   });
 });
 

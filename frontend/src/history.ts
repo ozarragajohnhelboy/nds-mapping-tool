@@ -28,6 +28,7 @@
  * own.
  */
 import { useCallback, useReducer } from "react";
+import type { PlaceFile } from "./places";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
 /** Everything an undoable edit can touch. */
@@ -46,6 +47,13 @@ export interface MapDoc {
    *  never in the export, which is only ever handed pins, polygons, paths and
    *  cameras. */
   routes: MapRoute[];
+  /** The files opened into the Places panel: each a folder over the ids of
+   *  what it brought (see places.ts). In the document because closing a file
+   *  takes its contents off the map, and undoing that has to put the folder
+   *  back *with* them — contents that came back without their row would land
+   *  as loose work under My Places, kept and saved, which is not what was
+   *  undone. Opening a file and keeping one are steps for the same reason. */
+  files: PlaceFile[];
   /** The project's region key. In here because switching region clears every
    *  pin's count type — putting the pins back without the region that emptied
    *  them would leave the list wearing one region's settings under another's
@@ -62,6 +70,7 @@ export const EMPTY_DOC: MapDoc = {
   cameras: [],
   icons: [],
   routes: [],
+  files: [],
   region: "",
 };
 
@@ -186,6 +195,9 @@ export const withIcons = (doc: MapDoc, icons: MapIcon[]): MapDoc =>
 
 export const withRoutes = (doc: MapDoc, routes: MapRoute[]): MapDoc =>
   routes === doc.routes ? doc : { ...doc, routes };
+
+export const withFiles = (doc: MapDoc, files: PlaceFile[]): MapDoc =>
+  files === doc.files ? doc : { ...doc, files };
 
 export interface MapHistory {
   doc: MapDoc;

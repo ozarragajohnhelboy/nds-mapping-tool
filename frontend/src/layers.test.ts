@@ -4,6 +4,7 @@ import {
   BASE_LAYER,
   DEFAULT_LAYERS,
   expandTo,
+  findNode,
   hiddenCount,
   isExpanded,
   isLayerOn,
@@ -223,6 +224,13 @@ describe("finding a row's way up the tree", () => {
   it("leaves a row that is not in the tree without a trace", () => {
     const untouched = new Set<string>();
     expect(expandTo(forest, "nowhere", untouched)).toBe(untouched);
+  });
+
+  it("finds a row by id wherever it sits, and answers null for one that is not there", () => {
+    expect(findNode(forest, "pin-1")?.label).toBe("TMC-001");
+    expect(findNode(forest, "file")?.label).toBe("a.kmz");
+    expect(findNode(forest, "mine")?.label).toBe("My Places");
+    expect(findNode(forest, "nowhere")).toBeNull();
   });
 });
 
