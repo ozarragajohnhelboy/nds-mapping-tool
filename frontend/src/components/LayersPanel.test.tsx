@@ -228,4 +228,13 @@ describe("offering a rename", () => {
     fireEvent.contextMenu(rowOf("Named"), { clientX: 10, clientY: 10 });
     expect(menuLabels()).toEqual(["Remove"]);
   });
+
+  it("offers no folder, on a row or on the empty space, to a panel that cannot make one", () => {
+    render(panel());
+    fireEvent.contextMenu(rowOf("Named"), { clientX: 10, clientY: 10 });
+    expect(menuLabels()).not.toContain("New folder");
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.contextMenu(document.querySelector(".layers-tree-shell")!, { clientX: 10, clientY: 300 });
+    expect(screen.queryByRole("menuitem", { name: "New folder" })).not.toBeInTheDocument();
+  });
 });

@@ -264,6 +264,17 @@ export const IconLayers = (p: IconProps) =>
 export const IconFolder = (p: IconProps) =>
   base(<path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v7.5A1.5 1.5 0 0 1 17.5 19h-13A1.5 1.5 0 0 1 3 17.5v-10Z" />, p);
 
+/** The folder above with a plus inside it — "make a folder here". */
+export const IconFolderPlus = (p: IconProps) =>
+  base(
+    <>
+      <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v7.5A1.5 1.5 0 0 1 17.5 19h-13A1.5 1.5 0 0 1 3 17.5v-10Z" />
+      <path d="M11 12v5" />
+      <path d="M8.5 14.5h5" />
+    </>,
+    p,
+  );
+
 /** A luggage tag — the name chips the map draws beside its markers. */
 export const IconTag = (p: IconProps) =>
   base(

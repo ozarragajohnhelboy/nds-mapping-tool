@@ -51,12 +51,22 @@ interface Props {
    */
   onDelete?: (node: LayerNode) => void;
   /**
-   * A row was dragged onto another — by node id, dragged first.
+   * A row was dragged onto another — by node id, dragged first — or picked
+   * for it from "Move to…" in the dragged row's menu.
    *
    * Only ever fires between a node marked `draggable` and one marked
-   * `dropTarget`, so a panel that marks neither (Layers) can never see it.
+   * `dropTarget` that `canDrop` allows, so a panel that marks neither
+   * (Layers) can never see it.
    */
   onDropNode?: (draggedId: string, targetId: string) => void;
+  /**
+   * Whether one row may be dropped on another, both by id. What decides
+   * whether a target lights up under a drag, whether the drop lands, and
+   * which rows "Move to…" lists. Left out, every marked target takes every
+   * marked row — the rule a panel has to state is the caller's, since only
+   * the caller knows what a row holds (see places.canFileRow).
+   */
+  canDrop?: (draggedId: string, targetId: string) => boolean;
   /**
    * Which selectable row is the picked one, by id — drawn lit, and scrolled
    * into view when it changes, so a pin picked on the map is found in the
@@ -78,6 +88,21 @@ interface Props {
    * and closed again.
    */
   onRename?: (node: LayerNode, name: string) => void;
+  /**
+   * "New folder" was picked — from a row's menu, with that row, or from the
+   * menu on the panel's empty space, with null. Where the folder goes is the
+   * caller's to decide from the row (see places.folderPlacement); offering
+   * it at all is what this prop decides, so a panel over Google's basemap,
+   * which passes nothing, never grows the entry.
+   */
+  onNewFolder?: (node: LayerNode | null) => void;
+  /**
+   * A row whose name should be opened for editing as if Rename had been
+   * picked from its menu — a folder just made, say, which Earth hands over
+   * with its name already selected for typing. The row's id, and a counter
+   * so the same row can be asked for twice running.
+   */
+  renameRequest?: { id: string; signal: number } | null;
 }
 
 /**
@@ -97,12 +122,23 @@ interface RowHandlers {
   onSelect: ((node: LayerNode) => void) | null;
   onActivate: ((node: LayerNode) => void) | null;
   onRename: ((node: LayerNode, name: string) => void) | null;
+  onNewFolder: ((node: LayerNode | null) => void) | null;
   /** A row was right-clicked: open its menu there. */
   onMenu: (node: LayerNode, at: { x: number; y: number }) => void;
   /** "Rename" was picked from a row's menu: turn its name into a field. */
   onBeginRename: (node: LayerNode) => void;
   /** The field is done with, whether or not it changed anything. */
   onEndRename: () => void;
+  /** "Move to…" was picked from a row's menu: list where it can go. */
+  onMoveMenu: (node: LayerNode) => void;
+  /** A row was picked up, and put down again wherever it landed. */
+  onDragBegin: (node: LayerNode) => void;
+  onDragEnd: () => void;
+  /** The panel's `canDrop`, for the drop itself, which knows what was dragged. */
+  canDrop: ((draggedId: string, targetId: string) => boolean) | null;
+  /** The same, asked about the drag in progress — for dragover, which does
+   *  not know what is being dragged, only that something is. */
+  mayDrop: (targetId: string) => boolean;
   removeLabel: string;
 }
 
@@ -171,18 +207,28 @@ const rowName = (node: LayerNode): string =>
   node.count !== undefined ? `${node.label} (${node.count})` : node.label;
 
 /** What a row's menu offers, in the order it lists them: going to the row on
- *  the map, renaming it, then whichever of closing and deleting the row
- *  allows — the harmless entries above the one that takes something away.
- *  Empty for a row that can do none of it — the two fixed headings — which
- *  gets no menu at all rather than an empty one. */
-function menuItemsFor(node: LayerNode, handlers: RowHandlers): RowMenuItem[] {
+ *  the map, renaming it, making a folder, then whichever of closing and
+ *  deleting the row allows — the harmless entries above the one that takes
+ *  something away. Empty for a row that can do none of it, which gets no
+ *  menu at all rather than an empty one. The panel's empty space (`null`)
+ *  offers the folder alone. */
+function menuItemsFor(node: LayerNode | null, handlers: RowHandlers): RowMenuItem[] {
   const items: RowMenuItem[] = [];
-  if (node.selectable && handlers.onActivate) {
+  if (node?.selectable && handlers.onActivate) {
     const activate = handlers.onActivate;
     items.push({ label: "Go to", onPick: () => activate(node) });
   }
-  if (node.renamable && handlers.onRename) {
+  if (node?.renamable && handlers.onRename) {
     items.push({ label: "Rename", onPick: () => handlers.onBeginRename(node) });
+  }
+  if (handlers.onNewFolder) {
+    const newFolder = handlers.onNewFolder;
+    items.push({ label: "New folder", onPick: () => newFolder(node) });
+  }
+  if (!node) return items;
+  // The keyboard's way of dragging: for whoever cannot, or would rather not.
+  if (node.draggable && handlers.onDropNode) {
+    items.push({ label: "Move to…", onPick: () => handlers.onMoveMenu(node) });
   }
   if (node.removable && handlers.onRemove) {
     const remove = handlers.onRemove;
@@ -192,6 +238,41 @@ function menuItemsFor(node: LayerNode, handlers: RowHandlers): RowMenuItem[] {
     const del = handlers.onDelete;
     items.push({ label: "Delete", danger: true, onPick: () => del(node) });
   }
+  return items;
+}
+
+/**
+ * Where a row can be moved to, for its "Move to…" menu: every row that takes
+ * a drop and would take this one, in the order the tree draws them and as
+ * deep as they sit, so the list reads like the tree does. The row itself is
+ * never offered — a row cannot be put inside itself.
+ */
+function moveTargetsFor(
+  tree: LayerNode[],
+  node: LayerNode,
+  handlers: RowHandlers,
+  canDrop: ((draggedId: string, targetId: string) => boolean) | undefined,
+): RowMenuItem[] {
+  const drop = handlers.onDropNode;
+  if (!drop) return [];
+  const items: RowMenuItem[] = [];
+  const walk = (nodes: LayerNode[], depth: number) => {
+    for (const target of nodes) {
+      if (
+        target.dropTarget &&
+        target.id !== node.id &&
+        (canDrop ? canDrop(node.id, target.id) : true)
+      ) {
+        items.push({
+          label: rowName(target),
+          indent: depth,
+          onPick: () => drop(node.id, target.id),
+        });
+      }
+      if (target.children?.length) walk(target.children, depth + 1);
+    }
+  };
+  walk(tree, 0);
   return items;
 }
 
@@ -381,12 +462,14 @@ const LayerRow = memo(function LayerRowBody({
         style={{ "--layer-depth": depth } as CSSProperties}
         draggable={canDrag || undefined}
         // A right-click picks the row, as it does in Google Earth and in every
-        // file manager, and opens its menu there. The headings have no menu,
-        // and get the browser's own.
+        // file manager, and opens its menu there. A row with nothing to offer
+        // gets the browser's own. Stopped here so the panel's empty-space
+        // menu, further out, does not open over this one.
         onContextMenu={
           hasMenu
             ? (event: MouseEvent) => {
                 event.preventDefault();
+                event.stopPropagation();
                 if (selectable) onSelect(node);
                 handlers.onMenu(node, { x: event.clientX, y: event.clientY });
               }
@@ -397,16 +480,25 @@ const LayerRow = memo(function LayerRowBody({
             ? (event: DragEvent) => {
                 event.dataTransfer.setData(NODE_MIME, node.id);
                 event.dataTransfer.effectAllowed = "move";
+                // The panel keeps which row is being dragged, because the
+                // data itself is sealed until the drop: dragover may read the
+                // types but not the id, and the id is what says whether a
+                // row may take it.
+                handlers.onDragBegin(node);
               }
             : undefined
         }
+        onDragEnd={canDrag ? () => handlers.onDragEnd() : undefined}
         onDragOver={
           takesDrop
             ? (event: DragEvent) => {
                 // Only for a drag carrying one of our rows. Without the type
                 // check the heading would light up for a file dragged in from
-                // the desktop, which it has nothing to do with.
+                // the desktop, which it has nothing to do with. And only for
+                // a row it may take: a folder over its own contents gets no
+                // light and no drop.
                 if (!event.dataTransfer.types.includes(NODE_MIME)) return;
+                if (!handlers.mayDrop(node.id)) return;
                 // preventDefault is what makes an element a drop target at all
                 // — the default is to refuse.
                 event.preventDefault();
@@ -422,6 +514,7 @@ const LayerRow = memo(function LayerRowBody({
                 const dragged = event.dataTransfer.getData(NODE_MIME);
                 setOver(false);
                 if (!dragged || dragged === node.id) return;
+                if (handlers.canDrop && !handlers.canDrop(dragged, node.id)) return;
                 event.preventDefault();
                 onDropNode(dragged, node.id);
               }
@@ -561,7 +654,8 @@ const LayerRow = memo(function LayerRowBody({
  * is reached by Tab twice: once for whether it shows, once for picking it.
  * A row that can be gone to, renamed, closed or deleted has a right-click
  * menu saying so; "Rename", like a double-click on the name, turns the name
- * into a field where it stands.
+ * into a field where it stands. A panel that can grow folders offers "New
+ * folder" on every row and on its empty space besides.
  *
  * The dock section owns the header, collapse control, scrolling and hidden count.
  */
@@ -581,15 +675,37 @@ export function LayersPanel({
   onSelect,
   onActivate,
   onRename,
+  onNewFolder,
+  canDrop,
+  renameRequest = null,
 }: Props): JSX.Element {
-  // The one open menu: which row, and where. Owned here rather than per row so
-  // there is only ever one, and so a row can be redrawn — or drop out of the
-  // tree — without taking a menu's state with it.
-  const [menu, setMenu] = useState<{ node: LayerNode; at: { x: number; y: number } } | null>(null);
+  // The one open menu: which row — or none, for the panel's empty space —
+  // and where; and whether it is the row's own menu or the list of places
+  // "Move to…" opens onto. Owned here rather than per row so there is only
+  // ever one, and so a row can be redrawn — or drop out of the tree — without
+  // taking a menu's state with it.
+  const [menu, setMenu] = useState<{
+    node: LayerNode | null;
+    at: { x: number; y: number };
+    move?: boolean;
+  } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  // Where the last menu opened, for the list "Move to…" reopens in its place
+  // — the menu has already put itself away by the time the pick is answered.
+  const menuAt = useRef({ x: 0, y: 0 });
+  // Which row is being dragged, while one is. A ref rather than state: it is
+  // read inside dragover, which fires many times a second, and nothing is
+  // drawn from it — the row under the pointer draws its own light.
+  const dragging = useRef<string | null>(null);
   // The one row being renamed, by id, for the same reasons: one field at a
   // time, and a field that outlives a redraw of its row.
   const [renamingId, setRenamingId] = useState<string | null>(null);
+  // Asked for from outside — a folder just made opens with its name ready to
+  // type over. Answered on the counter, not the id, so the same row can be
+  // asked for again after the field has been closed.
+  useEffect(() => {
+    if (renameRequest) setRenamingId(renameRequest.id);
+  }, [renameRequest]);
   // The app writes these inline — a fresh function every render — and a fresh
   // function would redraw every memoized row. So the rows get stable wrappers
   // instead, rebuilt only when a callback appears or disappears (which is what
@@ -604,9 +720,24 @@ export function LayersPanel({
     onSelect,
     onActivate,
     onRename,
-    onMenu: (node: LayerNode, at: { x: number; y: number }) => setMenu({ node, at }),
+    onNewFolder,
+    canDrop,
+    onMenu: (node: LayerNode, at: { x: number; y: number }) => {
+      menuAt.current = at;
+      setMenu({ node, at });
+    },
     onBeginRename: (node: LayerNode) => setRenamingId(node.id),
     onEndRename: () => setRenamingId(null),
+    // Reopened where the row's menu was, as the list of places it can go.
+    onMoveMenu: (node: LayerNode) => setMenu({ node, at: menuAt.current, move: true }),
+    onDragBegin: (node: LayerNode) => {
+      dragging.current = node.id;
+    },
+    onDragEnd: () => {
+      dragging.current = null;
+    },
+    mayDrop: (targetId: string) =>
+      canDrop ? dragging.current !== null && canDrop(dragging.current, targetId) : true,
   });
   const handlers = useMemo<RowHandlers>(() => ({ ...stable, removeLabel }), [stable, removeLabel]);
   // One object while none of the four has moved, so a render of the app that
@@ -618,20 +749,51 @@ export function LayersPanel({
   );
   return (
     <>
-      <ul className="layers-tree" id={`${id}-tree`} aria-label={title}>
-        {tree.map((node) => (
-          <LayerRow key={node.id} {...rowPropsFor(node, 1, branch, handlers)} />
-        ))}
-      </ul>
-      {menu && (
+      {/* The shell fills whatever of the section the rows do not, so a
+          right-click on the empty space under the last row is a right-click
+          on the panel — Earth's "add a folder here" — and not on nothing. A
+          row's own right-click never reaches it (see the row). */}
+      <div
+        className="layers-tree-shell"
+        onContextMenu={
+          onNewFolder
+            ? (event: MouseEvent) => {
+                event.preventDefault();
+                const at = { x: event.clientX, y: event.clientY };
+                menuAt.current = at;
+                setMenu({ node: null, at });
+              }
+            : undefined
+        }
+      >
+        <ul className="layers-tree" id={`${id}-tree`} aria-label={title}>
+          {tree.map((node) => (
+            <LayerRow key={node.id} {...rowPropsFor(node, 1, branch, handlers)} />
+          ))}
+        </ul>
+      </div>
+      {menu && menu.move && menu.node ? (
+        // Keyed apart from the row's own menu, so the list mounts afresh —
+        // measured for its own height and clamped to the window, with the
+        // focus on its first entry.
         <RowMenu
+          key="move"
           at={menu.at}
-          title={rowName(menu.node)}
+          title={`Move ${rowName(menu.node)} to…`}
           icon={menu.node.icon}
+          items={moveTargetsFor(tree, menu.node, handlers, canDrop)}
+          onClose={closeMenu}
+        />
+      ) : menu ? (
+        <RowMenu
+          key="row"
+          at={menu.at}
+          title={menu.node ? rowName(menu.node) : title}
+          icon={menu.node?.icon}
           items={menuItemsFor(menu.node, handlers)}
           onClose={closeMenu}
         />
-      )}
+      ) : null}
     </>
   );
 }

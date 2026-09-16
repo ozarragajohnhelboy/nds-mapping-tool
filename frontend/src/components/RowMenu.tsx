@@ -7,6 +7,9 @@ export interface RowMenuItem {
   label: string;
   /** Drawn in the warning colour — it takes something away. */
   danger?: boolean;
+  /** How far in to draw it, in steps — a list of folders keeping their
+   *  nesting, so "North" reads as inside "Site A" here as in the tree. */
+  indent?: number;
   onPick: () => void;
 }
 
@@ -111,12 +114,15 @@ export function RowMenu({ at, title, icon, items, onClose }: Props): JSX.Element
         {icon}
         <span className="map-menu-name">{title}</span>
       </div>
-      {items.map((item) => (
+      {items.map((item, index) => (
         <button
-          key={item.label}
+          // By position as well as label: a list of folders can hold two
+          // called the same thing, and they are two different places to go.
+          key={`${index}:${item.label}`}
           type="button"
           role="menuitem"
           className={`map-menu-item ${item.danger ? "is-danger" : ""}`}
+          style={item.indent ? { paddingLeft: 9 + item.indent * 14 } : undefined}
           onClick={() => {
             onClose();
             item.onPick();

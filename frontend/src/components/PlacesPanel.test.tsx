@@ -1,10 +1,20 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PlacesPanel } from "./PlacesPanel";
-import { EMPTY_PLACE_DOC, MINE_LAYER, placeFileId, placeItemId, placesTree, PLACE_ROOT } from "../places";
-import type { PlaceDoc, PlaceFile, PlaceHome } from "../places";
+import {
+  canFileRow,
+  EMPTY_PLACE_DOC,
+  EMPTY_SHELF,
+  MINE_LAYER,
+  placeFileId,
+  placeFolderId,
+  placeItemId,
+  placesTree,
+  PLACE_ROOT,
+} from "../places";
+import type { PlaceContainer, PlaceDoc, PlaceFile, PlaceFolder, PlaceHome, PlaceShelf } from "../places";
 import { toggleLayer } from "../layers";
 import type { LayerNode, LayerState } from "../layers";
 import { newPath, newPin } from "../types";
@@ -26,6 +36,9 @@ function docOf(files: ReturnType<typeof opened>[], loose: PlaceDoc = EMPTY_PLACE
   return { ...loose, pins: [...loose.pins, ...files.map((entry) => entry.pin)] };
 }
 
+/** A file, as somewhere an item can be filed — see places.PlaceContainer. */
+const inFile = (id: string): PlaceContainer => ({ type: "file", id });
+
 const ICONS = {
   folder: () => undefined,
   file: () => undefined,
@@ -45,6 +58,7 @@ const ICONS = {
 function Harness({
   files = [],
   doc,
+  folders = [],
   selectedId = null,
   onRemove = () => {},
   onDelete = () => {},
@@ -52,9 +66,12 @@ function Harness({
   onSelect = () => {},
   onActivate = () => {},
   onRename = () => {},
+  onNewFolder = () => {},
+  renameRequest = null,
 }: {
   files?: ReturnType<typeof opened>[];
   doc?: PlaceDoc;
+  folders?: PlaceFolder[];
   selectedId?: string | null;
   onRemove?: (node: LayerNode) => void;
   onDelete?: (node: LayerNode) => void;
@@ -62,16 +79,15 @@ function Harness({
   onSelect?: (node: LayerNode) => void;
   onActivate?: (node: LayerNode) => void;
   onRename?: (node: LayerNode, name: string) => void;
+  onNewFolder?: (node: LayerNode | null) => void;
+  renameRequest?: { id: string; signal: number } | null;
 }) {
   const [state, setState] = useState<LayerState>({});
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const shelf: PlaceShelf = { ...EMPTY_SHELF, files: files.map((entry) => entry.file), folders };
   return (
     <PlacesPanel
-      tree={placesTree(
-        files.map((entry) => entry.file),
-        doc ?? docOf(files),
-        ICONS,
-      )}
+      tree={placesTree(shelf, doc ?? docOf(files), ICONS)}
       state={state}
       collapsed={collapsed}
       onToggle={(node) => setState((was) => toggleLayer(node, was))}
@@ -85,10 +101,13 @@ function Harness({
       onRemove={onRemove}
       onDelete={onDelete}
       onDropNode={onDropNode}
+      canDrop={(draggedId, targetId) => canFileRow(shelf, draggedId, targetId)}
       selectedId={selectedId}
       onSelect={onSelect}
       onActivate={onActivate}
       onRename={onRename}
+      onNewFolder={onNewFolder}
+      renameRequest={renameRequest}
     />
   );
 }
@@ -203,7 +222,7 @@ describe("item rows", () => {
     await expand("Pin");
     await user.click(pick("TMC-001"));
     expect(onSelect).toHaveBeenCalledWith(
-      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+      expect.objectContaining({ id: placeItemId(inFile(a.file.id), "pins", a.pin.id) }),
     );
   });
 
@@ -216,7 +235,7 @@ describe("item rows", () => {
     fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
     await user.click(screen.getByRole("menuitem", { name: "Go to" }));
     expect(onActivate).toHaveBeenCalledWith(
-      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+      expect.objectContaining({ id: placeItemId(inFile(a.file.id), "pins", a.pin.id) }),
     );
   });
 
@@ -234,7 +253,7 @@ describe("item rows", () => {
   it("lights the picked row, and only that one", async () => {
     const a = opened("a.kmz", "id-a");
     const b = opened("b.kmz", "id-b");
-    render(<Harness files={[a, b]} selectedId={placeItemId(b.file, "pins", b.pin.id)} />);
+    render(<Harness files={[a, b]} selectedId={placeItemId(inFile(b.file.id), "pins", b.pin.id)} />);
     // Both files hold one pin, so both groups are called "Pin" — and the pins
     // are numbered across the whole map, so the second file's is TMC-002.
     for (const button of screen.getAllByRole("button", { name: "Expand Pin" })) {
@@ -439,14 +458,17 @@ describe("picking a folder or a file", () => {
     expect(screen.getByRole("button", { name: "Pin (1)" })).toHaveAttribute("aria-current", "true");
   });
 
-  it("gives the headings no name to pick — they toggle, as they always did", async () => {
+  it("picks a heading from its name — a new folder goes in the picked one — and leaves its box to the branch", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
     render(<Harness files={[opened("a.kmz")]} onSelect={onSelect} />);
-    expect(screen.queryByRole("button", { name: "My Places" })).not.toBeInTheDocument();
-    await user.click(screen.getByText("Temporary Places"));
+    await user.click(screen.getByRole("button", { name: "Temporary Places" }));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: PLACE_ROOT.temporary }));
+    expect(box("Temporary Places")).toBeChecked();
+
+    await user.click(box("Temporary Places"));
     expect(box("Temporary Places")).not.toBeChecked();
-    expect(onSelect).not.toHaveBeenCalled();
+    expect(box("a.kmz")).not.toBeChecked();
   });
 });
 
@@ -469,14 +491,14 @@ describe("a row's menu", () => {
 
     fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
     expect(onSelect).toHaveBeenCalledWith(
-      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+      expect.objectContaining({ id: placeItemId(inFile(a.file.id), "pins", a.pin.id) }),
     );
     expect(menu()).toHaveAccessibleName("TMC-001");
     expect(screen.queryByRole("menuitem", { name: "Close" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("menuitem", { name: "Delete" }));
     expect(onDelete).toHaveBeenCalledWith(
-      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+      expect.objectContaining({ id: placeItemId(inFile(a.file.id), "pins", a.pin.id) }),
     );
     // Picked, the menu is put away.
     expect(menu()).not.toBeInTheDocument();
@@ -507,11 +529,14 @@ describe("a row's menu", () => {
     expect(onDelete).not.toHaveBeenCalled();
   });
 
-  it("opens nothing on the two headings", () => {
+  it("offers a heading nothing that takes anything away — a folder to make, and Go to", () => {
     render(<Harness files={[opened("a.kmz")]} />);
     fireEvent.contextMenu(row("My Places"), { clientX: 40, clientY: 40 });
-    fireEvent.contextMenu(row("Temporary Places"), { clientX: 40, clientY: 40 });
-    expect(menu()).not.toBeInTheDocument();
+    expect(menu()).toHaveAccessibleName("My Places");
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Go to",
+      "New folder",
+    ]);
   });
 
   it("is put away by Esc, leaving the row picked", async () => {
@@ -541,7 +566,7 @@ describe("the × on a row", () => {
     await expand("Pin");
     await user.click(screen.getByRole("button", { name: "Delete TMC-001" }));
     expect(onDelete).toHaveBeenCalledWith(
-      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+      expect.objectContaining({ id: placeItemId(inFile(a.file.id), "pins", a.pin.id) }),
     );
   });
 
@@ -590,11 +615,15 @@ describe("renaming a row", () => {
     render(<Harness files={[opened("a.kmz")]} />);
     await expand("Pin");
 
-    for (const target of [pick("TMC-001"), row("Pin"), row("a.kmz")]) {
+    // A group cannot be picked up, so it alone gets no "Move to…".
+    const expected: [HTMLElement, string[]][] = [
+      [pick("TMC-001"), ["Go to", "Rename", "New folder", "Move to…", "Delete"]],
+      [row("Pin"), ["Go to", "Rename", "New folder", "Delete"]],
+      [row("a.kmz"), ["Go to", "Rename", "New folder", "Move to…", "Close"]],
+    ];
+    for (const [target, items] of expected) {
       fireEvent.contextMenu(target, { clientX: 40, clientY: 40 });
-      const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
-      expect(items.slice(0, 2)).toEqual(["Go to", "Rename"]);
-      expect(items).toHaveLength(3);
+      expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(items);
       fireEvent.keyDown(window, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     }
@@ -628,7 +657,7 @@ describe("renaming a row", () => {
 
     expect(onRename).toHaveBeenCalledTimes(1);
     expect(onRename).toHaveBeenCalledWith(
-      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+      expect.objectContaining({ id: placeItemId(inFile(a.file.id), "pins", a.pin.id) }),
       "Creek Rd",
     );
     noField();
@@ -748,5 +777,279 @@ describe("renaming a row", () => {
     render(<Harness files={[a]} />);
     expect(box("Study points")).toHaveAccessibleName("Study points (1)");
     expect(screen.queryByRole("checkbox", { name: /^Pin \(/ })).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * The analyst's own folders — Earth's Add ▸ Folder. Where a new one goes is
+ * App's (places.folderPlacement); what these check is the panel's part: that
+ * "New folder" is offered on every row and on the empty space, that it hands
+ * back the row it was asked for on, that a folder is drawn nested with the
+ * tree's own triangle and checkbox, and that a row can be opened for naming
+ * from outside.
+ */
+describe("folders of the analyst's own", () => {
+  const folder = (
+    name: string,
+    id: string,
+    over: Partial<PlaceFolder> = {},
+  ): PlaceFolder => ({ id, name, home: "temporary", parentId: null, createdAt: 1, items: [], ...over });
+  const menuItem = (name: string) => screen.getByRole("menuitem", { name });
+
+  it("offers New folder on the panel's empty space, and hands back nothing to say so", async () => {
+    const user = userEvent.setup();
+    const onNewFolder = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onNewFolder={onNewFolder} />);
+
+    fireEvent.contextMenu(document.querySelector(".layers-tree-shell")!, { clientX: 40, clientY: 200 });
+    expect(screen.getByRole("menu")).toHaveAccessibleName("Places");
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["New folder"]);
+
+    await user.click(menuItem("New folder"));
+    expect(onNewFolder).toHaveBeenCalledWith(null);
+  });
+
+  it("hands back the row New folder was picked on", async () => {
+    const user = userEvent.setup();
+    const onNewFolder = vi.fn();
+    render(<Harness files={[opened("a.kmz", "id-a")]} onNewFolder={onNewFolder} />);
+
+    fireEvent.contextMenu(row("a.kmz"), { clientX: 40, clientY: 40 });
+    await user.click(menuItem("New folder"));
+    expect(onNewFolder).toHaveBeenCalledWith(expect.objectContaining({ id: placeFileId("id-a") }));
+  });
+
+  it("opens one menu for a right-click on a row, never the panel's as well", () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    fireEvent.contextMenu(row("a.kmz"), { clientX: 40, clientY: 40 });
+    expect(screen.getAllByRole("menu")).toHaveLength(1);
+    expect(screen.getByRole("menu")).toHaveAccessibleName("a.kmz (1)");
+  });
+
+  it("draws a folder under its heading, and its folders under it, each with the tree's triangle", async () => {
+    render(
+      <Harness
+        folders={[
+          folder("Site A", "a"),
+          folder("North", "n", { parentId: "a" }),
+          folder("Kept", "k", { home: "mine" }),
+        ]}
+      />,
+    );
+    const temporary = box("Temporary Places").closest(".layer-item") as HTMLElement;
+    const mine = box("My Places").closest(".layer-item") as HTMLElement;
+    expect(within(temporary).getByRole("checkbox", { name: "Site A" })).toBeInTheDocument();
+    expect(within(mine).getByRole("checkbox", { name: "Kept" })).toBeInTheDocument();
+    // Open to start, with its own folder inside it — one level further in.
+    expect(within(temporary).getByRole("checkbox", { name: "North" })).toBeInTheDocument();
+    expect(row("North").style.getPropertyValue("--layer-depth")).toBe("3");
+    expect(row("Site A").style.getPropertyValue("--layer-depth")).toBe("2");
+    await userEvent.click(screen.getByRole("button", { name: "Collapse Site A" }));
+    expect(screen.queryByRole("checkbox", { name: "North" })).not.toBeInTheDocument();
+    // An empty folder has no triangle: there is nothing to unroll.
+    expect(screen.queryByRole("button", { name: /^(Expand|Collapse) Kept$/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Kept" })).toBeInTheDocument();
+  });
+
+  it("switches a folder's folders off from its own box, and shows the in-between state", async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        folders={[
+          folder("Site A", "a"),
+          folder("North", "n", { parentId: "a" }),
+          folder("South", "s", { parentId: "a" }),
+        ]}
+      />,
+    );
+    await user.click(box("Site A"));
+    expect(box("North")).not.toBeChecked();
+    expect(box("South")).not.toBeChecked();
+
+    await user.click(box("North"));
+    expect(box("Site A")).toBePartiallyChecked();
+    expect(box("Temporary Places")).toBePartiallyChecked();
+  });
+
+  it("lets a folder be picked, renamed, given a folder and deleted from its menu", async () => {
+    const onSelect = vi.fn();
+    render(<Harness folders={[folder("Site A", "a")]} onSelect={onSelect} />);
+    fireEvent.contextMenu(row("Site A"), { clientX: 40, clientY: 40 });
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: placeFolderId("a") }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Go to",
+      "Rename",
+      "New folder",
+      "Move to…",
+      "Delete",
+    ]);
+    expect(screen.getByRole("button", { name: "Delete Site A" })).toBeInTheDocument();
+  });
+
+  it("opens a row's name for typing when asked to from outside", () => {
+    const { rerender } = render(<Harness folders={[folder("Untitled Folder", "a")]} />);
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+
+    rerender(
+      <Harness
+        folders={[folder("Untitled Folder", "a")]}
+        renameRequest={{ id: placeFolderId("a"), signal: 1 }}
+      />,
+    );
+    const field = screen.getByRole("textbox", { name: "Rename Untitled Folder" }) as HTMLInputElement;
+    expect(field).toHaveFocus();
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, "Untitled Folder".length]);
+  });
+});
+
+/**
+ * Dragging any row into any folder — Earth's gesture for filing. What a
+ * landing does to the document is App's (places.fileRowInto); what these
+ * check is the panel's part: which rows can be picked up, which light up
+ * under which drags, which refuse, and that the drop hands back both ends —
+ * from a drag, or from the "Move to…" list for whoever cannot drag.
+ */
+describe("dragging a row into a folder", () => {
+  const folder = (name: string, id: string, over: Partial<PlaceFolder> = {}): PlaceFolder => ({
+    id,
+    name,
+    home: "temporary",
+    parentId: null,
+    createdAt: 1,
+    items: [],
+    ...over,
+  });
+  /** Pick a row up and hold it over another. */
+  const dragOver = (from: HTMLElement, to: HTMLElement) => {
+    const data = transfer();
+    fireEvent.dragStart(from, { dataTransfer: data });
+    fireEvent.dragOver(to, { dataTransfer: data });
+    return data;
+  };
+  const drop = (from: HTMLElement, to: HTMLElement) => {
+    const data = dragOver(from, to);
+    fireEvent.drop(to, { dataTransfer: data });
+  };
+
+  it("lets an item row be picked up, and never a group's", async () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    await expand("Pin");
+    expect(pick("TMC-001").closest(".layer-row")).toHaveAttribute("draggable", "true");
+    expect(row("Pin")).not.toHaveAttribute("draggable");
+  });
+
+  it("lights a folder up under an item, and hands back both ends of the drop", async () => {
+    const onDropNode = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} folders={[folder("Site A", "f")]} onDropNode={onDropNode} />);
+    await expand("Pin");
+    const item = pick("TMC-001").closest(".layer-row") as HTMLElement;
+
+    dragOver(item, row("Site A"));
+    expect(row("Site A")).toHaveClass("is-drop-over");
+    drop(item, row("Site A"));
+    expect(onDropNode).toHaveBeenCalledWith(
+      placeItemId(inFile("id-a"), "pins", a.pin.id),
+      placeFolderId("f"),
+    );
+  });
+
+  it("lets an item land on a file, and a file or a folder on a heading", async () => {
+    const onDropNode = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    const b = opened("b.kmz", "id-b");
+    render(<Harness files={[a, b]} folders={[folder("Site A", "f")]} onDropNode={onDropNode} />);
+    for (const button of screen.getAllByRole("button", { name: "Expand Pin" })) {
+      await userEvent.click(button);
+    }
+    drop(pick("TMC-001").closest(".layer-row") as HTMLElement, row("b.kmz"));
+    drop(row("Site A"), row("My Places"));
+    drop(row("a.kmz"), row("My Places"));
+    expect(onDropNode.mock.calls).toEqual([
+      [placeItemId(inFile("id-a"), "pins", a.pin.id), placeFileId("id-b")],
+      [placeFolderId("f"), PLACE_ROOT.mine],
+      [placeFileId("id-a"), PLACE_ROOT.mine],
+    ]);
+  });
+
+  it("neither lights up nor takes a drop an item row is under — an item is not a place", async () => {
+    const onDropNode = vi.fn();
+    const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
+    const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} onDropNode={onDropNode} />);
+    await expand("Pins");
+    const from = pick("TMC-001").closest(".layer-row") as HTMLElement;
+    const to = pick("TMC-002").closest(".layer-row") as HTMLElement;
+
+    drop(from, to);
+    expect(to).not.toHaveClass("is-drop-over");
+    expect(onDropNode).not.toHaveBeenCalled();
+  });
+
+  it("refuses a folder dropped into itself or into its own folders, and a file onto a file", async () => {
+    const onDropNode = vi.fn();
+    render(
+      <Harness
+        files={[opened("a.kmz", "id-a"), opened("b.kmz", "id-b")]}
+        folders={[folder("Site A", "f"), folder("North", "n", { parentId: "f" })]}
+        onDropNode={onDropNode}
+      />,
+    );
+    drop(row("Site A"), row("North"));
+    expect(row("North")).not.toHaveClass("is-drop-over");
+    drop(row("Site A"), row("Site A"));
+    drop(row("a.kmz"), row("b.kmz"));
+    expect(row("b.kmz")).not.toHaveClass("is-drop-over");
+    expect(onDropNode).not.toHaveBeenCalled();
+  });
+
+  it("offers Move to… in a row's menu, listing every place the row could be dropped, as the tree lists them", async () => {
+    const user = userEvent.setup();
+    const onDropNode = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(
+      <Harness
+        files={[a]}
+        folders={[folder("Site A", "f"), folder("North", "n", { parentId: "f" })]}
+        onDropNode={onDropNode}
+      />,
+    );
+    await expand("Pin");
+
+    fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
+    await user.click(screen.getByRole("menuitem", { name: "Move to…" }));
+
+    expect(screen.getByRole("menu")).toHaveAccessibleName("Move TMC-001 to…");
+    const places = screen.getAllByRole("menuitem");
+    expect(places.map((item) => item.textContent)).toEqual([
+      "My Places",
+      "Temporary Places",
+      "a.kmz (1)",
+      "Site A",
+      "North",
+    ]);
+    // Nested as the tree nests them: North one step further in than Site A.
+    expect(parseFloat(places[4].style.paddingLeft)).toBeGreaterThan(parseFloat(places[3].style.paddingLeft));
+
+    await user.click(screen.getByRole("menuitem", { name: "North" }));
+    expect(onDropNode).toHaveBeenCalledWith(placeItemId(inFile("id-a"), "pins", a.pin.id), placeFolderId("n"));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("lists for a folder only where it may go — never itself, its own folders, or a file", async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        files={[opened("a.kmz", "id-a")]}
+        folders={[folder("Site A", "f"), folder("North", "n", { parentId: "f" }), folder("Other", "o")]}
+      />,
+    );
+    fireEvent.contextMenu(row("Site A"), { clientX: 40, clientY: 40 });
+    await user.click(screen.getByRole("menuitem", { name: "Move to…" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "My Places",
+      "Temporary Places",
+      "Other",
+    ]);
   });
 });

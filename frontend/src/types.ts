@@ -604,6 +604,20 @@ export interface MyPlacesDocument {
   /** What the loose groups under My Places have been renamed to, by kind —
    *  the document's own folders, kept the way a file keeps its own. */
   folderNames: FolderNames;
+  /** The folders the analyst made under My Places, nesting and all. */
+  folders: MyPlacesFolder[];
+}
+
+/** One kept folder, as the server stores it. Mirrors places.PlaceFolder minus
+ *  `home`, which is implied the way a file's is. */
+export interface MyPlacesFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+  createdAt: number;
+  /** Client ids of the items filed in it. */
+  items?: string[];
+  folderNames?: FolderNames;
 }
 
 /** One kept file row, as the server stores it. Mirrors places.PlaceFile minus
@@ -614,6 +628,8 @@ export interface MyPlacesFile {
   openedAt: number;
   items: string[];
   folderNames?: FolderNames;
+  /** The folder it was dragged into, if any. */
+  parentId?: string | null;
 }
 
 /** What GET /api/my-places answers. See `saved` — it is not the same question
