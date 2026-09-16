@@ -12,8 +12,10 @@ import {
   saveMyPlaces,
 } from "./api";
 import {
+  EMPTY_DOC,
   useMapHistory,
   withCameras,
+  withFiles,
   withIcons,
   withPaths,
   withPins,
@@ -115,8 +117,10 @@ import {
   BASE_LAYER,
   DEFAULT_LAYERS,
   expandTo,
+  findNode,
   hiddenCount,
   LAYER_GROUP,
+  leafIds,
   toggleLayer,
 } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
@@ -124,12 +128,15 @@ import {
   clearTemporary,
   describeFile,
   exportScopes,
+  fileItems,
   hiddenItemIds,
   isPlaceKeyOf,
   loadTemporary,
+  looseItems,
   moveFileHome,
   newPlaceId,
   placeFileId,
+  placeGroupOfNode,
   placeItemNodeId,
   placeItemOfNode,
   placesTree,
@@ -138,7 +145,7 @@ import {
   saveTemporary,
   scopeContents,
 } from "./places";
-import type { PlaceDoc, PlaceFile, PlaceHome } from "./places";
+import type { PlaceDoc, PlaceFile, PlaceHome, PlaceKind } from "./places";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { DirectionsPanel } from "./components/DirectionsPanel";
 import { LayersPanel } from "./components/LayersPanel";
@@ -295,6 +302,14 @@ const PLACE_TREE_ICONS = {
   cameras: () => <IconCamera size={13} />,
   icons: () => <IconSticker size={13} />,
   routes: () => <IconPath size={13} />,
+};
+
+/** Whether a Places row stands for something the map itself can pick — every
+ *  item but a route, whose line is unclickable scaffolding. A folder or a
+ *  file is picked in the panel alone. */
+const isMapPickableRow = (nodeId: string): boolean => {
+  const kind = placeItemOfNode(nodeId)?.kind;
+  return kind !== undefined && kind !== "routes";
 };
 
 const IDLE_UPLOAD: UploadState = {
@@ -663,6 +678,53 @@ export function markRoutePinMoved(routes: MapRoute[], pinId: string): MapRoute[]
   return next;
 }
 
+/**
+ * The document without these items, whatever kinds they are — the one edit
+ * behind deleting a folder of them from the Places panel and closing a file.
+ *
+ * The rules are the single deletes' rules, applied together: a route goes
+ * whole, taking the ATR pins standing on it (see deleteRoute); the run of
+ * numbers closes up behind every pin that went, one type at a time (see
+ * deletePin); and a route left standing that held one of those pins loses
+ * that stop and re-spaces the rest. Done as one pass so the numbering is
+ * closed once, over everything that went, rather than once per item with the
+ * pins in between shuffling through numbers nobody saw.
+ *
+ * Hands the document straight back when none of the ids is in it, which is
+ * what tells `commit` there is no step to record. Files are not touched here:
+ * a folder of items is not a file, and closing a file is its own step.
+ */
+export function withoutItems(doc: MapDoc, ids: ReadonlySet<string>): MapDoc {
+  const routesGoing = doc.routes.filter((route) => ids.has(route.id));
+  const pinsGoing = new Set([
+    ...ids,
+    ...routesGoing.flatMap((route) => route.stops.map((stop) => stop.pinId)),
+  ]);
+  const drop = <T extends { id: string }>(items: T[], going: ReadonlySet<string>): T[] =>
+    items.some((item) => going.has(item.id)) ? items.filter((item) => !going.has(item.id)) : items;
+
+  const gone = doc.pins.filter((pin) => pinsGoing.has(pin.id));
+  let next = withPins(
+    doc,
+    gone.length > 0
+      ? closeSeqGaps(drop(doc.pins, pinsGoing), [...new Set(gone.map((pin) => pin.type))])
+      : doc.pins,
+  );
+  next = withPolygons(next, drop(next.polygons, ids));
+  next = withPaths(next, drop(next.paths, ids));
+  next = withCameras(next, drop(next.cameras, ids));
+  next = withIcons(next, drop(next.icons, ids));
+  next = withRoutes(next, drop(next.routes, ids));
+  for (const route of next.routes) {
+    if (!route.stops.some((stop) => pinsGoing.has(stop.pinId))) continue;
+    next = reshapeRoute(next, route.id, (standing) => ({
+      ...standing,
+      stops: standing.stops.filter((stop) => !pinsGoing.has(stop.pinId)),
+    }));
+  }
+  return next;
+}
+
 /** How far a dot has to actually move before its route is worth driving again.
  *  Under this a "drag" is a slip on the way to a click, and re-driving would
  *  spend a request swapping the line for the same line. */
@@ -794,11 +856,24 @@ export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configError, setConfigError] = useState("");
 
-  // The pins, the areas, the cameras and the region, held together as one
-  // document so that every edit to them is a step the undo control can walk
-  // back. Anything that changes them goes through `commit` (see history.ts)
-  // rather than a setter.
-  const { doc, commit, updateQuietly, undo, redo, undoLabel, redoLabel } = useMapHistory();
+  // Temporary Places from the last session in this browser: the files that
+  // were open, what they brought, and the state of their checkboxes. Read
+  // once, on mount — `useState(loadTemporary)` rather than
+  // `useState(loadTemporary())`, which would re-read storage and re-parse
+  // every file on every render for a value React would throw away each time.
+  const [restoredTemporary] = useState(loadTemporary);
+  // The pins, the areas, the cameras, the opened files and the region, held
+  // together as one document so that every edit to them is a step the undo
+  // control can walk back. Anything that changes them goes through `commit`
+  // (see history.ts) rather than a setter. It starts as what Temporary Places
+  // held last time — files and contents together, since a file row restored
+  // without its contents is a folder over nothing — and My Places is added to
+  // it once the server has answered (see below).
+  const { doc, commit, updateQuietly, undo, redo, undoLabel, redoLabel } = useMapHistory({
+    ...EMPTY_DOC,
+    ...restoredTemporary.contents,
+    files: restoredTemporary.files,
+  });
   const { pins, polygons, paths, cameras, icons, routes, region } = doc;
   // What is picked out on the map, and so what Delete/Backspace acts on. Only
   // ever one of the three at a time — clicking any of them drops the others —
@@ -858,16 +933,12 @@ export default function App() {
 
   // ── Places: the files somebody has opened, and what is showing ──────
   //
-  // Read back from the last session on the very first render, which is the
-  // whole of "the panel remembers what you opened": the files and the state of
-  // their checkboxes come back together, so a row that was unticked comes back
-  // unticked rather than springing onto the map. See places.ts.
-  // `useState(loadTemporary)` rather than `useState(loadTemporary())`: passed
-  // as the initializer it is called once, on mount. Called inline it would
-  // re-read storage and re-parse every file on every render of the app, for a
-  // value React would throw away each time.
-  const [restoredTemporary] = useState(loadTemporary);
-  const [placeFiles, setPlaceFiles] = useState<PlaceFile[]>(restoredTemporary.files);
+  // The files themselves are in the document (see MapDoc.files), read back
+  // from the last session together with their contents when the history is
+  // seeded above. What is kept here is the state of their checkboxes, restored
+  // alongside so a row that was unticked comes back unticked rather than
+  // springing onto the map. See places.ts.
+  const placeFiles = doc.files;
   const [placeVis, setPlaceVis] = useState<LayerState>(restoredTemporary.visibility);
   // Both headings open, and every file under them. There are only ever two
   // headings and a handful of files beneath, so nothing is gained by hiding
@@ -953,7 +1024,7 @@ export default function App() {
   const placesRowsRef = useRef(placesRows);
   placesRowsRef.current = placesRows;
   /**
-   * The picked item's row in the Places tree, or null.
+   * The map's pick, as a row of the Places tree — or null.
    *
    * Whatever the map has picked — a pin, an area, a path, a camera, an icon;
    * only ever one of them, see selectOnly — named by the row that stands for
@@ -968,7 +1039,38 @@ export default function App() {
     (selectedCameraId && placeItemNodeId(placeFiles, "cameras", selectedCameraId)) ||
     (selectedIconId && placeItemNodeId(placeFiles, "icons", selectedIconId)) ||
     null;
-  // Unroll the groups over the picked row, so the row the panel lights up is
+  /**
+   * The picked row of the Places tree, by row id — what the panel lights up,
+   * and what Delete acts on when the map has nothing picked.
+   *
+   * Its own state rather than the map's pick read the other way, because the
+   * tree has rows the map cannot pick: a route, a folder of pins, an opened
+   * file. Those are picked here alone. Where the map *can* pick the thing a
+   * row stands for, the two are kept in step below — a marker clicked on the
+   * map lights its row, a row clicked here picks its marker — so there is
+   * never a moment when the panel and the map disagree about which pin is
+   * meant.
+   */
+  const [placesPick, setPlacesPick] = useState<string | null>(null);
+  // The map's pick leads. A marker picked on the map lights its row; a pick
+  // the map has dropped — Esc, a click on the ground, the item deleted — takes
+  // its row's light with it. A row the map never held is not the map's to
+  // drop: a folder picked in the panel stays picked through a click on the
+  // ground.
+  useEffect(() => {
+    if (placeSelectedId) {
+      setPlacesPick(placeSelectedId);
+      return;
+    }
+    setPlacesPick((was) => (was && isMapPickableRow(was) ? null : was));
+  }, [placeSelectedId]);
+  // A row that has gone from the tree — its item deleted, its folder emptied,
+  // its file closed — cannot stay picked. Cleared rather than moved on: what
+  // is picked next is the analyst's to say.
+  useEffect(() => {
+    if (placesPick && !findNode(placesRows, placesPick)) setPlacesPick(null);
+  }, [placesRows, placesPick]);
+  // Unroll the groups over the map's pick, so the row the panel lights up is
   // one that is actually on screen — Earth opens the branch a picked placemark
   // sits in rather than leaving it shut with the highlight somewhere inside.
   // Answers the pick alone: a group the analyst rolls up afterwards stays
@@ -977,6 +1079,10 @@ export default function App() {
     if (!placeSelectedId) return;
     setCollapsedPlaces((was) => expandTo(placesRowsRef.current, placeSelectedId, was));
   }, [placeSelectedId]);
+  // Deletes whatever row is picked in the Places panel. Filled in below, once
+  // the deletes it dispatches to exist; reached through a ref so the key
+  // handler can sit above the early return on config.
+  const deletePlacePickRef = useRef<() => void>(() => {});
   const [pricingMap, setPricingMap] = useState<ReferenceLayer | null>(null);
   const [pricingMapState, setPricingMapState] = useState<"idle" | "loading" | "missing" | "error">(
     "idle",
@@ -1258,12 +1364,14 @@ export default function App() {
             cameras: [...d.cameras, ...restored.cameras.map(withRestoredId)],
             icons: [...d.icons, ...restored.icons.map(withRestoredId)],
             routes: [...d.routes, ...restored.routes.map(withRestoredId)],
+            // The kept files, as folders over the items above. Everything in
+            // this document is under My Places, which is what `home` says.
+            files: [
+              ...d.files,
+              ...restored.files.map((file) => ({ ...file, home: "mine" as const })),
+            ],
             region: restored.region || d.region,
           }));
-          setPlaceFiles((was) => [
-            ...was,
-            ...restored.files.map((file) => ({ ...file, home: "mine" as const })),
-          ]);
           setPanelOpen(restored.pins.length > 0);
         }
         myPlacesArmedRef.current = true;
@@ -1439,8 +1547,10 @@ export default function App() {
     // has to be listening whenever one is waiting — even with nothing picked
     // and no mode on, which is the ordinary state to be in between the two
     // right-clicks. (The menu itself swallows the first Esc while it is open,
-    // so one press closes the menu and the next abandons the drive.)
-    if (!anyMapMode && !anyMapSelection && !pendingEnd) return;
+    // so one press closes the menu and the next abandons the drive.) A row
+    // picked in the Places panel is dropped by the same key, so a folder
+    // picked there is let go of the way a marker is.
+    if (!anyMapMode && !anyMapSelection && !pendingEnd && !placesPick) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         // The ruler takes Esc in two steps, the way the tools menu does: the
@@ -1464,6 +1574,7 @@ export default function App() {
         setSelectedPathId(null);
         setSelectedCameraId(null);
         setSelectedIconId(null);
+        setPlacesPick(null);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1472,7 +1583,7 @@ export default function App() {
     // points it decides against are read through a ref, so the listener never
     // needs rebinding as a measurement grows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [anyMapMode, anyMapSelection, pendingEnd, rulerOpen]);
+  }, [anyMapMode, anyMapSelection, pendingEnd, rulerOpen, placesPick]);
 
   // Delete/Backspace removes what is picked on the map — the same gesture in
   // both directions, so nothing needs a button of its own. The work itself sits
@@ -1493,6 +1604,22 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [confirm, anyMapSelection]);
+
+  // The same key over a row picked in the Places panel that the map holds no
+  // pick for — a route, a folder of pins, an opened file. Bound only while the
+  // map has nothing picked, so a pin picked in both places is deleted once, by
+  // the handler above, and never twice.
+  useEffect(() => {
+    if (confirm || anyMapSelection || !placesPick) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      if (isTextEntry(event.target)) return;
+      event.preventDefault();
+      deletePlacePickRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirm, anyMapSelection, placesPick]);
 
   // Ctrl+Z walks the map back a step, Ctrl+Shift+Z (or Ctrl+Y, for the Windows
   // habit) forward again. Bound on the window, so the same guards the Delete
@@ -3347,11 +3474,11 @@ export default function App() {
             home: "temporary",
             items,
           };
-          setPlaceFiles((was) => [...was, opened]);
           if (items.length === 0) {
             // Still a row: the file opened, it simply holds nothing this map
             // can draw. Dropping it silently would look exactly like an upload
             // that failed, and would leave nothing to close.
+            commit(`opening ${file.name}`, (d) => withFiles(d, [...d.files, opened]));
             setUploadState({
               loaded: false,
               busy: false,
@@ -3361,6 +3488,8 @@ export default function App() {
             toast("info", `Opened ${file.name} — nothing in it this map can draw.`);
             continue;
           }
+          // The row and what it brought, in one step: undoing the open takes
+          // the folder away with its contents rather than leaving it empty.
           commit(`opening ${file.name}`, (d) => ({
             ...d,
             pins: [...d.pins, ...numberOnto(d.pins, newPins)],
@@ -3368,6 +3497,7 @@ export default function App() {
             paths: [...d.paths, ...newPaths],
             cameras: [...d.cameras, ...newCameras],
             icons: [...d.icons, ...newIcons],
+            files: [...d.files, opened],
           }));
           setFitItemIds(items);
           setFitItemsSignal((n) => n + 1);
@@ -3423,7 +3553,9 @@ export default function App() {
    *
    * Nothing about the contents moves, because nothing about the contents lives
    * in a heading. A file is a folder over the document, and dragging a folder
-   * does not disturb what is inside it.
+   * does not disturb what is inside it. It is a step in the history all the
+   * same: keeping a file is a decision, and Ctrl+Z is how a decision is
+   * taken back here.
    */
   const movePlaceFile = (draggedId: string, targetId: string) => {
     const home: PlaceHome | null =
@@ -3435,7 +3567,9 @@ export default function App() {
     if (!home) return;
     const file = placeFiles.find((entry) => placeFileId(entry.id) === draggedId);
     if (!file || file.home === home) return;
-    setPlaceFiles((was) => moveFileHome(was, file.id, home));
+    commit(home === "mine" ? `keeping ${file.name}` : `letting go of ${file.name}`, (d) =>
+      withFiles(d, moveFileHome(d.files, file.id, home)),
+    );
     toast(
       "success",
       home === "mine"
@@ -3445,8 +3579,8 @@ export default function App() {
   };
 
   /**
-   * An item's row clicked in the Places panel: pick it, the way clicking it on
-   * the map would.
+   * A row clicked in the Places panel: pick it, the way clicking it on the
+   * map would.
    *
    * A pin, a camera or an icon is picked on the map *and* has its card in
    * Location details brought into view and flashed — the same two things a
@@ -3454,11 +3588,16 @@ export default function App() {
    * from the map on what picking means. An area or a path is picked on the map
    * alone, having no card. A route is the other way round: the map cannot pick
    * one (its line is unclickable scaffolding), so its card is what a click
-   * reaches.
+   * reaches. A folder or a file is picked in the panel alone, and takes the
+   * map's pick away with it — one thing is picked at a time, wherever it is.
    */
-  const pickPlaceItem = (node: LayerNode) => {
+  const pickPlaceRow = (node: LayerNode) => {
+    setPlacesPick(node.id);
     const item = placeItemOfNode(node.id);
-    if (!item) return;
+    if (!item) {
+      clearMapSelection();
+      return;
+    }
     switch (item.kind) {
       case "pins":
         setPanelOpen(true);
@@ -3476,6 +3615,7 @@ export default function App() {
         selectIcon(item.id);
         return;
       case "routes":
+        clearMapSelection();
         setPanelOpen(true);
         setHighlightId(item.id);
         return;
@@ -3489,22 +3629,129 @@ export default function App() {
   };
 
   /**
-   * An item's row double-clicked: fly the map to it — Earth's gesture for
-   * "take me there".
+   * A row double-clicked: fly the map to it — Earth's gesture for "take me
+   * there".
    *
    * A point gets the pan-and-pulse a card click gives it; anything with an
-   * extent — an area, a path, a route's line — is framed instead, since a
-   * rooftop zoom onto one corner of a study area is not "there".
+   * extent — an area, a path, a route's line, a folder or a file of them —
+   * is framed instead, since a rooftop zoom onto one corner of a study area
+   * is not "there".
    */
-  const flyToPlaceItem = (node: LayerNode) => {
+  const flyToPlaceRow = (node: LayerNode) => {
     const item = placeItemOfNode(node.id);
-    if (!item) return;
-    if (item.kind === "pins" || item.kind === "cameras" || item.kind === "icons") {
+    if (item && (item.kind === "pins" || item.kind === "cameras" || item.kind === "icons")) {
       focusPin(item.id);
       return;
     }
-    setFitItemIds([item.id]);
+    // Everything under the row, whether it is one item or a folder of them.
+    const ids = leafIds(node).flatMap((id) => placeItemOfNode(id)?.id ?? []);
+    if (ids.length === 0) return;
+    setFitItemIds(ids);
     setFitItemsSignal((n) => n + 1);
+  };
+
+  /**
+   * "Delete" on an item's row: the same delete its card offers, by the same
+   * road, so the panel and Location details can never disagree on what
+   * deleting a thing means — a pin's run closes up behind it, a route takes
+   * its dots and its ATR pins with it, and each is one step for undo.
+   */
+  const deletePlaceItem = (item: { kind: PlaceKind; id: string }) => {
+    switch (item.kind) {
+      case "pins":
+        deletePin(item.id);
+        return;
+      case "routes":
+        deleteRoute(item.id);
+        return;
+      case "cameras":
+        deleteCameraFromList(item.id);
+        return;
+      case "icons":
+        deleteIconFromList(item.id);
+        return;
+      case "polygons": {
+        const name = polygons.find((p) => p.id === item.id)?.name ?? "the area";
+        removePolygon(item.id);
+        toast("info", `Deleted ${name}.`);
+        return;
+      }
+      case "paths": {
+        const name = paths.find((p) => p.id === item.id)?.name ?? "the path";
+        removePath(item.id);
+        toast("info", `Deleted ${name}.`);
+        return;
+      }
+    }
+  };
+
+  /**
+   * "Delete" on a folder's row: everything in it, after a word of
+   * confirmation that names what goes.
+   *
+   * One step, so undo puts the whole folder back at once — and it comes back
+   * where it was, since the folder is derived from the items and the file
+   * that brought them, neither of which the delete touches beyond the items
+   * themselves. An empty folder would go without asking, though the tree never
+   * draws one: a group with nothing in it is no row at all.
+   */
+  const deletePlaceGroup = (node: LayerNode, group: { kind: PlaceKind; fileId: string | null }) => {
+    const file = group.fileId ? placeFiles.find((entry) => entry.id === group.fileId) : undefined;
+    if (group.fileId && !file) return;
+    const items = file
+      ? fileItems(placeDoc, group.kind, file)
+      : looseItems(placeDoc, group.kind, placeFiles);
+    const ids = new Set(items.map((item) => item.id));
+    const words = PLACE_KINDS.find((entry) => entry.kind === group.kind)!;
+    const what = `${ids.size} ${(ids.size === 1 ? words.one : words.many).toLowerCase()}`;
+    const where = file ? `“${file.name}”` : "My Places";
+    const apply = () => {
+      commitPins(`deleting ${what} from ${file ? file.name : "My Places"}`, (d) =>
+        withoutItems(d, ids),
+      );
+      toast("info", `Deleted ${what} from ${where}.`);
+    };
+    if (ids.size === 0) {
+      apply();
+      return;
+    }
+    setConfirm({
+      title: `Delete ${what}?`,
+      message:
+        group.kind === "routes"
+          ? `Delete “${node.label}” and the ${what} under ${where}? Their dots, lines and the ATR pins standing on them come off the map. Undo will bring them back.`
+          : `Delete “${node.label}” and the ${what} under ${where}? They come off the map, the list and the export. Undo will bring them back.`,
+      confirmLabel: "Delete",
+      danger: true,
+      onConfirm: apply,
+    });
+  };
+
+  /**
+   * "Delete" from a row's menu, or the Delete key over a picked row.
+   *
+   * What it does depends on what the row is: an item is deleted the way its
+   * card deletes it, a folder asks first and then takes everything in it, and
+   * an opened file is *closed* — Earth's word for it, and the same road its ×
+   * takes, confirmation included. The two headings have no row here to reach:
+   * they are the panel's structure, not its contents.
+   */
+  const deletePlaceRow = (node: LayerNode) => {
+    const item = placeItemOfNode(node.id);
+    if (item) {
+      deletePlaceItem(item);
+      return;
+    }
+    const group = placeGroupOfNode(node.id);
+    if (group) {
+      deletePlaceGroup(node, group);
+      return;
+    }
+    if (node.removable) closePlaceFile(node);
+  };
+  deletePlacePickRef.current = () => {
+    const node = placesPick ? findNode(placesRows, placesPick) : null;
+    if (node) deletePlaceRow(node);
   };
 
   /**
@@ -3512,7 +3759,10 @@ export default function App() {
    *
    * Earth's own word, and the honest one — the file on disk is untouched, and
    * uploading it again brings the row straight back. Undoable, because the
-   * contents really are being deleted and somebody will drop the wrong one.
+   * contents really are being deleted and somebody will drop the wrong one:
+   * one step, taking the row and its contents together, so undo puts the
+   * folder back with everything in it rather than scattering the contents as
+   * loose work.
    */
   const closePlaceFile = (node: LayerNode) => {
     const file = placeFiles.find((entry) => placeFileId(entry.id) === node.id);
@@ -3528,16 +3778,9 @@ export default function App() {
       danger: true,
       onConfirm: () => {
         const going = new Set(file.items);
-        commit(`closing ${file.name}`, (d) => ({
-          ...d,
-          pins: d.pins.filter((item) => !going.has(item.id)),
-          polygons: d.polygons.filter((item) => !going.has(item.id)),
-          paths: d.paths.filter((item) => !going.has(item.id)),
-          cameras: d.cameras.filter((item) => !going.has(item.id)),
-          icons: d.icons.filter((item) => !going.has(item.id)),
-          routes: d.routes.filter((item) => !going.has(item.id)),
-        }));
-        setPlaceFiles((was) => was.filter((entry) => entry.id !== file.id));
+        commitPins(`closing ${file.name}`, (d) =>
+          withFiles(withoutItems(d, going), d.files.filter((entry) => entry.id !== file.id)),
+        );
         // Its checkboxes go with it, so a closed file leaves nothing of itself
         // behind to be restored against a row that no longer exists.
         setPlaceVis((was) =>
@@ -3652,19 +3895,22 @@ export default function App() {
         // listed, kept and let go. The row groups every pin the list placed,
         // so keeping it keeps the whole list and closing it takes the whole
         // list away — and a second list is a second row, not more loose pins.
-        setPlaceFiles((was) => [
-          ...was,
-          {
-            id: newPlaceId(),
-            name: file.name,
-            openedAt: Date.now(),
-            home: "temporary",
-            items: added.map((pin) => pin.id),
-          },
-        ]);
+        // Built out here rather than inside the commit, which has to stay pure
+        // to be replayable — the id comes from a random uuid.
+        const opened: PlaceFile = {
+          id: newPlaceId(),
+          name: file.name,
+          openedAt: Date.now(),
+          home: "temporary",
+          items: added.map((pin) => pin.id),
+        };
         commit(`adding ${added.length} location${added.length !== 1 ? "s" : ""}`, (d) => {
           let seq = nextSeq(d.pins, "TMC") - 1; // imported locations default to TMC
-          return { ...d, pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))] };
+          return {
+            ...d,
+            pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))],
+            files: [...d.files, opened],
+          };
         });
         setPanelOpen(true);
       }
@@ -3833,16 +4079,13 @@ export default function App() {
         // nowhere to appear. The row groups the routes it produced *and* the
         // ATR pin standing at each one's middle, so keeping it keeps the whole
         // job and closing it takes the whole job away.
-        setPlaceFiles((was) => [
-          ...was,
-          {
-            id: newPlaceId(),
-            name: file.name,
-            openedAt: Date.now(),
-            home: "temporary",
-            items: [...addedRoutes.map((r) => r.id), ...addedPins.map((p) => p.id)],
-          },
-        ]);
+        const opened: PlaceFile = {
+          id: newPlaceId(),
+          name: file.name,
+          openedAt: Date.now(),
+          home: "temporary",
+          items: [...addedRoutes.map((r) => r.id), ...addedPins.map((p) => p.id)],
+        };
         commit(`adding ${addedRoutes.length} route${addedRoutes.length !== 1 ? "s" : ""}`, (d) => {
           // The ATR run continues from wherever it already stands, so importing
           // routes onto a map that already has ATR pins numbers these after
@@ -3854,6 +4097,7 @@ export default function App() {
             ...d,
             pins: [...d.pins, ...addedPins.map((pin) => ({ ...pin, seq: ++seq }))],
             routes: [...d.routes, ...addedRoutes],
+            files: [...d.files, opened],
           };
         });
         setPanelOpen(true);
@@ -4307,7 +4551,8 @@ export default function App() {
             hiddenCount={hiddenCount(placesRows, placeVis)} busy={placesBusy}
             hiddenNote="Rows switched off — your files and exports are unchanged">
             <p className="workspace-panel-note">
-              Drag files onto My Places to keep them. Click a row to pick it, double-click to go there.
+              Drag files onto My Places to keep them. Click a row to pick it, double-click to go there,
+              right-click to delete it.
             </p>
             <PlacesPanel
               tree={placesRows}
@@ -4317,9 +4562,10 @@ export default function App() {
               onCollapse={collapsePlaceGroup}
               onRemove={closePlaceFile}
               onDropNode={movePlaceFile}
-              selectedId={placeSelectedId}
-              onSelect={pickPlaceItem}
-              onActivate={flyToPlaceItem}
+              onDelete={deletePlaceRow}
+              selectedId={placesPick}
+              onSelect={pickPlaceRow}
+              onActivate={flyToPlaceRow}
             />
           </WorkspacePanel>
           <WorkspacePanel id="layers-panel" title="Layers" icon={<IconLayers size={15} />}

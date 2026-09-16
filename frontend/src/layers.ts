@@ -84,13 +84,32 @@ export interface LayerNode {
    */
   collapsedByDefault?: boolean;
   /**
-   * The row stands for one thing on the map — a pin, an area, a route — that
-   * can be picked. Its name is a button rather than part of the checkbox's
-   * label: a click picks the item, the checkbox alone shows or hides it, which
+   * The row can be picked: its name is a button rather than part of the
+   * checkbox's label, so a click picks what the row stands for — one pin, or
+   * a whole folder of them — and the checkbox alone shows or hides it, which
    * is how Google Earth's Places tree tells the two gestures apart.
    */
   selectable?: boolean;
+  /**
+   * The row, and everything under it, can be deleted — from its own ×, from
+   * its context menu, or with Delete while it is picked. Distinct from `removable`: that is the
+   * × that *closes* an opened file, which takes its contents off the map by a
+   * road of its own; this is the plain deletion of an item or a folder of
+   * them. Never true for the two fixed headings, which are the panel's
+   * structure rather than its contents.
+   */
+  deletable?: boolean;
   children?: LayerNode[];
+}
+
+/** The row with this id, wherever it sits in the tree, or null. */
+export function findNode(tree: LayerNode[], id: string): LayerNode | null {
+  for (const node of tree) {
+    if (node.id === id) return node;
+    const found = node.children?.length ? findNode(node.children, id) : null;
+    if (found) return found;
+  }
+  return null;
 }
 
 /** Which leaves are showing. Absent means showing — see `isLayerOn`. */

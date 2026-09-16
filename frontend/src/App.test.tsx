@@ -8,6 +8,7 @@ import App, {
   isTextEntry,
   markRoutePinMoved,
   nextIconName,
+  withoutItems,
 } from "./App";
 import { EMPTY_DOC, type MapDoc } from "./history";
 import type {
@@ -56,6 +57,7 @@ import {
   parseRouteFile,
   saveMyPlaces,
 } from "./api";
+import { saveTemporary } from "./places";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -108,8 +110,13 @@ const serverPin = (origName: string): ServerPin => ({
 const undoButton = () => screen.getByRole("button", { name: /^(Undo|Nothing to undo)/ });
 const redoButton = () => screen.getByRole("button", { name: /^(Redo|Nothing to redo)/ });
 const pinDrawer = () => screen.getByRole("complementary", { name: "Pin list" });
+// By id rather than by role: the drawer shuts itself once the last pin has
+// gone, and shut it is aria-hidden — exactly what a role query leaves out,
+// and exactly when a test wants to read an empty list.
 const pinNames = () =>
-  Array.from(pinDrawer().querySelectorAll(".pin-name")).map((el) => el.textContent);
+  Array.from(document.getElementById("location-details")!.querySelectorAll(".pin-name")).map(
+    (el) => el.textContent,
+  );
 
 /** A dataTransfer good enough for the Places panel's drag handlers. */
 function dragData() {
@@ -974,6 +981,58 @@ describe("route reshaping", () => {
     expect(doc.routes[0].points).toHaveLength(2);
     expect(doc.pins).toHaveLength(0);
   });
+
+  /**
+   * Deleting a folder of things from the Places panel, or closing a file, is
+   * one edit over everything that goes — and it keeps the single deletes'
+   * promises: a route takes its pins, the numbering closes up, a route left
+   * standing loses the stop that went.
+   */
+  describe("withoutItems", () => {
+    const numbered = (id: string, seq: number): Pin => ({ ...midPin(id), seq });
+
+    it("takes a route's ATR pins with the route, and closes the run behind them", () => {
+      const doc = docWith(
+        [route("r1", "a"), route("r2", "b")],
+        [numbered("a", 1), numbered("b", 2), numbered("c", 3)],
+      );
+      const next = withoutItems(doc, new Set(["r1"]));
+      expect(next.routes.map((r) => r.id)).toEqual(["r2"]);
+      expect(next.pins.map((p) => [p.id, p.seq])).toEqual([
+        ["b", 1],
+        ["c", 2],
+      ]);
+    });
+
+    it("drops a deleted pin's stop from the route it stood on", () => {
+      const doc = docWith([route("r", "a", "b")], [numbered("a", 1), numbered("b", 2)]);
+      const next = withoutItems(doc, new Set(["a"]));
+      expect(next.routes[0].stops.map((s) => s.pinId)).toEqual(["b"]);
+      expect(next.pins.map((p) => [p.id, p.seq])).toEqual([["b", 1]]);
+    });
+
+    it("closes the numbering once, over everything that went, one type at a time", () => {
+      const tmc = (id: string, seq: number): Pin => ({ ...serverPin(id), id, type: "TMC", seq });
+      const doc = docWith([], [tmc("t1", 1), numbered("a", 1), tmc("t2", 2), tmc("t3", 3), numbered("b", 2)]);
+      const next = withoutItems(doc, new Set(["t1", "t2", "a"]));
+      expect(next.pins.map((p) => [p.id, p.seq])).toEqual([
+        ["t3", 1],
+        ["b", 1],
+      ]);
+    });
+
+    it("hands the document straight back when none of the ids is in it", () => {
+      const doc = docWith([route("r", "a")], [numbered("a", 1)]);
+      expect(withoutItems(doc, new Set(["nowhere"]))).toBe(doc);
+      expect(withoutItems(doc, new Set())).toBe(doc);
+    });
+
+    it("leaves the files alone — a folder of items is not a file", () => {
+      const opened = { id: "f", name: "a.kmz", openedAt: 1, home: "temporary" as const, items: ["a"] };
+      const doc: MapDoc = { ...docWith([], [numbered("a", 1)]), files: [opened] };
+      expect(withoutItems(doc, new Set(["a"])).files).toBe(doc.files);
+    });
+  });
 });
 
 /**
@@ -1665,6 +1724,163 @@ describe("places", () => {
     expect(screen.getByRole("button", { name: "Places 1 hidden" })).toBeInTheDocument();
     // Hiding is a way of looking, never of editing: the card is still there.
     expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+  });
+
+  /**
+   * Deleting from the panel — every row but the two headings, from its menu
+   * or with Delete over a picked row. An item goes the way its card's remove
+   * button takes it; a folder asks first and then takes everything in it; a
+   * file is closed, in the ×'s own words. Every one is a single undo step
+   * that puts the row back where it was.
+   */
+  describe("deleting from the panel", () => {
+    const dialog = () => screen.getByRole("alertdialog");
+    const menuItem = (name: string) => screen.getByRole("menuitem", { name });
+
+    it("deletes a pin from the × on its row, the way its card does", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete TMC-002" }));
+
+      expect(pinNames()).toEqual(["TMC-001"]);
+      expect(undoButton()).toHaveAccessibleName("Undo deleting TMC-002");
+    });
+
+    it("asks before deleting a folder from its ×", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+
+      fireEvent.click(screen.getByRole("button", { name: "Delete Pins (2)" }));
+
+      expect(dialog()).toHaveAccessibleName("Delete 2 pins?");
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Delete" }));
+      expect(pinNames()).toEqual([]);
+    });
+
+    it("deletes a pin from its row's menu, the way its card does", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "TMC-001" }), { clientX: 30, clientY: 30 });
+      fireEvent.click(menuItem("Delete"));
+
+      // The run closes up behind it, exactly as the card's remove does.
+      expect(pinNames()).toEqual(["TMC-001"]);
+      expect(undoButton()).toHaveAccessibleName("Undo deleting TMC-001");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+    });
+
+    it("asks before deleting a folder, naming what goes, and takes it all in one step", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+
+      fireEvent.contextMenu(placesRow("Pins"), { clientX: 30, clientY: 30 });
+      fireEvent.click(menuItem("Delete"));
+
+      expect(dialog()).toHaveAccessibleName("Delete 2 pins?");
+      expect(dialog().textContent).toContain("Delete “Pins” and the 2 pins under “study.kmz”?");
+      expect(dialog().textContent).toContain("Undo will bring them back.");
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Delete" }));
+
+      expect(pinNames()).toEqual([]);
+      // The file stays, as an empty folder; the pins are what went.
+      expect(placesBox("study.kmz")).toHaveAccessibleName("study.kmz (0)");
+      expect(screen.queryByRole("checkbox", { name: /^Pins? \(/ })).toBeNull();
+
+      // One step back puts the folder back where it was, with everything in it.
+      expect(undoButton()).toHaveAccessibleName("Undo deleting 2 pins from study.kmz");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+      const temporary = placesBox("Temporary Places").closest(".layer-item") as HTMLElement;
+      expect(within(temporary).getByRole("checkbox", { name: "Pins (2)" })).toBeInTheDocument();
+    });
+
+    it("deletes a picked folder with the Delete key", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+
+      fireEvent.click(screen.getByRole("button", { name: "Pins (2)" }));
+      expect(screen.getByRole("button", { name: "Pins (2)" })).toHaveAttribute("aria-current", "true");
+      fireEvent.keyDown(window, { key: "Delete" });
+
+      expect(dialog()).toHaveAccessibleName("Delete 2 pins?");
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Delete" }));
+      expect(pinNames()).toEqual([]);
+      // Nothing is picked once the picked row has gone.
+      expect(screen.queryByRole("button", { current: true })).toBeNull();
+    });
+
+    it("leaves a picked folder alone while a name is being typed", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Pins (2)" }));
+
+      fireEvent.click(within(pinDrawer()).getByRole("button", { name: "Show details for TMC-001" }));
+      const nameBox = within(pinDrawer()).getByLabelText("Name for First Street");
+      fireEvent.keyDown(nameBox, { key: "Backspace" });
+
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+    });
+
+    it("offers Close on a file's row, and undo puts the row back with its contents", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+
+      fireEvent.contextMenu(placesRow("study.kmz"), { clientX: 30, clientY: 30 });
+      expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+      fireEvent.click(menuItem("Close"));
+
+      expect(dialog()).toHaveAccessibleName("Close this file?");
+      fireEvent.click(within(dialog()).getByRole("button", { name: "Close file" }));
+      expect(screen.queryByRole("checkbox", { name: /^study\.kmz/ })).toBeNull();
+      expect(pinNames()).toEqual([]);
+
+      // The row and its pins come back together, under the heading they left —
+      // not as loose work under My Places.
+      expect(undoButton()).toHaveAccessibleName("Undo closing study.kmz");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+      const temporary = placesBox("Temporary Places").closest(".layer-item") as HTMLElement;
+      expect(within(temporary).getByRole("checkbox", { name: "study.kmz (2)" })).toBeInTheDocument();
+      const mine = placesBox("My Places").closest(".layer-item") as HTMLElement;
+      expect(within(mine).queryByRole("checkbox", { name: /^Pins? \(/ })).toBeNull();
+    });
+
+    it("gives the two headings no menu", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.contextMenu(placesRow("My Places"), { clientX: 30, clientY: 30 });
+      fireEvent.contextMenu(placesRow("Temporary Places"), { clientX: 30, clientY: 30 });
+      expect(screen.queryByRole("menu")).toBeNull();
+    });
+  });
+
+  it("brings Temporary Places back with what it held, not as empty rows", async () => {
+    // What the last session left in this browser: one file, one pin.
+    const kept = { ...serverPin("Bon Air St"), id: "kept-pin", seq: 1 } as Pin;
+    saveTemporary(
+      [{ id: "cached", name: "cached.kmz", openedAt: 1, home: "temporary", items: [kept.id] }],
+      { pins: [kept], polygons: [], paths: [], cameras: [], icons: [], routes: [] },
+      {},
+    );
+    await renderApp();
+    openPlacesPanel();
+
+    expect(placesBox("cached.kmz")).toHaveAccessibleName("cached.kmz (1)");
+    expect(pinNames()).toEqual(["TMC-001"]);
   });
 
   it("keeps a second file alongside the first instead of replacing it", async () => {

@@ -1,9 +1,11 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
-import type { CSSProperties, DragEvent, JSX } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { CSSProperties, DragEvent, JSX, MouseEvent } from "react";
 import { useStableHandlers } from "../hooks/useStableHandlers";
 import { isExpanded, layerCheck } from "../layers";
 import type { LayerCheck, LayerNode, LayerState } from "../layers";
 import { IconChevronDown, IconChevronRight, IconX } from "./icons";
+import { RowMenu } from "./RowMenu";
+import type { RowMenuItem } from "./RowMenu";
 
 interface Props {
   /**
@@ -42,6 +44,13 @@ interface Props {
   /** What the × says it will do, for its accessible name ("Close"/"Remove"). */
   removeLabel?: string;
   /**
+   * Delete a row and whatever is under it. Offered as a × on every node
+   * marked `deletable` and in its context menu; what it does to the map, and
+   * whether it asks first, is the caller's — see App. The Delete key is the caller's too,
+   * since it acts on the picked row and the pick is the caller's state.
+   */
+  onDelete?: (node: LayerNode) => void;
+  /**
    * A row was dragged onto another — by node id, dragged first.
    *
    * Only ever fires between a node marked `draggable` and one marked
@@ -54,7 +63,8 @@ interface Props {
    * tree without hunting for it.
    */
   selectedId?: string | null;
-  /** A selectable row's name was clicked: pick the thing it stands for. */
+  /** A selectable row's name was clicked: pick the thing it stands for. A
+   *  right-click picks it too, before its menu opens. */
   onSelect?: (node: LayerNode) => void;
   /** A selectable row's name was double-clicked: go to it on the map. */
   onActivate?: (node: LayerNode) => void;
@@ -72,9 +82,12 @@ interface RowHandlers {
   onToggle: (node: LayerNode) => void;
   onCollapse: (id: string) => void;
   onRemove: ((node: LayerNode) => void) | null;
+  onDelete: ((node: LayerNode) => void) | null;
   onDropNode: ((draggedId: string, targetId: string) => void) | null;
   onSelect: ((node: LayerNode) => void) | null;
   onActivate: ((node: LayerNode) => void) | null;
+  /** A row was right-clicked: open its menu there. */
+  onMenu: (node: LayerNode, at: { x: number; y: number }) => void;
   removeLabel: string;
 }
 
@@ -128,6 +141,27 @@ function rowPropsFor(
   };
 }
 
+/** What a row is called to a screen reader: its label, with the count a group
+ *  wears after it — "Pins (12)" — so the box and the name read the same. */
+const rowName = (node: LayerNode): string =>
+  node.count !== undefined ? `${node.label} (${node.count})` : node.label;
+
+/** What a row's menu offers, in the order it lists them. Empty for a row that
+ *  can be neither closed nor deleted — the two fixed headings — which gets no
+ *  menu at all rather than an empty one. */
+function menuItemsFor(node: LayerNode, handlers: RowHandlers): RowMenuItem[] {
+  const items: RowMenuItem[] = [];
+  if (node.removable && handlers.onRemove) {
+    const remove = handlers.onRemove;
+    items.push({ label: handlers.removeLabel, onPick: () => remove(node) });
+  }
+  if (node.deletable && handlers.onDelete) {
+    const del = handlers.onDelete;
+    items.push({ label: "Delete", danger: true, onPick: () => del(node) });
+  }
+  return items;
+}
+
 /**
  * One row, and the branch under it.
  *
@@ -140,11 +174,12 @@ function rowPropsFor(
  * an empty slot the same width instead, so every checkbox down a branch lines
  * up whether or not its neighbours can be opened.
  *
- * A selectable row — one pin, one area — is put together differently: the
- * checkbox stands alone, named by the row, and the name beside it is a button.
- * The two gestures Google Earth's Places tree keeps apart are kept apart here
- * too — the box shows or hides the thing, the name picks it — and a click on
- * "TMC-004" that quietly hid TMC-004 would be the wrong one of the two.
+ * A selectable row — one pin, one folder of them, one opened file — is put
+ * together differently: the checkbox stands alone, named by the row, and the
+ * name beside it is a button. The two gestures Google Earth's Places tree
+ * keeps apart are kept apart here too — the box shows or hides the thing, the
+ * name picks it — and a click on "TMC-004" that quietly hid TMC-004 would be
+ * the wrong one of the two.
  *
  * Memoized, and the props are shaped for it: a leaf gets primitives and one
  * stable handlers object, so of a few hundred pin rows only the one whose
@@ -168,14 +203,16 @@ const LayerRow = memo(function LayerRowBody({
   // ever true on the row under the pointer, so the panel shows exactly one
   // place the file would land.
   const [over, setOver] = useState(false);
-  const { onDropNode, onRemove, onSelect, onActivate, removeLabel } = handlers;
+  const { onDropNode, onRemove, onDelete, onSelect, onActivate, removeLabel } = handlers;
   const takesDrop = node.dropTarget === true && onDropNode !== null;
   const canDrag = node.draggable === true && onDropNode !== null;
   // A removable node with nothing in it is still a row that can be closed — an
   // opened file that turned out to hold nothing this map can draw is exactly
   // the file somebody most wants to be rid of.
   const removable = node.removable === true && onRemove !== null;
+  const deletable = node.deletable === true && onDelete !== null;
   const selectable = node.selectable === true && onSelect !== null;
+  const hasMenu = menuItemsFor(node, handlers).length > 0;
 
   // Brought into view when it becomes the picked row — a pin clicked on the
   // map is somewhere in a list this long, and the row lighting up off-screen
@@ -187,6 +224,13 @@ const LayerRow = memo(function LayerRowBody({
     rowRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
   }, [selected]);
 
+  const count = node.count !== undefined && (
+    <>
+      {" "}
+      <span className="layer-count">({node.count})</span>
+    </>
+  );
+
   return (
     <li className="layer-item">
       <div
@@ -196,6 +240,18 @@ const LayerRow = memo(function LayerRowBody({
         } ${over ? "is-drop-over" : ""} ${selected ? "is-selected" : ""}`}
         style={{ "--layer-depth": depth } as CSSProperties}
         draggable={canDrag || undefined}
+        // A right-click picks the row, as it does in Google Earth and in every
+        // file manager, and opens its menu there. The headings have no menu,
+        // and get the browser's own.
+        onContextMenu={
+          hasMenu
+            ? (event: MouseEvent) => {
+                event.preventDefault();
+                if (selectable) onSelect(node);
+                handlers.onMenu(node, { x: event.clientX, y: event.clientY });
+              }
+            : undefined
+        }
         onDragStart={
           canDrag
             ? (event: DragEvent) => {
@@ -251,9 +307,15 @@ const LayerRow = memo(function LayerRowBody({
             <input
               type="checkbox"
               className="layer-check"
-              aria-label={node.label}
+              aria-label={rowName(node)}
               checked={check === "on"}
               disabled={node.disabled}
+              // The in-between state is a property, not an attribute — there is
+              // no markup for it — so it is written onto the element each render
+              // rather than passed as a prop.
+              ref={(el) => {
+                if (el) el.indeterminate = check === "mixed";
+              }}
               onChange={() => handlers.onToggle(node)}
             />
             <button
@@ -266,6 +328,7 @@ const LayerRow = memo(function LayerRowBody({
             >
               {node.icon ? <span className="layer-icon">{node.icon}</span> : null}
               <span className="layer-name">{node.label}</span>
+              {count}
             </button>
           </>
         ) : (
@@ -275,9 +338,6 @@ const LayerRow = memo(function LayerRowBody({
               className="layer-check"
               checked={check === "on"}
               disabled={node.disabled}
-              // The in-between state is a property, not an attribute — there is
-              // no markup for it — so it is written onto the element each render
-              // rather than passed as a prop.
               ref={(el) => {
                 if (el) el.indeterminate = check === "mixed";
               }}
@@ -290,12 +350,7 @@ const LayerRow = memo(function LayerRowBody({
                 the name. Its own span so it can step back a shade; the space
                 before it is what keeps the accessible name from reading
                 "Pins(12)", and the flex label never draws it. */}
-            {node.count !== undefined && (
-              <>
-                {" "}
-                <span className="layer-count">({node.count})</span>
-              </>
-            )}
+            {count}
           </label>
         )}
 
@@ -306,6 +361,22 @@ const LayerRow = memo(function LayerRowBody({
             title={`${removeLabel} ${node.label}`}
             aria-label={`${removeLabel} ${node.label}`}
             onClick={() => onRemove(node)}
+          >
+            <IconX size={12} />
+          </button>
+        )}
+        {/* The same × the cards in Location details carry, on every item and
+            folder — the menu and the Delete key are the fast roads, but a
+            control you can see is the one an analyst reaches for first. */}
+        {deletable && (
+          <button
+            type="button"
+            className="layer-remove"
+            // With the count, on a folder: "Delete Pins (8)" says what the ×
+            // is about to take before it is pressed.
+            title={`Delete ${rowName(node)}`}
+            aria-label={`Delete ${rowName(node)}`}
+            onClick={() => onDelete(node)}
           >
             <IconX size={12} />
           </button>
@@ -341,6 +412,7 @@ const LayerRow = memo(function LayerRowBody({
  * A selectable row (see `LayerNode.selectable`) adds a second control beside
  * the box — its name, as a button that picks the item — so a row for one pin
  * is reached by Tab twice: once for whether it shows, once for picking it.
+ * A row that can be closed or deleted has a right-click menu saying so.
  *
  * The dock section owns the header, collapse control, scrolling and hidden count.
  */
@@ -354,27 +426,53 @@ export function LayersPanel({
   onCollapse,
   onRemove,
   removeLabel = "Remove",
+  onDelete,
   onDropNode,
   selectedId = null,
   onSelect,
   onActivate,
 }: Props): JSX.Element {
+  // The one open menu: which row, and where. Owned here rather than per row so
+  // there is only ever one, and so a row can be redrawn — or drop out of the
+  // tree — without taking a menu's state with it.
+  const [menu, setMenu] = useState<{ node: LayerNode; at: { x: number; y: number } } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   // The app writes these inline — a fresh function every render — and a fresh
   // function would redraw every memoized row. So the rows get stable wrappers
   // instead, rebuilt only when a callback appears or disappears (which is what
   // decides whether a row draws its × at all, or its name as a button), and
   // the label rides along so that a row's handlers are still one object.
-  const stable = useStableHandlers({ onToggle, onCollapse, onRemove, onDropNode, onSelect, onActivate });
+  const stable = useStableHandlers({
+    onToggle,
+    onCollapse,
+    onRemove,
+    onDelete,
+    onDropNode,
+    onSelect,
+    onActivate,
+    onMenu: (node: LayerNode, at: { x: number; y: number }) => setMenu({ node, at }),
+  });
   const handlers = useMemo<RowHandlers>(() => ({ ...stable, removeLabel }), [stable, removeLabel]);
   // One object while none of the three has moved, so a render of the app that
   // touched none of them — a keystroke in a name field, say — leaves every
   // row, group and leaf alike, exactly as it was.
   const branch = useMemo(() => ({ state, collapsed, selectedId }), [state, collapsed, selectedId]);
   return (
-    <ul className="layers-tree" id={`${id}-tree`} aria-label={title}>
-      {tree.map((node) => (
-        <LayerRow key={node.id} {...rowPropsFor(node, 1, branch, handlers)} />
-      ))}
-    </ul>
+    <>
+      <ul className="layers-tree" id={`${id}-tree`} aria-label={title}>
+        {tree.map((node) => (
+          <LayerRow key={node.id} {...rowPropsFor(node, 1, branch, handlers)} />
+        ))}
+      </ul>
+      {menu && (
+        <RowMenu
+          at={menu.at}
+          title={rowName(menu.node)}
+          icon={menu.node.icon}
+          items={menuItemsFor(menu.node, handlers)}
+          onClose={closeMenu}
+        />
+      )}
+    </>
   );
 }

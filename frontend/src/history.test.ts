@@ -5,6 +5,7 @@ import {
   historyReducer,
   initialHistory,
   withCameras,
+  withFiles,
   withPaths,
   withPins,
   withPolygons,
@@ -159,6 +160,29 @@ describe("historyReducer", () => {
     expect(back.doc.paths).toEqual([]);
     expect(names(back)).toEqual(["A"]);
     expect(redo(back).doc.paths.map((p) => p.name)).toEqual(["Path 1"]);
+  });
+
+  // An opened file is a folder over the items it brought, and it rides in the
+  // document with them: closing it is one step that takes the folder and its
+  // contents, and undoing that puts both back — not the contents alone, loose.
+  it("walks a closed file back together with what it brought", () => {
+    const theirs = pin("Theirs");
+    const opened = { id: "f1", name: "client.kmz", openedAt: 1, home: "temporary" as const, items: [theirs.id] };
+    let state = commit(fresh(), "opening client.kmz", (d) => ({
+      ...d,
+      pins: [...d.pins, theirs],
+      files: [...d.files, opened],
+    }));
+    state = commit(state, "closing client.kmz", (d) =>
+      withFiles(withPins(d, []), []),
+    );
+    expect(state.doc.files).toEqual([]);
+    expect(names(state)).toEqual([]);
+
+    const back = undo(state);
+    expect(back.doc.files).toEqual([opened]);
+    expect(names(back)).toEqual(["Theirs"]);
+    expect(withFiles(back.doc, back.doc.files)).toBe(back.doc);
   });
 
   describe("coalescing", () => {
