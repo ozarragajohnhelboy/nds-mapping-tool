@@ -351,6 +351,9 @@ class MyPlacesFile(CamelModel):
     name: str = ""
     opened_at: int = 0
     items: list[str] = Field(default_factory=list)
+    # What the analyst has renamed this file's groups to, by the kind each
+    # group holds ("pins": "Study points"). A group never renamed has no entry.
+    folder_names: dict[str, str] = Field(default_factory=dict)
 
 
 class MyPlacesDocument(CamelModel):
@@ -376,6 +379,9 @@ class MyPlacesDocument(CamelModel):
     routes: list[SavedRoute] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     files: list[MyPlacesFile] = Field(default_factory=list)
+    # The same thing for the loose work under My Places — the document's own
+    # folders, named the way a file names its own.
+    folder_names: dict[str, str] = Field(default_factory=dict)
 
 
 class MyPlacesResponse(CamelModel):

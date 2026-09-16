@@ -128,6 +128,7 @@ import {
   clearTemporary,
   describeFile,
   exportScopes,
+  fileIdFromNode,
   fileItems,
   hiddenItemIds,
   isPlaceKeyOf,
@@ -1012,11 +1013,11 @@ export default function App() {
    * project of several hundred pins is several hundred nodes, each named the
    * way its card is, and rebuilding those on every keystroke in the pin list
    * for a panel that has not changed would be work for nothing. The tree only
-   * moves when the document or the files do.
+   * moves when the document, the files or the folder names do.
    */
   const placesRows: LayerNode[] = useMemo(
-    () => placesTree(placeFiles, placeDoc, PLACE_TREE_ICONS),
-    [placeFiles, placeDoc],
+    () => placesTree(placeFiles, placeDoc, PLACE_TREE_ICONS, doc.folderNames),
+    [placeFiles, placeDoc, doc.folderNames],
   );
   // Read by the reveal effect below without being a dependency of it: the
   // effect answers a *pick*, and re-running it whenever the tree is rebuilt
@@ -1370,6 +1371,9 @@ export default function App() {
               ...d.files,
               ...restored.files.map((file) => ({ ...file, home: "mine" as const })),
             ],
+            // The loose groups' names are My Places' own: nothing under
+            // Temporary Places is loose, so there is nothing here to keep.
+            folderNames: restored.folderNames,
             region: restored.region || d.region,
           }));
           setPanelOpen(restored.pins.length > 0);
@@ -1409,6 +1413,9 @@ export default function App() {
         ...kept,
         region,
         files: placeFiles.filter((file) => file.home === "mine"),
+        // A kept file's folder names ride on the file; these are the loose
+        // groups', which have nowhere else to ride.
+        folderNames: doc.folderNames,
       }).catch((err) => {
         // Said, not swallowed: an analyst who thinks their work is saved and is
         // wrong finds out at the next sign-in, which is far too late.
@@ -1416,7 +1423,7 @@ export default function App() {
       });
     }, MY_PLACES_SAVE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [placeDoc, placeFiles, region, toast]);
+  }, [placeDoc, placeFiles, doc.folderNames, region, toast]);
 
   // Fetch the pricing map the first time it is switched on, and keep it after
   // that — it is a few hundred KB that changes a few times a year, so switching
@@ -2749,6 +2756,26 @@ export default function App() {
     );
   };
 
+  /**
+   * Rename a pin from its row in the Places panel.
+   *
+   * The same edit the card's name field makes — the typed name becomes the
+   * override, the client's Custom ID goes back on the end of it, and a typed
+   * "-NNN" moves the pin to that slot — so the card, the marker, the row and
+   * the export all read the one name afterwards. Made in a single step rather
+   * than through the field's coalescing: a rename from a menu is one deliberate
+   * act, not a name arriving a keystroke at a time.
+   */
+  const renamePin = (id: string, name: string) => {
+    commitPins(`renaming ${pinName(id)}`, (d) => {
+      const index = d.pins.findIndex((p) => p.id === id);
+      if (index < 0) return d;
+      const pins = [...d.pins];
+      pins[index] = { ...pins[index], nameOverride: withCustomId(name, pins[index]) };
+      return withPins(d, applyTypedNumber(pins, id));
+    });
+  };
+
   // Pan + zoom the map to a single pin (with an arrival pulse), so a freshly
   // added or selected pin is unmistakable instead of lost among the others.
   const focusPin = (id: string) => {
@@ -2849,6 +2876,16 @@ export default function App() {
     );
   };
 
+  // From its row in the Places panel — an area has no card to be renamed on.
+  // The name is what the export writes over the shape, and nothing else reads
+  // it, so this is the plain edit it looks like.
+  const renamePolygon = (id: string, name: string) => {
+    const was = polygons.find((p) => p.id === id)?.name ?? "the area";
+    commit(`renaming ${was}`, (d) =>
+      withPolygons(d, d.polygons.map((p) => (p.id === id ? { ...p, name } : p))),
+    );
+  };
+
   // ── Path operations ─────────────────────────────────────────────────
   // The polygon's twin, over an open line, and named the same way: what Google
   // Earth calls one drawn in its own editor, and what the export writes.
@@ -2869,6 +2906,14 @@ export default function App() {
   const removePath = (id: string) => {
     const name = paths.find((p) => p.id === id)?.name ?? "the path";
     commit(`deleting ${name}`, (d) => withPaths(d, d.paths.filter((p) => p.id !== id)));
+  };
+
+  // The polygon's twin again: renamed from its row, since a path has no card.
+  const renamePath = (id: string, name: string) => {
+    const was = paths.find((p) => p.id === id)?.name ?? "the path";
+    commit(`renaming ${was}`, (d) =>
+      withPaths(d, d.paths.map((p) => (p.id === id ? { ...p, name } : p))),
+    );
   };
 
   // A route goes whole: the dots, the line, and every ATR pin it stood along
@@ -2897,6 +2942,33 @@ export default function App() {
       };
     });
     toast("info", `Removed ${route.name}.`);
+  };
+
+  /**
+   * Rename a route from its row in the Places panel — the name its card wears
+   * and its dots are titled with on the map.
+   *
+   * The ATR pins it placed were named after it ("Source: Route 003"), and a
+   * pin still called what its route called it follows the rename — the same
+   * rule renameRoutesByOrder keeps when a drag renumbers the routes, so a route
+   * and its counters do not end up answering to two different names. One
+   * step for all of it.
+   */
+  const renameRoute = (id: string, name: string) => {
+    const route = routes.find((r) => r.id === id);
+    if (!route) return;
+    commit(`renaming ${route.name}`, (d) => {
+      const current = d.routes.find((r) => r.id === id);
+      if (!current) return d;
+      const standing = new Set(current.stops.map((stop) => stop.pinId));
+      return {
+        ...d,
+        routes: d.routes.map((r) => (r.id === id ? { ...r, name } : r)),
+        pins: d.pins.map((pin) =>
+          standing.has(pin.id) && pin.origName === current.name ? { ...pin, origName: name } : pin,
+        ),
+      };
+    });
   };
 
   /**
@@ -3629,8 +3701,8 @@ export default function App() {
   };
 
   /**
-   * A row double-clicked: fly the map to it — Earth's gesture for "take me
-   * there".
+   * "Go to" from a row's menu: fly the map to it. Earth puts this on a
+   * double-click; here the double-click renames, so the menu carries it.
    *
    * A point gets the pan-and-pulse a card click gives it; anything with an
    * extent — an area, a path, a route's line, a folder or a file of them —
@@ -3752,6 +3824,71 @@ export default function App() {
   deletePlacePickRef.current = () => {
     const node = placesPick ? findNode(placesRows, placesPick) : null;
     if (node) deletePlaceRow(node);
+  };
+
+  /**
+   * "Rename" from a row's menu, once the name has been typed in — Google
+   * Earth's rename, over every row but the two headings.
+   *
+   * An item is renamed the way its card would rename it: a pin takes the
+   * typed name as its override, Custom ID and all (see renamePin); a camera
+   * or an icon goes by the label its card edits; an area, a path or a route
+   * by its own name. A folder keeps its new name on whatever it is a folder
+   * *of* — its file, or the document for the loose work under My Places — so
+   * the name is saved wherever that is (see places.FolderNames). A file is
+   * relabelled and nothing more: the file on disk is untouched, and the export
+   * scope picker, which lists files by name, follows. Each is one undo step.
+   *
+   * The name arrives already trimmed, non-empty and different from the row's
+   * — the panel sees to that — so nothing here has to check it again.
+   */
+  const renamePlaceRow = (node: LayerNode, name: string) => {
+    const item = placeItemOfNode(node.id);
+    if (item) {
+      switch (item.kind) {
+        case "pins":
+          renamePin(item.id, name);
+          return;
+        case "cameras":
+          renameCamera(item.id, name);
+          return;
+        case "icons":
+          renameIcon(item.id, name);
+          return;
+        case "polygons":
+          renamePolygon(item.id, name);
+          return;
+        case "paths":
+          renamePath(item.id, name);
+          return;
+        case "routes":
+          renameRoute(item.id, name);
+          return;
+      }
+    }
+    const group = placeGroupOfNode(node.id);
+    if (group) {
+      const { kind, fileId } = group;
+      commit(`renaming ${node.label}`, (d) =>
+        fileId
+          ? withFiles(
+              d,
+              d.files.map((file) =>
+                file.id === fileId
+                  ? { ...file, folderNames: { ...file.folderNames, [kind]: name } }
+                  : file,
+              ),
+            )
+          : { ...d, folderNames: { ...d.folderNames, [kind]: name } },
+      );
+      return;
+    }
+    const fileId = fileIdFromNode(node.id);
+    const file = placeFiles.find((entry) => entry.id === fileId);
+    if (!file) return;
+    commit(`renaming ${file.name}`, (d) =>
+      withFiles(d, d.files.map((entry) => (entry.id === file.id ? { ...entry, name } : entry))),
+    );
   };
 
   /**
@@ -4551,8 +4688,8 @@ export default function App() {
             hiddenCount={hiddenCount(placesRows, placeVis)} busy={placesBusy}
             hiddenNote="Rows switched off — your files and exports are unchanged">
             <p className="workspace-panel-note">
-              Drag files onto My Places to keep them. Click a row to pick it, double-click to go there,
-              right-click to delete it.
+              Drag files onto My Places to keep them. Click a row to pick it, double-click to rename it,
+              right-click to go there or delete it.
             </p>
             <PlacesPanel
               tree={placesRows}
@@ -4566,6 +4703,7 @@ export default function App() {
               selectedId={placesPick}
               onSelect={pickPlaceRow}
               onActivate={flyToPlaceRow}
+              onRename={renamePlaceRow}
             />
           </WorkspacePanel>
           <WorkspacePanel id="layers-panel" title="Layers" icon={<IconLayers size={15} />}

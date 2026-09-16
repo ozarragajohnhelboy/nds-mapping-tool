@@ -57,7 +57,7 @@ import {
   parseRouteFile,
   saveMyPlaces,
 } from "./api";
-import { saveTemporary } from "./places";
+import { loadTemporary, saveTemporary } from "./places";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -1648,6 +1648,7 @@ describe("places", () => {
     icons: [],
     routes: [],
     files: [],
+    folderNames: {},
     region: "",
     ...over,
   });
@@ -1865,6 +1866,346 @@ describe("places", () => {
       fireEvent.contextMenu(placesRow("My Places"), { clientX: 30, clientY: 30 });
       fireEvent.contextMenu(placesRow("Temporary Places"), { clientX: 30, clientY: 30 });
       expect(screen.queryByRole("menu")).toBeNull();
+    });
+  });
+
+  /**
+   * Renaming from the panel — Google Earth's gesture, over every row but the
+   * two headings. The field and its keys are the panel's, tested with it; what
+   * these drive is what a name typed there does to the rest of the app: a
+   * pin's card, marker and export all reading the one name, a folder's or a
+   * file's new name landing where that folder or file is saved, and every
+   * rename being one step back.
+   */
+  describe("renaming from the panel", () => {
+    /** Open a row's menu, pick Rename, and type the name over the old one. */
+    function renameRow(target: HTMLElement, was: string, to: string): void {
+      fireEvent.contextMenu(target, { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      const field = screen.getByRole("textbox", { name: `Rename ${was}` });
+      fireEvent.change(field, { target: { value: to } });
+      fireEvent.keyDown(field, { key: "Enter" });
+    }
+
+    it("renames a pin from its row — the card, the row and the undo control all say so", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      renameRow(screen.getByRole("button", { name: "TMC-001" }), "TMC-001", "Creek Rd");
+
+      // The same pin everywhere: its card in Location details, the row that
+      // named it, and the name field the card would have renamed it from.
+      expect(pinNames()).toEqual(["Creek Rd", "TMC-002"]);
+      expect(screen.getByRole("button", { name: "Creek Rd" })).toBeInTheDocument();
+      fireEvent.click(within(pinDrawer()).getByRole("button", { name: "Show details for Creek Rd" }));
+      expect(within(pinDrawer()).getByLabelText("Name for First Street")).toHaveValue("Creek Rd");
+
+      // One step, named for what it did.
+      expect(undoButton()).toHaveAccessibleName("Undo renaming TMC-001");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+      expect(screen.getByRole("button", { name: "TMC-001" })).toBeInTheDocument();
+    });
+
+    it("renames a pin from a double-click on its row", async () => {
+      const user = userEvent.setup();
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      await user.dblClick(screen.getByRole("button", { name: "TMC-002" }));
+      await user.keyboard("Creek Rd{Enter}");
+
+      expect(pinNames()).toEqual(["TMC-001", "Creek Rd"]);
+      expect(screen.getByRole("button", { name: "Creek Rd" })).toBeInTheDocument();
+      expect(undoButton()).toHaveAccessibleName("Undo renaming TMC-002");
+    });
+
+    it("goes to a row from its menu — the gesture the double-click used to carry", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "TMC-002" }), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Go to" }));
+
+      // No map in these tests to fly, so what can be seen is that nothing was
+      // renamed and the row stays picked — the go-to took the pick, not a name.
+      expect(screen.queryByRole("textbox", { name: /^Rename / })).toBeNull();
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+      expect(screen.getByRole("button", { name: "TMC-002" })).toHaveAttribute("aria-current", "true");
+    });
+
+    it("exports a pin under the name its row was given", async () => {
+      const user = userEvent.setup();
+      vi.mocked(generateKmz).mockResolvedValue(new Blob(["kmz"]));
+      URL.createObjectURL = vi.fn(() => "blob:export");
+      URL.revokeObjectURL = vi.fn();
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+      renameRow(screen.getByRole("button", { name: "TMC-002" }), "TMC-002", "Creek Rd");
+
+      await user.selectOptions(screen.getByLabelText("Region"), "ne");
+      await user.click(screen.getByRole("button", { name: /Generate & Download/ }));
+
+      await waitFor(() => expect(generateKmz).toHaveBeenCalled());
+      const sent = vi.mocked(generateKmz).mock.calls.at(-1)![0];
+      expect(sent.map((pin) => pin.nameOverride)).toEqual(["TMC-001", "Creek Rd"]);
+    });
+
+    it("keeps the client's Custom ID on a pin renamed from its row, as the card would", async () => {
+      await renderApp();
+      vi.mocked(parseCsvFile).mockResolvedValue({
+        rows: [
+          {
+            street: "Creek Rd",
+            city: "",
+            state: "",
+            address: "Creek Rd",
+            customId: "821007",
+            lat: 41.79,
+            lon: -73.93,
+          },
+        ],
+      });
+      const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+      fireEvent.change(input, {
+        target: { files: [new File(["Location,Coordinates"], "prepped.csv", { type: "text/csv" })] },
+      });
+      await screen.findAllByText(/1 location added/);
+      expect(pinNames()).toEqual(["TMC-001 821007"]);
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pin" }));
+
+      renameRow(
+        screen.getByRole("button", { name: "TMC-001 821007" }),
+        "TMC-001 821007",
+        "Creek Rd count",
+      );
+
+      // The id is the client's reference for the junction, so a rename cannot
+      // lose it — the row, like the card, settles on the name the pin exports as.
+      expect(pinNames()).toEqual(["Creek Rd count 821007"]);
+      expect(screen.getByRole("button", { name: "Creek Rd count 821007" })).toBeInTheDocument();
+    });
+
+    it("shows a name typed on the card in the row at once — one name, never two", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+      fireEvent.click(within(pinDrawer()).getByRole("button", { name: "Show details for TMC-001" }));
+
+      const nameBox = within(pinDrawer()).getByLabelText("Name for First Street");
+      fireEvent.change(nameBox, { target: { value: "Creek Rd" } });
+
+      // Before the field is even left: the row follows the keystrokes.
+      expect(screen.getByRole("button", { name: "Creek Rd" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "TMC-001" })).toBeNull();
+    });
+
+    it("renames a camera from its row, the way its card does", async () => {
+      await renderApp();
+      vi.mocked(parseFile).mockResolvedValue({
+        pins: [serverPin("First Street")],
+        polygons: [],
+        paths: [],
+        cameras: [{ name: "CAM-001", lat: 40.6, lon: -73.9, sourceFolder: [] }],
+        icons: [],
+        fileName: "study.kmz",
+        skipped: 0,
+      });
+      const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+      fireEvent.change(input, {
+        target: { files: [new File(["<kml/>"], "study.kmz", { type: "application/vnd.google-earth.kmz" })] },
+      });
+      await screen.findAllByText(/Opened study\.kmz/);
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Camera" }));
+
+      renameRow(screen.getByRole("button", { name: "CAM-001" }), "CAM-001", "Pole cam");
+
+      expect(within(pinDrawer()).getByLabelText("Label for Pole cam")).toHaveValue("Pole cam");
+      expect(screen.getByRole("button", { name: "Pole cam" })).toBeInTheDocument();
+      expect(undoButton()).toHaveAccessibleName("Undo renaming CAM-001");
+    });
+
+    it("renames a path from its row — it has no card to be renamed on", async () => {
+      await renderApp();
+      vi.mocked(parseFile).mockResolvedValue({
+        pins: [],
+        polygons: [],
+        paths: [
+          {
+            name: "Untitled Path",
+            points: [
+              { lat: 40.6, lon: -73.9 },
+              { lat: 40.61, lon: -73.91 },
+            ],
+            color: "ylw",
+            sourceFolder: [],
+          },
+        ],
+        cameras: [],
+        icons: [],
+        fileName: "lines.kmz",
+        skipped: 0,
+      });
+      const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+      fireEvent.change(input, {
+        target: { files: [new File(["<kml/>"], "lines.kmz", { type: "application/vnd.google-earth.kmz" })] },
+      });
+      await screen.findAllByText(/Opened lines\.kmz/);
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Path" }));
+
+      renameRow(screen.getByRole("button", { name: "Untitled Path" }), "Untitled Path", "Fence line");
+
+      expect(screen.getByRole("button", { name: "Fence line" })).toBeInTheDocument();
+      expect(undoButton()).toHaveAccessibleName("Undo renaming Untitled Path");
+    });
+
+    it("renames a route from its row, and the counters named after it follow", async () => {
+      const line = [
+        { lat: 40, lon: -74 },
+        { lat: 40.1, lon: -74 },
+        { lat: 40.2, lon: -74 },
+      ];
+      vi.mocked(fetchMyPlaces).mockResolvedValueOnce({
+        saved: true,
+        document: savedDoc({
+          pins: [
+            {
+              ...serverPin("Route 001"),
+              id: "atr-1",
+              type: "ATR",
+              seq: 1,
+              lat: line[1].lat,
+              lon: line[1].lon,
+            } as Pin,
+          ],
+          routes: [
+            {
+              id: "r-1",
+              name: "Route 001",
+              beginning: { at: line[0], label: "First St", address: "First St, Poughkeepsie, NY" },
+              ending: { at: line[2], label: "Second St", address: "Second St, Poughkeepsie, NY" },
+              points: line,
+              stops: [{ pinId: "atr-1", moved: false }],
+            },
+          ],
+        }),
+      });
+      await renderApp();
+      // The route's counter is a row inside the route's card rather than a
+      // card of its own, so it is the card that says the restore has landed.
+      await waitFor(() => expect(within(pinDrawer()).getByText("Route 001")).toBeInTheDocument());
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Route" }));
+
+      renameRow(screen.getByRole("button", { name: "Route 001" }), "Route 001", "Creek Rd run");
+
+      // The route's card, and the row: one name.
+      expect(within(pinDrawer()).getByText("Creek Rd run")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Creek Rd run" })).toBeInTheDocument();
+      // The ATR pin it placed was named after it, and still is.
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pin" }));
+      expect(screen.getByRole("button", { name: "ATR-001" })).toHaveAttribute("title", "Source: Creek Rd run");
+      expect(undoButton()).toHaveAccessibleName("Undo renaming Route 001");
+    });
+
+    it("renames a folder, and the name goes wherever the file is kept", async () => {
+      vi.mocked(saveMyPlaces).mockClear();
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+
+      renameRow(placesRow("Pins"), "Pins", "Study points");
+
+      expect(placesBox("Study points")).toHaveAccessibleName("Study points (2)");
+      expect(undoButton()).toHaveAccessibleName("Undo renaming Pins");
+      // Still Temporary Places' — remembered in this browser, with the file.
+      expect(loadTemporary().files[0].folderNames).toEqual({ pins: "Study points" });
+
+      // Kept, the name travels to the server with the file.
+      await keepInMyPlaces("study.kmz");
+      await waitFor(
+        () => expect(vi.mocked(saveMyPlaces).mock.calls.at(-1)?.[0].files).toHaveLength(1),
+        { timeout: 4000 },
+      );
+      const sent = vi.mocked(saveMyPlaces).mock.calls.at(-1)![0];
+      expect(sent.files[0].folderNames).toEqual({ pins: "Study points" });
+    });
+
+    it("brings a renamed loose folder back at sign-in, and saves it renamed again", async () => {
+      vi.mocked(saveMyPlaces).mockClear();
+      vi.mocked(fetchMyPlaces).mockResolvedValueOnce({
+        saved: true,
+        document: savedDoc({
+          pins: [{ ...serverPin("Saved Street"), id: "kept-1", seq: 1 } as Pin],
+          folderNames: { pins: "Counts" },
+        }),
+      });
+      await renderApp();
+      await waitFor(() => expect(pinNames()).toEqual(["TMC-001"]));
+      openPlacesPanel();
+      expect(placesBox("Counts")).toHaveAccessibleName("Counts (1)");
+
+      renameRow(placesRow("Counts"), "Counts", "Study points");
+
+      expect(placesBox("Study points")).toHaveAccessibleName("Study points (1)");
+      await waitFor(
+        () =>
+          expect(vi.mocked(saveMyPlaces).mock.calls.at(-1)?.[0].folderNames).toEqual({
+            pins: "Study points",
+          }),
+        { timeout: 4000 },
+      );
+    });
+
+    it("renames a file — its row and the export scope follow, and its contents are untouched", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+
+      renameRow(placesRow("study.kmz"), "study.kmz", "site.kmz");
+
+      expect(placesBox("site.kmz")).toHaveAccessibleName("site.kmz (2)");
+      expect(screen.queryByRole("checkbox", { name: /^study\.kmz/ })).toBeNull();
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+      const scopes = Array.from(screen.getByLabelText<HTMLSelectElement>("What to export").options).map(
+        (option) => option.textContent,
+      );
+      expect(scopes).toContain("site.kmz — 2 pins");
+      expect(loadTemporary().files[0].name).toBe("site.kmz");
+
+      expect(undoButton()).toHaveAccessibleName("Undo renaming study.kmz");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(placesBox("study.kmz")).toBeInTheDocument());
+    });
+
+    it("leaves a picked row alone while its name is being typed", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "TMC-001" }), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      const field = screen.getByRole("textbox", { name: "Rename TMC-001" });
+      // Delete belongs to the field while it has the focus, not to the row
+      // behind it; Esc puts the old name back and leaves the row picked.
+      fireEvent.keyDown(field, { key: "Delete" });
+      fireEvent.keyDown(field, { key: "Escape" });
+
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+      expect(screen.getByRole("button", { name: "TMC-001" })).toHaveAttribute("aria-current", "true");
     });
   });
 

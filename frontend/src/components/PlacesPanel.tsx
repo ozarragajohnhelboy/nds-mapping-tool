@@ -20,8 +20,11 @@ interface Props {
   /** A row was clicked: pick it — on the map and in Location details, where
    *  the thing it stands for can be picked there. */
   onSelect: (node: LayerNode) => void;
-  /** A row was double-clicked: fly the map to it. */
+  /** "Go to" was picked from a row's menu: fly the map to it. */
   onActivate: (node: LayerNode) => void;
+  /** A row was renamed in place, from its menu — see LayersPanel.onRename for
+   *  what the name has already been checked for. */
+  onRename: (node: LayerNode, name: string) => void;
 }
 
 /**
@@ -31,9 +34,9 @@ interface Props {
  * component that draws the basemap's layers, because these are the same rows
  * obeying the same rules, which is what the two workspace panels are
  * supposed to look like. What this panel has that Layers does not is a row per
- * item, and the gestures Earth gives such a row: click it to pick the thing it
- * stands for, double-click to go there, right-click to delete it — or close
- * it, when the row is an opened file.
+ * item, and the gestures such a row answers to: click it to pick the thing it
+ * stands for, double-click to rename it where it stands, right-click to go
+ * there, rename it or delete it — or close it, when the row is an opened file.
  *
  * There is no "open a file" control here, and that is deliberate. Earth has one
  * (File ▸ Open) because Earth has a menu bar; this app already has an upload
@@ -60,6 +63,7 @@ export function PlacesPanel({
   selectedId,
   onSelect,
   onActivate,
+  onRename,
 }: Props): JSX.Element {
   return (
     <LayersPanel
@@ -76,6 +80,7 @@ export function PlacesPanel({
       selectedId={selectedId}
       onSelect={onSelect}
       onActivate={onActivate}
+      onRename={onRename}
       // "Close" rather than "Delete": Earth's own word for taking a file out of
       // Temporary Places, and the honest one — the file on disk is not touched,
       // and uploading it again brings the row straight back.

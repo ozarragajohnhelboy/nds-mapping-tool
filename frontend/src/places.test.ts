@@ -124,6 +124,33 @@ describe("the shape of the panel", () => {
     expect(`${loose.label} (${loose.count})`).toBe("Pin (1)");
   });
 
+  /**
+   * A renamed group keeps its name from the thing it is a folder of — the
+   * file, or the document for the loose work — and wears it whatever the
+   * count does; only a group never renamed reads "Pin" or "Pins" by its size.
+   */
+  it("names a file's group the way the file says it was renamed", () => {
+    const p = pin();
+    const rows = tree(
+      [file("client.kmz", [p.id], { folderNames: { pins: "Study points" } })],
+      doc({ pins: [p] }),
+    );
+    const group = rootNamed(rows, PLACE_ROOT.temporary).children![0].children![0];
+    expect(`${group.label} (${group.count})`).toBe("Study points (1)");
+  });
+
+  it("names a loose group the way the document says, and leaves a file's alone", () => {
+    const [mineOwn, theirs] = [pin(), pin()];
+    const rows = placesTree(
+      [file("client.kmz", [theirs.id])],
+      doc({ pins: [mineOwn, theirs] }),
+      NO_ICONS,
+      { pins: "Counts" },
+    );
+    expect(rootNamed(rows, PLACE_ROOT.mine).children![0].label).toBe("Counts");
+    expect(rootNamed(rows, PLACE_ROOT.temporary).children![0].children![0].label).toBe("Pin");
+  });
+
   it("puts a kept file under My Places rather than Temporary", () => {
     const p = pin();
     const kept = file("kept.kmz", [p.id], { home: "mine" });
@@ -503,7 +530,17 @@ describe("what a row offers", () => {
       expect(heading.selectable).toBeUndefined();
       expect(heading.deletable).toBeUndefined();
       expect(heading.removable).toBeUndefined();
+      expect(heading.renamable).toBeUndefined();
     }
+  });
+
+  it("lets every file, folder and item be renamed", () => {
+    const group = fileRow.children![0];
+    expect(fileRow.renamable).toBe(true);
+    expect(group.renamable).toBe(true);
+    expect(group.children![0].renamable).toBe(true);
+    expect(mine.children![0].renamable).toBe(true);
+    expect(mine.children![0].children![0].renamable).toBe(true);
   });
 
   it("lets a file be picked and closed, never deleted", () => {
@@ -543,6 +580,16 @@ describe("remembering Temporary Places in this browser", () => {
     const p = pin();
     saveTemporary([file("kept.kmz", [p.id], { home: "mine" })], doc({ pins: [p] }), {});
     expect(loadTemporary().files).toEqual([]);
+  });
+
+  it("brings a file's renamed folders back with the file", () => {
+    const p = pin();
+    saveTemporary(
+      [file("client.kmz", [p.id], { folderNames: { pins: "Study points" } })],
+      doc({ pins: [p] }),
+      {},
+    );
+    expect(loadTemporary().files[0].folderNames).toEqual({ pins: "Study points" });
   });
 
   it("brings the checkboxes back — an unticked row stays unticked", () => {

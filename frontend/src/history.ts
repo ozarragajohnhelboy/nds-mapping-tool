@@ -28,7 +28,7 @@
  * own.
  */
 import { useCallback, useReducer } from "react";
-import type { PlaceFile } from "./places";
+import type { FolderNames, PlaceFile } from "./places";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
 /** Everything an undoable edit can touch. */
@@ -54,6 +54,11 @@ export interface MapDoc {
    *  as loose work under My Places, kept and saved, which is not what was
    *  undone. Opening a file and keeping one are steps for the same reason. */
   files: PlaceFile[];
+  /** What the analyst has renamed the loose groups under My Places to — the
+   *  document's own folders, named the way a file names its own (see
+   *  places.FolderNames). In here because a rename is an edit like any other,
+   *  and one undo has to put the old name back. */
+  folderNames: FolderNames;
   /** The project's region key. In here because switching region clears every
    *  pin's count type — putting the pins back without the region that emptied
    *  them would leave the list wearing one region's settings under another's
@@ -71,6 +76,7 @@ export const EMPTY_DOC: MapDoc = {
   icons: [],
   routes: [],
   files: [],
+  folderNames: {},
   region: "",
 };
 

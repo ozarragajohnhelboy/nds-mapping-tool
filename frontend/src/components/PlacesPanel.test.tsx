@@ -51,6 +51,7 @@ function Harness({
   onDropNode = () => {},
   onSelect = () => {},
   onActivate = () => {},
+  onRename = () => {},
 }: {
   files?: ReturnType<typeof opened>[];
   doc?: PlaceDoc;
@@ -60,6 +61,7 @@ function Harness({
   onDropNode?: (draggedId: string, targetId: string) => void;
   onSelect?: (node: LayerNode) => void;
   onActivate?: (node: LayerNode) => void;
+  onRename?: (node: LayerNode, name: string) => void;
 }) {
   const [state, setState] = useState<LayerState>({});
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -86,6 +88,7 @@ function Harness({
       selectedId={selectedId}
       onSelect={onSelect}
       onActivate={onActivate}
+      onRename={onRename}
     />
   );
 }
@@ -204,16 +207,28 @@ describe("item rows", () => {
     );
   });
 
-  it("hands a double-click to the fly-to, not only to the pick", async () => {
+  it("hands Go to from the row's menu to the fly-to", async () => {
+    const user = userEvent.setup();
+    const onActivate = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} onActivate={onActivate} />);
+    await expand("Pin");
+    fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
+    await user.click(screen.getByRole("menuitem", { name: "Go to" }));
+    expect(onActivate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+    );
+  });
+
+  it("opens a double-clicked name for renaming rather than flying to it", async () => {
     const user = userEvent.setup();
     const onActivate = vi.fn();
     const a = opened("a.kmz", "id-a");
     render(<Harness files={[a]} onActivate={onActivate} />);
     await expand("Pin");
     await user.dblClick(pick("TMC-001"));
-    expect(onActivate).toHaveBeenCalledWith(
-      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
-    );
+    expect(screen.getByRole("textbox", { name: "Rename TMC-001" })).toHaveFocus();
+    expect(onActivate).not.toHaveBeenCalled();
   });
 
   it("lights the picked row, and only that one", async () => {
@@ -548,5 +563,190 @@ describe("the × on a row", () => {
   it("is missing from the two headings", () => {
     render(<Harness files={[opened("a.kmz")]} />);
     expect(screen.queryByRole("button", { name: /^(Delete|Close) (My|Temporary) Places/ })).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * Renaming a row where it stands. "Rename" in the menu of every item, folder
+ * and file — or a double-click on its name — turns the name into a field
+ * holding the current one, selected whole; Enter keeps what was typed, Esc
+ * puts the old name back, and a click elsewhere keeps what was typed too.
+ * What the new name does to the map is App's; these check the field, the
+ * keys, and that the caller is only ever handed a name worth recording.
+ */
+describe("renaming a row", () => {
+  const menuItem = (name: string) => screen.getByRole("menuitem", { name });
+  const field = (name: string) =>
+    screen.getByRole("textbox", { name: `Rename ${name}` }) as HTMLInputElement;
+  const noField = () => expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+
+  /** Open a row's menu and pick Rename. */
+  async function beginRename(target: HTMLElement): Promise<void> {
+    fireEvent.contextMenu(target, { clientX: 40, clientY: 40 });
+    await userEvent.click(menuItem("Rename"));
+  }
+
+  it("offers Rename on an item, a folder and a file — after Go to, ahead of the entry that takes something away", async () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    await expand("Pin");
+
+    for (const target of [pick("TMC-001"), row("Pin"), row("a.kmz")]) {
+      fireEvent.contextMenu(target, { clientX: 40, clientY: 40 });
+      const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+      expect(items.slice(0, 2)).toEqual(["Go to", "Rename"]);
+      expect(items).toHaveLength(3);
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    }
+  });
+
+  it("turns the name into a field holding the current name, focused and selected whole", async () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    await expand("Pin");
+    await beginRename(pick("TMC-001"));
+
+    const box = field("TMC-001");
+    expect(box).toHaveValue("TMC-001");
+    expect(box).toHaveFocus();
+    expect([box.selectionStart, box.selectionEnd]).toEqual([0, "TMC-001".length]);
+    // The name button is gone while the field stands in its place; the
+    // checkbox beside it stays, still named by the row.
+    expect(screen.queryByRole("button", { name: "TMC-001" })).not.toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "TMC-001" })).toBeInTheDocument();
+  });
+
+  it("keeps what was typed on Enter — over the old name, and trimmed", async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} onRename={onRename} />);
+    await expand("Pin");
+    await beginRename(pick("TMC-001"));
+
+    // Typed straight over the selection, the way a renamed file's name is.
+    await user.keyboard("  Creek Rd  {Enter}");
+
+    expect(onRename).toHaveBeenCalledTimes(1);
+    expect(onRename).toHaveBeenCalledWith(
+      expect.objectContaining({ id: placeItemId(a.file, "pins", a.pin.id) }),
+      "Creek Rd",
+    );
+    noField();
+    // The focus the field held lands back on the row's name, not on the body.
+    expect(screen.getByRole("button", { name: "TMC-001" })).toHaveFocus();
+  });
+
+  it("puts the old name back on Esc, and keeps the key to itself", async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn();
+    const onWindowKey = vi.fn();
+    window.addEventListener("keydown", onWindowKey);
+    try {
+      render(<Harness files={[opened("a.kmz")]} onRename={onRename} />);
+      await expand("Pin");
+      await beginRename(pick("TMC-001"));
+
+      await user.keyboard("Something else{Escape}");
+
+      expect(onRename).not.toHaveBeenCalled();
+      noField();
+      expect(pick("TMC-001")).toBeInTheDocument();
+      // Esc is also the app's "drop the pick" key, bound on the window. The
+      // field's Esc never gets that far, so the row stays picked.
+      const escapes = onWindowKey.mock.calls.filter(([event]) => event.key === "Escape");
+      expect(escapes).toHaveLength(0);
+    } finally {
+      window.removeEventListener("keydown", onWindowKey);
+    }
+  });
+
+  it("keeps what was typed when the focus goes elsewhere", async () => {
+    const onRename = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onRename={onRename} />);
+    await expand("Pin");
+    await beginRename(pick("TMC-001"));
+
+    fireEvent.change(field("TMC-001"), { target: { value: "Creek Rd" } });
+    fireEvent.blur(field("TMC-001"));
+
+    expect(onRename).toHaveBeenCalledWith(expect.anything(), "Creek Rd");
+    noField();
+  });
+
+  it("rejects a name that is nothing but blanks, and puts the old one back", async () => {
+    const onRename = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onRename={onRename} />);
+    await expand("Pin");
+    await beginRename(pick("TMC-001"));
+
+    fireEvent.change(field("TMC-001"), { target: { value: "   " } });
+    fireEvent.keyDown(field("TMC-001"), { key: "Enter" });
+
+    expect(onRename).not.toHaveBeenCalled();
+    expect(pick("TMC-001")).toBeInTheDocument();
+  });
+
+  it("records nothing for a name left as it was", async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onRename={onRename} />);
+    await expand("Pin");
+    await beginRename(pick("TMC-001"));
+
+    await user.keyboard("{Enter}");
+
+    expect(onRename).not.toHaveBeenCalled();
+    noField();
+  });
+
+  it("renames a folder by its word alone — the count is not part of the name", async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn();
+    const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
+    const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} onRename={onRename} />);
+    await beginRename(row("Pins"));
+
+    expect(field("Pins")).toHaveValue("Pins");
+    // The count stays on the row, after the field.
+    expect(row("Pins").textContent).toContain("(2)");
+    await user.keyboard("Study points{Enter}");
+
+    expect(onRename).toHaveBeenCalledWith(
+      expect.objectContaining({ id: MINE_LAYER.pins }),
+      "Study points",
+    );
+  });
+
+  it("renames a file", async () => {
+    const user = userEvent.setup();
+    const onRename = vi.fn();
+    render(<Harness files={[opened("a.kmz", "id-a")]} onRename={onRename} />);
+    await beginRename(row("a.kmz"));
+
+    expect(field("a.kmz")).toHaveValue("a.kmz");
+    await user.keyboard("site.kmz{Enter}");
+
+    expect(onRename).toHaveBeenCalledWith(
+      expect.objectContaining({ id: placeFileId("id-a") }),
+      "site.kmz",
+    );
+  });
+
+  it("does not let a file be dragged while its name is a field", async () => {
+    render(<Harness files={[opened("a.kmz")]} />);
+    expect(row("a.kmz")).toHaveAttribute("draggable", "true");
+
+    await beginRename(row("a.kmz"));
+
+    expect(row("a.kmz")).not.toHaveAttribute("draggable");
+  });
+
+  it("draws a renamed folder under its new name, count and all", () => {
+    const a = opened("a.kmz", "id-a");
+    a.file.folderNames = { pins: "Study points" };
+    render(<Harness files={[a]} />);
+    expect(box("Study points")).toHaveAccessibleName("Study points (1)");
+    expect(screen.queryByRole("checkbox", { name: /^Pin \(/ })).not.toBeInTheDocument();
   });
 });

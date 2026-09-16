@@ -239,8 +239,48 @@ def test_kept_file_rows_survive_a_sign_out(client):
 
     document = client.get("/api/my-places").json()["document"]
     assert document["files"] == [
-        {"id": "f1", "name": "client.kmz", "openedAt": 17, "items": ["p1"]}
+        {"id": "f1", "name": "client.kmz", "openedAt": 17, "items": ["p1"], "folderNames": {}}
     ]
+
+
+def test_renamed_folders_survive_a_sign_out(client):
+    """A group renamed in the Places panel keeps its name on whatever it is a
+    folder of — the file, or the document for the loose work — so both come
+    back as they were left, and a group never renamed comes back with nothing
+    to say about it."""
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [a_pin(id="p1"), a_pin(id="p2")],
+            "files": [
+                {
+                    "id": "f1",
+                    "name": "client.kmz",
+                    "openedAt": 17,
+                    "items": ["p1"],
+                    "folderNames": {"pins": "Study points"},
+                }
+            ],
+            "folderNames": {"pins": "Counts"},
+        },
+    )
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["files"][0]["folderNames"] == {"pins": "Study points"}
+    assert document["folderNames"] == {"pins": "Counts"}
+
+
+def test_a_document_saved_before_folders_could_be_renamed_still_loads(client, store):
+    """Rows written by an earlier build carry no folder names at all; they read
+    as never renamed rather than failing to load."""
+    store.rows["nds-26013"] = {
+        "pins": [a_pin(id="p1")],
+        "files": [{"id": "f1", "name": "client.kmz", "openedAt": 17, "items": ["p1"]}],
+    }
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["folderNames"] == {}
+    assert document["files"][0]["folderNames"] == {}
 
 
 def test_routes_are_kept_now(client):

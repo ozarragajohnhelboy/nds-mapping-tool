@@ -1,3 +1,8 @@
+// Type-only, so the two modules can name each other's shapes without either
+// loading the other: places.ts is built over these types, and the saved
+// document below carries a piece of the panel's model back.
+import type { FolderNames } from "./places";
+
 /** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
  *  KMZ/KML that still wears that file's name, pushpin color and folder until an
  *  analyst picks a study type for it. */
@@ -596,6 +601,9 @@ export interface MyPlacesDocument {
    * puts the same items back under the same names.
    */
   files: MyPlacesFile[];
+  /** What the loose groups under My Places have been renamed to, by kind —
+   *  the document's own folders, kept the way a file keeps its own. */
+  folderNames: FolderNames;
 }
 
 /** One kept file row, as the server stores it. Mirrors places.PlaceFile minus
@@ -605,6 +613,7 @@ export interface MyPlacesFile {
   name: string;
   openedAt: number;
   items: string[];
+  folderNames?: FolderNames;
 }
 
 /** What GET /api/my-places answers. See `saved` — it is not the same question

@@ -66,8 +66,18 @@ interface Props {
   /** A selectable row's name was clicked: pick the thing it stands for. A
    *  right-click picks it too, before its menu opens. */
   onSelect?: (node: LayerNode) => void;
-  /** A selectable row's name was double-clicked: go to it on the map. */
+  /** Go to a selectable row on the map: "Go to" from its menu, or a
+   *  double-click on the name of a row that cannot be renamed. */
   onActivate?: (node: LayerNode) => void;
+  /**
+   * A row was renamed in place: the node, and the name typed over it. Only
+   * ever offered on a node marked `renamable` — from its menu, or by a
+   * double-click on its name — and only ever called with a name worth having:
+   * trimmed, never empty, and never the name the row already wore, so the
+   * caller records a step for a rename and not for a field that was opened
+   * and closed again.
+   */
+  onRename?: (node: LayerNode, name: string) => void;
 }
 
 /**
@@ -86,8 +96,13 @@ interface RowHandlers {
   onDropNode: ((draggedId: string, targetId: string) => void) | null;
   onSelect: ((node: LayerNode) => void) | null;
   onActivate: ((node: LayerNode) => void) | null;
+  onRename: ((node: LayerNode, name: string) => void) | null;
   /** A row was right-clicked: open its menu there. */
   onMenu: (node: LayerNode, at: { x: number; y: number }) => void;
+  /** "Rename" was picked from a row's menu: turn its name into a field. */
+  onBeginRename: (node: LayerNode) => void;
+  /** The field is done with, whether or not it changed anything. */
+  onEndRename: () => void;
   removeLabel: string;
 }
 
@@ -102,13 +117,21 @@ interface RowProps {
   expanded: boolean;
   /** Whether this is the picked row. */
   selected: boolean;
+  /** Whether this row's name is currently a field being typed into. */
+  renaming: boolean;
   /**
    * What a group needs to draw its children, and what a leaf is not given:
    * handed only to rows with a branch beneath them, so that the hundreds of
    * leaves in a long list are untouched by a change to any of these — a
-   * checkbox ticked elsewhere, a group rolled up, a different row picked.
+   * checkbox ticked elsewhere, a group rolled up, a different row picked, a
+   * name opened for editing.
    */
-  branch: { state: LayerState; collapsed: ReadonlySet<string>; selectedId: string | null } | null;
+  branch: {
+    state: LayerState;
+    collapsed: ReadonlySet<string>;
+    selectedId: string | null;
+    renamingId: string | null;
+  } | null;
   handlers: RowHandlers;
 }
 
@@ -136,6 +159,7 @@ function rowPropsFor(
     check: layerCheck(node, branch.state),
     expanded: group && isExpanded(node, branch.collapsed),
     selected: node.selectable === true && branch.selectedId === node.id,
+    renaming: node.renamable === true && branch.renamingId === node.id,
     branch: group ? branch : null,
     handlers,
   };
@@ -146,11 +170,20 @@ function rowPropsFor(
 const rowName = (node: LayerNode): string =>
   node.count !== undefined ? `${node.label} (${node.count})` : node.label;
 
-/** What a row's menu offers, in the order it lists them. Empty for a row that
- *  can be neither closed nor deleted — the two fixed headings — which gets no
- *  menu at all rather than an empty one. */
+/** What a row's menu offers, in the order it lists them: going to the row on
+ *  the map, renaming it, then whichever of closing and deleting the row
+ *  allows — the harmless entries above the one that takes something away.
+ *  Empty for a row that can do none of it — the two fixed headings — which
+ *  gets no menu at all rather than an empty one. */
 function menuItemsFor(node: LayerNode, handlers: RowHandlers): RowMenuItem[] {
   const items: RowMenuItem[] = [];
+  if (node.selectable && handlers.onActivate) {
+    const activate = handlers.onActivate;
+    items.push({ label: "Go to", onPick: () => activate(node) });
+  }
+  if (node.renamable && handlers.onRename) {
+    items.push({ label: "Rename", onPick: () => handlers.onBeginRename(node) });
+  }
   if (node.removable && handlers.onRemove) {
     const remove = handlers.onRemove;
     items.push({ label: handlers.removeLabel, onPick: () => remove(node) });
@@ -160,6 +193,70 @@ function menuItemsFor(node: LayerNode, handlers: RowHandlers): RowMenuItem[] {
     items.push({ label: "Delete", danger: true, onPick: () => del(node) });
   }
   return items;
+}
+
+/**
+ * A row's name as a field, while it is being typed over.
+ *
+ * Google Earth's rename: the label turns into a box holding the current name,
+ * all of it selected so that typing replaces it. Enter keeps what was typed
+ * and Esc puts the old name back — and so does a name that is nothing but
+ * blanks, since a row with no name is a row nobody can find again. A click
+ * anywhere else, the ordinary way to stop typing, keeps what was typed too.
+ *
+ * What it hands back is already trimmed, and it hands back nothing at all for
+ * a name that is empty or unchanged: the caller is only told about a rename
+ * when one happened, and never has to ask.
+ */
+function RenameField({
+  name,
+  onFinish,
+}: {
+  name: string;
+  onFinish: (renamed: string | null) => void;
+}): JSX.Element {
+  const [draft, setDraft] = useState(name);
+  const inputRef = useRef<HTMLInputElement>(null);
+  // Answered once. Enter and Esc both take the field away, and taking a
+  // focused field away can fire its blur on the way out — a second answer
+  // from that blur would commit a rename Esc had just cancelled.
+  const done = useRef(false);
+  const finish = (renamed: string | null) => {
+    if (done.current) return;
+    done.current = true;
+    onFinish(renamed);
+  };
+  const commit = () => {
+    const typed = draft.trim();
+    finish(typed === "" || typed === name ? null : typed);
+  };
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    inputRef.current?.select();
+  }, []);
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      className="layer-rename-input"
+      aria-label={`Rename ${name}`}
+      value={draft}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={commit}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          commit();
+        } else if (event.key === "Escape") {
+          // Esc is also the app's "drop the pick" key. Stopping it here means
+          // the first Esc only puts the old name back and leaves the row picked.
+          event.stopPropagation();
+          finish(null);
+        }
+      }}
+    />
+  );
 }
 
 /**
@@ -181,6 +278,12 @@ function menuItemsFor(node: LayerNode, handlers: RowHandlers): RowMenuItem[] {
  * name picks it — and a click on "TMC-004" that quietly hid TMC-004 would be
  * the wrong one of the two.
  *
+ * While a row is being renamed — from its menu, or by a double-click on its
+ * name — the name, button or label text, gives way to a field in the same
+ * place (see RenameField); the checkbox stays, standing alone and named by
+ * the row as it is on a selectable row, since a field cannot sit inside a
+ * label without the label claiming the clicks on it.
+ *
  * Memoized, and the props are shaped for it: a leaf gets primitives and one
  * stable handlers object, so of a few hundred pin rows only the one whose
  * checkbox was ticked, or whose pick changed, is drawn again. The inner
@@ -194,6 +297,7 @@ const LayerRow = memo(function LayerRowBody({
   check,
   expanded,
   selected,
+  renaming,
   branch,
   handlers,
 }: RowProps): JSX.Element {
@@ -203,15 +307,19 @@ const LayerRow = memo(function LayerRowBody({
   // ever true on the row under the pointer, so the panel shows exactly one
   // place the file would land.
   const [over, setOver] = useState(false);
-  const { onDropNode, onRemove, onDelete, onSelect, onActivate, removeLabel } = handlers;
+  const { onDropNode, onRemove, onDelete, onSelect, onActivate, onRename, removeLabel } = handlers;
   const takesDrop = node.dropTarget === true && onDropNode !== null;
-  const canDrag = node.draggable === true && onDropNode !== null;
+  // Not while its name is a field: a drag that starts inside a text box is
+  // the browser's way of selecting text, and a row that picked itself up
+  // instead would make the field impossible to select in.
+  const canDrag = node.draggable === true && onDropNode !== null && !renaming;
   // A removable node with nothing in it is still a row that can be closed — an
   // opened file that turned out to hold nothing this map can draw is exactly
   // the file somebody most wants to be rid of.
   const removable = node.removable === true && onRemove !== null;
   const deletable = node.deletable === true && onDelete !== null;
   const selectable = node.selectable === true && onSelect !== null;
+  const renamable = node.renamable === true && onRename !== null;
   const hasMenu = menuItemsFor(node, handlers).length > 0;
 
   // Brought into view when it becomes the picked row — a pin clicked on the
@@ -224,11 +332,43 @@ const LayerRow = memo(function LayerRowBody({
     rowRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
   }, [selected]);
 
+  // When the rename field goes, the focus it held goes with it — to the body,
+  // from where Tab starts over at the top of the page. Put it back on the
+  // row's name, which is where a keyboard user was when they opened the menu.
+  // Only when nothing else has taken it: a click on another row is what ended
+  // the rename in the mouse's case, and that row is where the focus belongs.
+  const wasRenaming = useRef(renaming);
+  useEffect(() => {
+    if (wasRenaming.current && !renaming && document.activeElement === document.body) {
+      rowRef.current?.querySelector<HTMLElement>(".layer-pick")?.focus();
+    }
+    wasRenaming.current = renaming;
+  }, [renaming]);
+
   const count = node.count !== undefined && (
     <>
       {" "}
       <span className="layer-count">({node.count})</span>
     </>
+  );
+
+  /** The row's checkbox. Named by the row itself wherever no label wraps it —
+   *  beside a name that is a button, or beside a name that is a field. */
+  const checkbox = (named: boolean) => (
+    <input
+      type="checkbox"
+      className="layer-check"
+      aria-label={named ? rowName(node) : undefined}
+      checked={check === "on"}
+      disabled={node.disabled}
+      // The in-between state is a property, not an attribute — there is no
+      // markup for it — so it is written onto the element each render rather
+      // than passed as a prop.
+      ref={(el) => {
+        if (el) el.indeterminate = check === "mixed";
+      }}
+      onChange={() => handlers.onToggle(node)}
+    />
   );
 
   return (
@@ -302,29 +442,45 @@ const LayerRow = memo(function LayerRowBody({
           <span className="layer-twisty is-leaf" aria-hidden="true" />
         )}
 
-        {selectable ? (
+        {renaming && onRename ? (
           <>
-            <input
-              type="checkbox"
-              className="layer-check"
-              aria-label={rowName(node)}
-              checked={check === "on"}
-              disabled={node.disabled}
-              // The in-between state is a property, not an attribute — there is
-              // no markup for it — so it is written onto the element each render
-              // rather than passed as a prop.
-              ref={(el) => {
-                if (el) el.indeterminate = check === "mixed";
-              }}
-              onChange={() => handlers.onToggle(node)}
-            />
+            {checkbox(true)}
+            {/* The field takes the name's place and nothing else's: the icon
+                stays ahead of it and the count after it, since neither is
+                part of what is being typed — "Pins (12)" renamed is the word,
+                not the number. */}
+            <span className="layer-rename">
+              {node.icon ? <span className="layer-icon">{node.icon}</span> : null}
+              <RenameField
+                name={node.label}
+                onFinish={(renamed) => {
+                  if (renamed !== null) onRename(node, renamed);
+                  handlers.onEndRename();
+                }}
+              />
+              {count}
+            </span>
+          </>
+        ) : selectable ? (
+          <>
+            {checkbox(true)}
             <button
               type="button"
               className="layer-pick"
               title={node.hint}
               aria-current={selected || undefined}
               onClick={() => onSelect(node)}
-              onDoubleClick={onActivate ? () => onActivate(node) : undefined}
+              // A double-click on the name opens it for renaming — the same
+              // field the menu's Rename opens, reached the way a file's name
+              // is in a file manager. A row that cannot be renamed keeps
+              // Earth's fly-to on the gesture instead.
+              onDoubleClick={
+                renamable
+                  ? () => handlers.onBeginRename(node)
+                  : onActivate
+                    ? () => onActivate(node)
+                    : undefined
+              }
             >
               {node.icon ? <span className="layer-icon">{node.icon}</span> : null}
               <span className="layer-name">{node.label}</span>
@@ -333,16 +489,7 @@ const LayerRow = memo(function LayerRowBody({
           </>
         ) : (
           <label className="layer-label" title={node.hint}>
-            <input
-              type="checkbox"
-              className="layer-check"
-              checked={check === "on"}
-              disabled={node.disabled}
-              ref={(el) => {
-                if (el) el.indeterminate = check === "mixed";
-              }}
-              onChange={() => handlers.onToggle(node)}
-            />
+            {checkbox(false)}
             {node.icon ? <span className="layer-icon">{node.icon}</span> : null}
             <span className="layer-name">{node.label}</span>
             {/* Part of the label, so the checkbox is named "Pins (12)" the way
@@ -412,7 +559,9 @@ const LayerRow = memo(function LayerRowBody({
  * A selectable row (see `LayerNode.selectable`) adds a second control beside
  * the box — its name, as a button that picks the item — so a row for one pin
  * is reached by Tab twice: once for whether it shows, once for picking it.
- * A row that can be closed or deleted has a right-click menu saying so.
+ * A row that can be gone to, renamed, closed or deleted has a right-click
+ * menu saying so; "Rename", like a double-click on the name, turns the name
+ * into a field where it stands.
  *
  * The dock section owns the header, collapse control, scrolling and hidden count.
  */
@@ -431,12 +580,16 @@ export function LayersPanel({
   selectedId = null,
   onSelect,
   onActivate,
+  onRename,
 }: Props): JSX.Element {
   // The one open menu: which row, and where. Owned here rather than per row so
   // there is only ever one, and so a row can be redrawn — or drop out of the
   // tree — without taking a menu's state with it.
   const [menu, setMenu] = useState<{ node: LayerNode; at: { x: number; y: number } } | null>(null);
   const closeMenu = useCallback(() => setMenu(null), []);
+  // The one row being renamed, by id, for the same reasons: one field at a
+  // time, and a field that outlives a redraw of its row.
+  const [renamingId, setRenamingId] = useState<string | null>(null);
   // The app writes these inline — a fresh function every render — and a fresh
   // function would redraw every memoized row. So the rows get stable wrappers
   // instead, rebuilt only when a callback appears or disappears (which is what
@@ -450,13 +603,19 @@ export function LayersPanel({
     onDropNode,
     onSelect,
     onActivate,
+    onRename,
     onMenu: (node: LayerNode, at: { x: number; y: number }) => setMenu({ node, at }),
+    onBeginRename: (node: LayerNode) => setRenamingId(node.id),
+    onEndRename: () => setRenamingId(null),
   });
   const handlers = useMemo<RowHandlers>(() => ({ ...stable, removeLabel }), [stable, removeLabel]);
-  // One object while none of the three has moved, so a render of the app that
+  // One object while none of the four has moved, so a render of the app that
   // touched none of them — a keystroke in a name field, say — leaves every
   // row, group and leaf alike, exactly as it was.
-  const branch = useMemo(() => ({ state, collapsed, selectedId }), [state, collapsed, selectedId]);
+  const branch = useMemo(
+    () => ({ state, collapsed, selectedId, renamingId }),
+    [state, collapsed, selectedId, renamingId],
+  );
   return (
     <>
       <ul className="layers-tree" id={`${id}-tree`} aria-label={title}>

@@ -38,9 +38,9 @@
  * its folder. A row carries the item's kind and its current name (the name
  * Location details shows — a pin's export name, a route's "Route 001"), a
  * checkbox that hides that one item, and it can be picked: a click on the name
- * picks the item on the map and in Location details, a double-click flies to
- * it. The groups start rolled up, so a few hundred pins are a row saying
- * "Pins (300)" until somebody asks to see them.
+ * picks the item on the map and in Location details, and "Go to" in its menu
+ * flies to it. The groups start rolled up, so a few hundred pins are a row
+ * saying "Pins (300)" until somebody asks to see them.
  *
  * Every row but the two headings can be deleted — from its right-click menu,
  * or with Delete while it is picked. An item goes the way its card's remove
@@ -48,6 +48,15 @@
  * confirmation; a file is *closed*, Earth's word for it, by the same road its
  * × takes. The rows only say what they are (`deletable`, `removable`); what
  * deleting does to the map is App's, and every one of them is one undo step.
+ *
+ * Every row but the two headings can be renamed too, in place — from the same
+ * menu, or with a double-click on the name. An item's name is the item's own: a pin's
+ * export name, an area's, a route's, and renaming the row renames the thing
+ * everywhere it is called that. A file's name is the row's label and nothing
+ * more; the file on disk is never touched. A group's name is kept on whatever
+ * the group is a folder *of* — the file, for a file's groups, or the document
+ * itself for the loose work under My Places — so it is saved wherever that is
+ * saved, and comes back with it. See `FolderNames`.
  *
  * ## Export
  *
@@ -90,7 +99,25 @@ export interface PlaceFile {
   home: PlaceHome;
   /** Client ids of the document items this file brought. */
   items: string[];
+  /** What the analyst has renamed this file's groups to. Absent, or absent
+   *  for a kind, means the group reads its default — "Pins", "Areas". */
+  folderNames?: FolderNames;
 }
+
+/** The six kinds a row can count. */
+export type PlaceKind = keyof PlaceDoc;
+
+/**
+ * The names given to the groups under one heading or file, by the kind each
+ * group holds — "Pins" renamed to "Study points".
+ *
+ * Keyed by kind rather than by row id because the group *is* the kind: there
+ * is exactly one Pins group under a file and one under My Places, and it is
+ * the same group however many pins come and go beneath it. An entry missing
+ * is a group still wearing its default name; there is no entry for a group
+ * that has never been renamed, so the empty object is the ordinary case.
+ */
+export type FolderNames = Partial<Record<PlaceKind, string>>;
 
 /** Anything in the document that a file can have brought. */
 interface Identified {
@@ -122,9 +149,6 @@ export const EMPTY_PLACE_DOC: PlaceDoc = {
   icons: [],
   routes: [],
 };
-
-/** The six kinds a row can count. */
-export type PlaceKind = keyof PlaceDoc;
 
 /** Anything in the document that gets a row. */
 type PlaceItem = PlaceDoc[PlaceKind][number];
@@ -398,8 +422,18 @@ function describeItem(
  * The rows come in Location details' order, and a pin's row reads the name
  * its card does — see inPanelOrder and describeItem — so an analyst looking
  * from one panel to the other finds the same list.
+ *
+ * Every item, group and file can be renamed in place (`renamable`). A group
+ * reads the name it was given, when it was given one: a file's groups from
+ * the file, the loose groups under My Places from `looseFolderNames`, which
+ * is the document's own — see `FolderNames`.
  */
-export function placesTree(files: PlaceFile[], doc: PlaceDoc, icons: TreeIcons): LayerNode[] {
+export function placesTree(
+  files: PlaceFile[],
+  doc: PlaceDoc,
+  icons: TreeIcons,
+  looseFolderNames: FolderNames = {},
+): LayerNode[] {
   const kindIcon = (kind: PlaceKind) => icons[kind]();
   // Over the document as it stands, not as it is reordered below: the names
   // are the ones Location details builds from the same array.
@@ -412,6 +446,7 @@ export function placesTree(files: PlaceFile[], doc: PlaceDoc, icons: TreeIcons):
     icon: kindIcon(kind),
     selectable: true,
     deletable: true,
+    renamable: true,
   });
 
   /** One heading's or file's groups: a row per kind with the items beneath.
@@ -421,15 +456,19 @@ export function placesTree(files: PlaceFile[], doc: PlaceDoc, icons: TreeIcons):
     PLACE_KINDS.flatMap(({ kind, one, many }) => {
       const items = pick(kind);
       if (items.length === 0) return [];
+      // The name it was given, else the kind's own — singular for a group of
+      // one, so a row never says "1 pins".
+      const given = (owner ? owner.folderNames : looseFolderNames)?.[kind];
       return [
         {
           id: owner ? placeKindId(owner.id, kind) : MINE_LAYER[kind],
-          label: items.length === 1 ? one : many,
+          label: given ?? (items.length === 1 ? one : many),
           count: items.length,
           icon: kindIcon(kind),
           collapsedByDefault: true,
           selectable: true,
           deletable: true,
+          renamable: true,
           hint:
             !owner && kind === "routes"
               ? "Uploaded routes — working drawings, never exported"
@@ -451,6 +490,9 @@ export function placesTree(files: PlaceFile[], doc: PlaceDoc, icons: TreeIcons):
       // Picked like any other row, so Delete on a picked file closes it too.
       removable: true,
       selectable: true,
+      // The label only: the file on disk is never touched, and the export
+      // scope picker, which lists files by this name, follows the new one.
+      renamable: true,
       // Picked up and dropped on the other heading — Earth's own gesture, and
       // the only way a file crosses between them.
       draggable: true,
