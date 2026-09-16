@@ -22,12 +22,12 @@ import {
   placesTree,
   saveTemporary,
   scopeContents,
-} from "./places";
-import type { PlaceDoc, PlaceFile } from "./places";
-import { toggleLayer } from "./layers";
-import type { LayerNode, LayerState } from "./layers";
-import { orderedPins, panelEntries } from "./panelOrder";
-import { newCamera, newPath, newPin, newPolygon, newRoute } from "./types";
+} from "../src/places";
+import type { PlaceDoc, PlaceFile } from "../src/places";
+import { toggleLayer } from "../src/layers";
+import type { LayerNode, LayerState } from "../src/layers";
+import { orderedPins, panelEntries } from "../src/panelOrder";
+import { newCamera, newPath, newPin, newPolygon, newRoute } from "../src/types";
 
 function doc(over: Partial<PlaceDoc> = {}): PlaceDoc {
   return { ...EMPTY_PLACE_DOC, ...over };
