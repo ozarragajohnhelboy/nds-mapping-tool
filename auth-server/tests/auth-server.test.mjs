@@ -124,6 +124,19 @@ describe("GET /api/auth/mode", () => {
     expect(res.body).toMatchObject({ network: "external", ntlm: false, clientIp: "8.8.8.8" });
   });
 
+  it("does not treat the HTTPS reverse proxy as an internal client", async () => {
+    const res = await request(app)
+      .get("/api/auth/mode")
+      .set("X-Real-IP", "192.168.0.1")
+      .set("X-Forwarded-For", "8.8.8.8");
+    expect(res.body).toMatchObject({ network: "external", ntlm: false, clientIp: "8.8.8.8" });
+  });
+
+  it("fails closed to external when only the reverse-proxy address is visible", async () => {
+    const res = await request(app).get("/api/auth/mode").set("X-Real-IP", "192.168.0.1");
+    expect(res.body).toMatchObject({ network: "external", ntlm: false, clientIp: "" });
+  });
+
   it("reports whether external accounts are configured", async () => {
     isEnabled.mockReturnValue(false);
     const res = await request(app).get("/api/auth/mode").set("X-Real-IP", "8.8.8.8");
@@ -180,6 +193,14 @@ describe("POST /api/auth/login/ad", () => {
       .send({ username: "nds-26013", password: "pw" });
     expect(res.status).toBe(403);
     expect(res.body.error).toMatch(/NDS network/i);
+  });
+
+  it("rejects the HTTPS reverse proxy itself so AD bind is not reachable from the internet", async () => {
+    const res = await request(app)
+      .post("/api/auth/login/ad")
+      .set("X-Real-IP", "192.168.0.1")
+      .send({ username: "nds-26013", password: "pw" });
+    expect(res.status).toBe(403);
   });
 
   it("requires both fields for intranet clients", async () => {
