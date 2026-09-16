@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { LayersPanel } from "./LayersPanel";
 import { BASE_LAYER, DEFAULT_LAYERS, toggleLayer } from "../layers";
@@ -179,4 +179,62 @@ describe("rolling parts of the tree up", () => {
 
      The "n hidden" count moved with it, onto the tab — see PinPanel's tests for
      the badge, and layers.test.ts for the counting itself. */
+});
+
+/**
+ * Where "Rename" is offered at all. The gesture itself — the field, the keys,
+ * what is handed back — is driven through the Places panel, which is the
+ * panel that has anything to rename; what belongs here is the rule that a
+ * basemap tree, which marks no row renamable and passes no listener, never
+ * grows the entry by accident.
+ */
+describe("offering a rename", () => {
+  const TREE: LayerNode[] = [
+    { id: "named", label: "Named", removable: true, renamable: true },
+    { id: "fixed", label: "Fixed", removable: true },
+  ];
+  const rowOf = (label: string) => screen.getByText(label).closest(".layer-row") as HTMLElement;
+  const menuLabels = () => screen.getAllByRole("menuitem").map((item) => item.textContent);
+  const closeMenu = async () => {
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+  };
+  const panel = (onRename?: (node: LayerNode, name: string) => void) => (
+    <LayersPanel
+      title="Layers"
+      id="test"
+      tree={TREE}
+      state={{}}
+      collapsed={new Set()}
+      onToggle={vi.fn()}
+      onCollapse={vi.fn()}
+      onRemove={vi.fn()}
+      onRename={onRename}
+    />
+  );
+
+  it("offers it only on a row that says it can be renamed", async () => {
+    render(panel(vi.fn()));
+    fireEvent.contextMenu(rowOf("Named"), { clientX: 10, clientY: 10 });
+    expect(menuLabels()).toEqual(["Rename", "Remove"]);
+    await closeMenu();
+
+    fireEvent.contextMenu(rowOf("Fixed"), { clientX: 10, clientY: 10 });
+    expect(menuLabels()).toEqual(["Remove"]);
+  });
+
+  it("offers it only to a panel that is listening for one", () => {
+    render(panel());
+    fireEvent.contextMenu(rowOf("Named"), { clientX: 10, clientY: 10 });
+    expect(menuLabels()).toEqual(["Remove"]);
+  });
+
+  it("offers no folder, on a row or on the empty space, to a panel that cannot make one", () => {
+    render(panel());
+    fireEvent.contextMenu(rowOf("Named"), { clientX: 10, clientY: 10 });
+    expect(menuLabels()).not.toContain("New folder");
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.contextMenu(document.querySelector(".layers-tree-shell")!, { clientX: 10, clientY: 300 });
+    expect(screen.queryByRole("menuitem", { name: "New folder" })).not.toBeInTheDocument();
+  });
 });

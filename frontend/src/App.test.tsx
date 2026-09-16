@@ -57,7 +57,7 @@ import {
   parseRouteFile,
   saveMyPlaces,
 } from "./api";
-import { saveTemporary } from "./places";
+import { EMPTY_SHELF, loadTemporary, saveTemporary } from "./places";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -1648,6 +1648,8 @@ describe("places", () => {
     icons: [],
     routes: [],
     files: [],
+    folderNames: {},
+    folders: [],
     region: "",
     ...over,
   });
@@ -1858,13 +1860,865 @@ describe("places", () => {
       expect(within(mine).queryByRole("checkbox", { name: /^Pins? \(/ })).toBeNull();
     });
 
-    it("gives the two headings no menu", async () => {
+    it("gives the two headings nothing to close or delete, and no ×", async () => {
       await renderApp();
       await openStudyFile();
       openPlacesPanel();
+      for (const heading of ["My Places", "Temporary Places"]) {
+        fireEvent.contextMenu(placesRow(heading), { clientX: 30, clientY: 30 });
+        expect(screen.queryByRole("menuitem", { name: "Delete" })).toBeNull();
+        expect(screen.queryByRole("menuitem", { name: "Close" })).toBeNull();
+        fireEvent.keyDown(window, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+        // Delete over a picked heading is a key with nothing to do.
+        fireEvent.click(screen.getByRole("button", { name: heading }));
+        fireEvent.keyDown(window, { key: "Delete" });
+        expect(screen.queryByRole("alertdialog")).toBeNull();
+      }
+      expect(screen.queryByRole("button", { name: /^(Delete|Close) (My|Temporary) Places/ })).toBeNull();
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+    });
+  });
+
+  /**
+   * Renaming from the panel — Google Earth's gesture, over every row but the
+   * two headings. The field and its keys are the panel's, tested with it; what
+   * these drive is what a name typed there does to the rest of the app: a
+   * pin's card, marker and export all reading the one name, a folder's or a
+   * file's new name landing where that folder or file is saved, and every
+   * rename being one step back.
+   */
+  describe("renaming from the panel", () => {
+    /** Open a row's menu, pick Rename, and type the name over the old one. */
+    function renameRow(target: HTMLElement, was: string, to: string): void {
+      fireEvent.contextMenu(target, { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      const field = screen.getByRole("textbox", { name: `Rename ${was}` });
+      fireEvent.change(field, { target: { value: to } });
+      fireEvent.keyDown(field, { key: "Enter" });
+    }
+
+    it("renames a pin from its row — the card, the row and the undo control all say so", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      renameRow(screen.getByRole("button", { name: "TMC-001" }), "TMC-001", "Creek Rd");
+
+      // The same pin everywhere: its card in Location details, the row that
+      // named it, and the name field the card would have renamed it from.
+      expect(pinNames()).toEqual(["Creek Rd", "TMC-002"]);
+      expect(screen.getByRole("button", { name: "Creek Rd" })).toBeInTheDocument();
+      fireEvent.click(within(pinDrawer()).getByRole("button", { name: "Show details for Creek Rd" }));
+      expect(within(pinDrawer()).getByLabelText("Name for First Street")).toHaveValue("Creek Rd");
+
+      // One step, named for what it did.
+      expect(undoButton()).toHaveAccessibleName("Undo renaming TMC-001");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+      expect(screen.getByRole("button", { name: "TMC-001" })).toBeInTheDocument();
+    });
+
+    it("renames a pin from a double-click on its row", async () => {
+      const user = userEvent.setup();
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      await user.dblClick(screen.getByRole("button", { name: "TMC-002" }));
+      await user.keyboard("Creek Rd{Enter}");
+
+      expect(pinNames()).toEqual(["TMC-001", "Creek Rd"]);
+      expect(screen.getByRole("button", { name: "Creek Rd" })).toBeInTheDocument();
+      expect(undoButton()).toHaveAccessibleName("Undo renaming TMC-002");
+    });
+
+    it("goes to a row from its menu — the gesture the double-click used to carry", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "TMC-002" }), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Go to" }));
+
+      // No map in these tests to fly, so what can be seen is that nothing was
+      // renamed and the row stays picked — the go-to took the pick, not a name.
+      expect(screen.queryByRole("textbox", { name: /^Rename / })).toBeNull();
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+      expect(screen.getByRole("button", { name: "TMC-002" })).toHaveAttribute("aria-current", "true");
+    });
+
+    it("exports a pin under the name its row was given", async () => {
+      const user = userEvent.setup();
+      vi.mocked(generateKmz).mockResolvedValue(new Blob(["kmz"]));
+      URL.createObjectURL = vi.fn(() => "blob:export");
+      URL.revokeObjectURL = vi.fn();
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+      renameRow(screen.getByRole("button", { name: "TMC-002" }), "TMC-002", "Creek Rd");
+
+      await user.selectOptions(screen.getByLabelText("Region"), "ne");
+      await user.click(screen.getByRole("button", { name: /Generate & Download/ }));
+
+      await waitFor(() => expect(generateKmz).toHaveBeenCalled());
+      const sent = vi.mocked(generateKmz).mock.calls.at(-1)![0];
+      expect(sent.map((pin) => pin.nameOverride)).toEqual(["TMC-001", "Creek Rd"]);
+    });
+
+    it("keeps the client's Custom ID on a pin renamed from its row, as the card would", async () => {
+      await renderApp();
+      vi.mocked(parseCsvFile).mockResolvedValue({
+        rows: [
+          {
+            street: "Creek Rd",
+            city: "",
+            state: "",
+            address: "Creek Rd",
+            customId: "821007",
+            lat: 41.79,
+            lon: -73.93,
+          },
+        ],
+      });
+      const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+      fireEvent.change(input, {
+        target: { files: [new File(["Location,Coordinates"], "prepped.csv", { type: "text/csv" })] },
+      });
+      await screen.findAllByText(/1 location added/);
+      expect(pinNames()).toEqual(["TMC-001 821007"]);
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pin" }));
+
+      renameRow(
+        screen.getByRole("button", { name: "TMC-001 821007" }),
+        "TMC-001 821007",
+        "Creek Rd count",
+      );
+
+      // The id is the client's reference for the junction, so a rename cannot
+      // lose it — the row, like the card, settles on the name the pin exports as.
+      expect(pinNames()).toEqual(["Creek Rd count 821007"]);
+      expect(screen.getByRole("button", { name: "Creek Rd count 821007" })).toBeInTheDocument();
+    });
+
+    it("shows a name typed on the card in the row at once — one name, never two", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+      fireEvent.click(within(pinDrawer()).getByRole("button", { name: "Show details for TMC-001" }));
+
+      const nameBox = within(pinDrawer()).getByLabelText("Name for First Street");
+      fireEvent.change(nameBox, { target: { value: "Creek Rd" } });
+
+      // Before the field is even left: the row follows the keystrokes.
+      expect(screen.getByRole("button", { name: "Creek Rd" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "TMC-001" })).toBeNull();
+    });
+
+    it("renames a camera from its row, the way its card does", async () => {
+      await renderApp();
+      vi.mocked(parseFile).mockResolvedValue({
+        pins: [serverPin("First Street")],
+        polygons: [],
+        paths: [],
+        cameras: [{ name: "CAM-001", lat: 40.6, lon: -73.9, sourceFolder: [] }],
+        icons: [],
+        fileName: "study.kmz",
+        skipped: 0,
+      });
+      const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+      fireEvent.change(input, {
+        target: { files: [new File(["<kml/>"], "study.kmz", { type: "application/vnd.google-earth.kmz" })] },
+      });
+      await screen.findAllByText(/Opened study\.kmz/);
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Camera" }));
+
+      renameRow(screen.getByRole("button", { name: "CAM-001" }), "CAM-001", "Pole cam");
+
+      expect(within(pinDrawer()).getByLabelText("Label for Pole cam")).toHaveValue("Pole cam");
+      expect(screen.getByRole("button", { name: "Pole cam" })).toBeInTheDocument();
+      expect(undoButton()).toHaveAccessibleName("Undo renaming CAM-001");
+    });
+
+    it("renames a path from its row — it has no card to be renamed on", async () => {
+      await renderApp();
+      vi.mocked(parseFile).mockResolvedValue({
+        pins: [],
+        polygons: [],
+        paths: [
+          {
+            name: "Untitled Path",
+            points: [
+              { lat: 40.6, lon: -73.9 },
+              { lat: 40.61, lon: -73.91 },
+            ],
+            color: "ylw",
+            sourceFolder: [],
+          },
+        ],
+        cameras: [],
+        icons: [],
+        fileName: "lines.kmz",
+        skipped: 0,
+      });
+      const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+      fireEvent.change(input, {
+        target: { files: [new File(["<kml/>"], "lines.kmz", { type: "application/vnd.google-earth.kmz" })] },
+      });
+      await screen.findAllByText(/Opened lines\.kmz/);
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Path" }));
+
+      renameRow(screen.getByRole("button", { name: "Untitled Path" }), "Untitled Path", "Fence line");
+
+      expect(screen.getByRole("button", { name: "Fence line" })).toBeInTheDocument();
+      expect(undoButton()).toHaveAccessibleName("Undo renaming Untitled Path");
+    });
+
+    it("renames a route from its row, and the counters named after it follow", async () => {
+      const line = [
+        { lat: 40, lon: -74 },
+        { lat: 40.1, lon: -74 },
+        { lat: 40.2, lon: -74 },
+      ];
+      vi.mocked(fetchMyPlaces).mockResolvedValueOnce({
+        saved: true,
+        document: savedDoc({
+          pins: [
+            {
+              ...serverPin("Route 001"),
+              id: "atr-1",
+              type: "ATR",
+              seq: 1,
+              lat: line[1].lat,
+              lon: line[1].lon,
+            } as Pin,
+          ],
+          routes: [
+            {
+              id: "r-1",
+              name: "Route 001",
+              beginning: { at: line[0], label: "First St", address: "First St, Poughkeepsie, NY" },
+              ending: { at: line[2], label: "Second St", address: "Second St, Poughkeepsie, NY" },
+              points: line,
+              stops: [{ pinId: "atr-1", moved: false }],
+            },
+          ],
+        }),
+      });
+      await renderApp();
+      // The route's counter is a row inside the route's card rather than a
+      // card of its own, so it is the card that says the restore has landed.
+      await waitFor(() => expect(within(pinDrawer()).getByText("Route 001")).toBeInTheDocument());
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Route" }));
+
+      renameRow(screen.getByRole("button", { name: "Route 001" }), "Route 001", "Creek Rd run");
+
+      // The route's card, and the row: one name.
+      expect(within(pinDrawer()).getByText("Creek Rd run")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Creek Rd run" })).toBeInTheDocument();
+      // The ATR pin it placed was named after it, and still is.
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pin" }));
+      expect(screen.getByRole("button", { name: "ATR-001" })).toHaveAttribute("title", "Source: Creek Rd run");
+      expect(undoButton()).toHaveAccessibleName("Undo renaming Route 001");
+    });
+
+    it("renames a folder, and the name goes wherever the file is kept", async () => {
+      vi.mocked(saveMyPlaces).mockClear();
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+
+      renameRow(placesRow("Pins"), "Pins", "Study points");
+
+      expect(placesBox("Study points")).toHaveAccessibleName("Study points (2)");
+      expect(undoButton()).toHaveAccessibleName("Undo renaming Pins");
+      // Still Temporary Places' — remembered in this browser, with the file.
+      expect(loadTemporary().files[0].folderNames).toEqual({ pins: "Study points" });
+
+      // Kept, the name travels to the server with the file.
+      await keepInMyPlaces("study.kmz");
+      await waitFor(
+        () => expect(vi.mocked(saveMyPlaces).mock.calls.at(-1)?.[0].files).toHaveLength(1),
+        { timeout: 4000 },
+      );
+      const sent = vi.mocked(saveMyPlaces).mock.calls.at(-1)![0];
+      expect(sent.files[0].folderNames).toEqual({ pins: "Study points" });
+    });
+
+    it("brings a renamed loose folder back at sign-in, and saves it renamed again", async () => {
+      vi.mocked(saveMyPlaces).mockClear();
+      vi.mocked(fetchMyPlaces).mockResolvedValueOnce({
+        saved: true,
+        document: savedDoc({
+          pins: [{ ...serverPin("Saved Street"), id: "kept-1", seq: 1 } as Pin],
+          folderNames: { pins: "Counts" },
+        }),
+      });
+      await renderApp();
+      await waitFor(() => expect(pinNames()).toEqual(["TMC-001"]));
+      openPlacesPanel();
+      expect(placesBox("Counts")).toHaveAccessibleName("Counts (1)");
+
+      renameRow(placesRow("Counts"), "Counts", "Study points");
+
+      expect(placesBox("Study points")).toHaveAccessibleName("Study points (1)");
+      await waitFor(
+        () =>
+          expect(vi.mocked(saveMyPlaces).mock.calls.at(-1)?.[0].folderNames).toEqual({
+            pins: "Study points",
+          }),
+        { timeout: 4000 },
+      );
+    });
+
+    it("renames a file — its row and the export scope follow, and its contents are untouched", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+
+      renameRow(placesRow("study.kmz"), "study.kmz", "site.kmz");
+
+      expect(placesBox("site.kmz")).toHaveAccessibleName("site.kmz (2)");
+      expect(screen.queryByRole("checkbox", { name: /^study\.kmz/ })).toBeNull();
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+      const scopes = Array.from(screen.getByLabelText<HTMLSelectElement>("What to export").options).map(
+        (option) => option.textContent,
+      );
+      expect(scopes).toContain("site.kmz — 2 pins");
+      expect(loadTemporary().files[0].name).toBe("site.kmz");
+
+      expect(undoButton()).toHaveAccessibleName("Undo renaming study.kmz");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(placesBox("study.kmz")).toBeInTheDocument());
+    });
+
+    it("leaves a picked row alone while its name is being typed", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "TMC-001" }), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Rename" }));
+      const field = screen.getByRole("textbox", { name: "Rename TMC-001" });
+      // Delete belongs to the field while it has the focus, not to the row
+      // behind it; Esc puts the old name back and leaves the row picked.
+      fireEvent.keyDown(field, { key: "Delete" });
+      fireEvent.keyDown(field, { key: "Escape" });
+
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+      expect(screen.getByRole("button", { name: "TMC-001" })).toHaveAttribute("aria-current", "true");
+    });
+  });
+
+  /**
+   * Folders of the analyst's own — Earth's Add ▸ Folder, from the header's
+   * button, the empty space's menu or a row's. A new one is "Untitled Folder"
+   * with its name open for typing, made inside the picked folder or heading
+   * (else at the top of Temporary Places), picked, and one step back for
+   * undo, name and all. It persists with its heading like a file does.
+   */
+  describe("folders", () => {
+    const newFolderButton = () => screen.getByRole("button", { name: "New folder" });
+    const nameField = () =>
+      screen.getByRole("textbox", { name: "Rename Untitled Folder" }) as HTMLInputElement;
+    /** Type a name into the field a new folder opens with, and press Enter. */
+    const nameIt = (name: string) => {
+      fireEvent.change(nameField(), { target: { value: name } });
+      fireEvent.keyDown(nameField(), { key: "Enter" });
+    };
+    const branchOf = (label: string) => placesBox(label).closest(".layer-item") as HTMLElement;
+    const depthOf = (label: string) => placesRow(label).style.getPropertyValue("--layer-depth");
+
+    it("makes a folder from the header's button — Untitled Folder, name open for typing, one step back", async () => {
+      await renderApp();
+      openPlacesPanel();
+
+      fireEvent.click(newFolderButton());
+
+      // Under Temporary Places, since nothing was picked; picked itself, and
+      // its name selected whole for typing over.
+      const temporary = branchOf("Temporary Places");
+      expect(within(temporary).getByRole("checkbox", { name: "Untitled Folder" })).toBeChecked();
+      expect(nameField()).toHaveFocus();
+      expect([nameField().selectionStart, nameField().selectionEnd]).toEqual([0, "Untitled Folder".length]);
+
+      nameIt("Site A");
+      expect(within(temporary).getByRole("checkbox", { name: "Site A" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Site A" })).toHaveAttribute("aria-current", "true");
+
+      // Made and named is one thing done: one undo takes the named folder away.
+      expect(undoButton()).toHaveAccessibleName("Undo adding a folder");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(screen.queryByRole("checkbox", { name: "Site A" })).toBeNull());
+      expect(screen.queryByRole("checkbox", { name: "Untitled Folder" })).toBeNull();
+    });
+
+    it("keeps the default name when Esc is pressed on the new folder's name", async () => {
+      await renderApp();
+      openPlacesPanel();
+      fireEvent.click(newFolderButton());
+
+      fireEvent.keyDown(nameField(), { key: "Escape" });
+
+      expect(screen.queryByRole("textbox", { name: /^Rename / })).toBeNull();
+      expect(placesBox("Untitled Folder")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Untitled Folder" })).toHaveAttribute("aria-current", "true");
+      expect(undoButton()).toHaveAccessibleName("Undo adding a folder");
+    });
+
+    it("makes the next folder inside the picked one, unrolled, picked and one level further in", async () => {
+      await renderApp();
+      openPlacesPanel();
+      fireEvent.click(newFolderButton());
+      nameIt("Site A");
+
+      // Site A is the picked row now, so the next folder goes inside it.
+      fireEvent.click(newFolderButton());
+      nameIt("North");
+
+      const site = branchOf("Site A");
+      expect(within(site).getByRole("checkbox", { name: "North" })).toBeInTheDocument();
+      expect(depthOf("Site A")).toBe("2");
+      expect(depthOf("North")).toBe("3");
+      expect(screen.getByRole("button", { name: "North" })).toHaveAttribute("aria-current", "true");
+      expect(screen.getByRole("button", { name: "Collapse Site A" })).toBeInTheDocument();
+
+      // And a third inside North: as deep as it goes.
+      fireEvent.click(newFolderButton());
+      nameIt("Corner");
+      expect(within(branchOf("North")).getByRole("checkbox", { name: "Corner" })).toBeInTheDocument();
+      expect(depthOf("Corner")).toBe("4");
+    });
+
+    it("unrolls a rolled-up folder to show the folder made inside it", async () => {
+      await renderApp();
+      openPlacesPanel();
+      fireEvent.click(newFolderButton());
+      nameIt("Site A");
+      fireEvent.click(newFolderButton());
+      nameIt("North");
+      fireEvent.click(screen.getByRole("button", { name: "Collapse Site A" }));
+      expect(screen.queryByRole("checkbox", { name: "North" })).toBeNull();
+
+      // Site A rolled up and picked: a folder made in it must not be made out of sight.
+      fireEvent.click(screen.getByRole("button", { name: "Site A" }));
+      fireEvent.click(newFolderButton());
+      nameIt("South");
+
+      expect(screen.getByRole("checkbox", { name: "North" })).toBeInTheDocument();
+      expect(screen.getByRole("checkbox", { name: "South" })).toBeInTheDocument();
+    });
+
+    it("makes a folder inside a picked heading, and keeps My Places' on the server", async () => {
+      vi.mocked(saveMyPlaces).mockClear();
+      await renderApp();
+      openPlacesPanel();
+
+      fireEvent.click(screen.getByRole("button", { name: "My Places" }));
+      fireEvent.click(newFolderButton());
+      nameIt("Kept");
+
+      expect(within(branchOf("My Places")).getByRole("checkbox", { name: "Kept" })).toBeInTheDocument();
+      expect(within(branchOf("Temporary Places")).queryByRole("checkbox", { name: "Kept" })).toBeNull();
+      await waitFor(
+        () =>
+          expect(vi.mocked(saveMyPlaces).mock.calls.at(-1)?.[0].folders).toEqual([
+            expect.objectContaining({ name: "Kept", parentId: null }),
+          ]),
+        { timeout: 4000 },
+      );
+    });
+
+    it("makes a folder from a row's menu, inside that row", async () => {
+      await renderApp();
+      openPlacesPanel();
+      fireEvent.click(newFolderButton());
+      nameIt("Site A");
+      // Pick something else, so it is the right-click that decides.
+      fireEvent.click(screen.getByRole("button", { name: "Temporary Places" }));
+
+      fireEvent.contextMenu(placesRow("Site A"), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+      nameIt("North");
+
+      expect(within(branchOf("Site A")).getByRole("checkbox", { name: "North" })).toBeInTheDocument();
+    });
+
+    it("makes a folder from the panel's empty space, and from a heading's menu", async () => {
+      await renderApp();
+      openPlacesPanel();
+
+      fireEvent.contextMenu(document.querySelector(".layers-tree-shell")!, { clientX: 30, clientY: 300 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+      nameIt("Loose");
+      expect(within(branchOf("Temporary Places")).getByRole("checkbox", { name: "Loose" })).toBeInTheDocument();
+
       fireEvent.contextMenu(placesRow("My Places"), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+      nameIt("Kept");
+      expect(within(branchOf("My Places")).getByRole("checkbox", { name: "Kept" })).toBeInTheDocument();
+    });
+
+    it("puts a folder made with a pin picked beside that pin — in its file's heading", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+      fireEvent.click(screen.getByRole("button", { name: "TMC-001" }));
+
+      fireEvent.click(newFolderButton());
+      nameIt("Beside");
+
+      // Not inside the file, and not under My Places: at the top of the
+      // heading the file is under, the way Earth puts it in the placemark's folder.
+      const temporary = branchOf("Temporary Places");
+      expect(within(temporary).getByRole("checkbox", { name: "Beside" })).toBeInTheDocument();
+      expect(within(branchOf("study.kmz")).queryByRole("checkbox", { name: "Beside" })).toBeNull();
+      expect(depthOf("Beside")).toBe("2");
+      // The map's pick was let go of: the folder is the one picked thing.
+      expect(screen.getByRole("button", { name: "TMC-001" })).not.toHaveAttribute("aria-current");
+    });
+
+    it("remembers Temporary Places' folders in this browser, and brings them back", async () => {
+      await renderApp();
+      openPlacesPanel();
+      fireEvent.click(newFolderButton());
+      nameIt("Site A");
+      fireEvent.click(newFolderButton());
+      nameIt("North");
+
+      expect(loadTemporary().folders).toEqual([
+        expect.objectContaining({ name: "Site A", parentId: null, home: "temporary" }),
+        expect.objectContaining({ name: "North", home: "temporary" }),
+      ]);
+      expect(loadTemporary().folders[1].parentId).toBe(loadTemporary().folders[0].id);
+
+      // A fresh session in this browser: the folders are there, nested.
+      cleanup();
+      await renderApp();
+      openPlacesPanel();
+      expect(within(branchOf("Site A")).getByRole("checkbox", { name: "North" })).toBeInTheDocument();
+    });
+
+    it("brings kept folders back at sign-in, nested as they were left", async () => {
+      vi.mocked(fetchMyPlaces).mockResolvedValueOnce({
+        saved: true,
+        document: savedDoc({
+          folders: [
+            { id: "a", name: "Site A", parentId: null, createdAt: 1 },
+            { id: "n", name: "North", parentId: "a", createdAt: 2 },
+          ],
+        }),
+      });
+      await renderApp();
+      openPlacesPanel();
+
+      await waitFor(() => expect(placesBox("Site A")).toBeInTheDocument());
+      expect(within(branchOf("My Places")).getByRole("checkbox", { name: "Site A" })).toBeInTheDocument();
+      expect(within(branchOf("Site A")).getByRole("checkbox", { name: "North" })).toBeInTheDocument();
+    });
+
+    it("hides a folder's folders from its box, without touching the map", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.click(newFolderButton());
+      nameIt("Site A");
+      fireEvent.click(newFolderButton());
+      nameIt("North");
+
+      fireEvent.click(placesBox("Site A"));
+      expect(placesBox("North")).not.toBeChecked();
+      expect(placesBox("Temporary Places")).toBePartiallyChecked();
+      // Picking and hiding a folder is the panel's business alone.
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+      expect(placesBox("study.kmz")).toBeChecked();
+    });
+
+    it("lets go of a picked folder on Esc", async () => {
+      await renderApp();
+      openPlacesPanel();
+      fireEvent.click(newFolderButton());
+      nameIt("Site A");
+      expect(screen.getByRole("button", { name: "Site A" })).toHaveAttribute("aria-current", "true");
+
+      fireEvent.keyDown(window, { key: "Escape" });
+
+      expect(screen.getByRole("button", { name: "Site A" })).not.toHaveAttribute("aria-current");
+      // Let go of, the next folder goes to the top of Temporary Places again.
+      fireEvent.click(newFolderButton());
+      nameIt("Another");
+      expect(depthOf("Another")).toBe("2");
+    });
+
+    it("deletes a folder from its menu — asking first when it holds folders — and undo puts them back", async () => {
+      await renderApp();
+      openPlacesPanel();
+      fireEvent.click(newFolderButton());
+      nameIt("Site A");
+      fireEvent.click(newFolderButton());
+      nameIt("North");
+
+      fireEvent.contextMenu(placesRow("Site A"), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+
+      const dialog = screen.getByRole("alertdialog");
+      expect(dialog).toHaveAccessibleName("Delete Site A?");
+      expect(dialog.textContent).toContain("everything in it — 1 folder?");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+      expect(screen.queryByRole("checkbox", { name: "Site A" })).toBeNull();
+      expect(screen.queryByRole("checkbox", { name: "North" })).toBeNull();
+
+      expect(undoButton()).toHaveAccessibleName("Undo deleting Site A");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(placesBox("Site A")).toBeInTheDocument());
+      expect(within(branchOf("Site A")).getByRole("checkbox", { name: "North" })).toBeInTheDocument();
+    });
+
+    it("deletes an empty picked folder with the Delete key, without asking", async () => {
+      await renderApp();
+      openPlacesPanel();
+      fireEvent.click(newFolderButton());
+      nameIt("Site A");
+
+      fireEvent.keyDown(window, { key: "Delete" });
+
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      expect(screen.queryByRole("checkbox", { name: "Site A" })).toBeNull();
+    });
+
+    it("opens the panel when a folder is made from its header while it is shut", async () => {
+      await renderApp();
+      const toggle = screen.getByRole("button", { name: /^Places(?: \d+ hidden)?$/ });
+      if (toggle.getAttribute("aria-expanded") === "true") fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+      fireEvent.click(newFolderButton());
+
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
+      expect(nameField()).toHaveFocus();
+    });
+  });
+
+  /**
+   * Dragging any row into any folder — Earth's gesture for filing, extended
+   * from the one drag the panel had (a file onto a heading) to every item,
+   * file and folder, onto every folder, file and heading. A move changes
+   * where a row is in the tree and what keeps it, and nothing on the map; it
+   * is one step back; and the same move is offered from the row's menu for
+   * whoever cannot drag.
+   */
+  describe("dragging rows into folders", () => {
+    const newFolderButton = () => screen.getByRole("button", { name: "New folder" });
+    const nameIt = (name: string) => {
+      const field = screen.getByRole("textbox", { name: "Rename Untitled Folder" });
+      fireEvent.change(field, { target: { value: name } });
+      fireEvent.keyDown(field, { key: "Enter" });
+    };
+    const branchOf = (label: string) => placesBox(label).closest(".layer-item") as HTMLElement;
+    const rowOfPin = (name: string) =>
+      screen.getByRole("button", { name }).closest(".layer-row") as HTMLElement;
+    /** Pick a row up and drop it on another, the way the panel's drag does. */
+    const drag = (from: HTMLElement, to: HTMLElement) => {
+      const data = dragData();
+      fireEvent.dragStart(from, { dataTransfer: data });
+      fireEvent.dragOver(to, { dataTransfer: data });
+      fireEvent.drop(to, { dataTransfer: data });
+      fireEvent.dragEnd(from, { dataTransfer: data });
+    };
+    /** A study file open in Temporary Places, and a folder "Site A" beside it. */
+    async function studyAndFolder(): Promise<void> {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      // Made from the heading's menu rather than the button, so the picked
+      // row is not what decides where it goes.
       fireEvent.contextMenu(placesRow("Temporary Places"), { clientX: 30, clientY: 30 });
-      expect(screen.queryByRole("menu")).toBeNull();
+      fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+      nameIt("Site A");
+      fireEvent.click(screen.getByRole("button", { name: "Expand Pins" }));
+    }
+
+    it("files a pin into a folder — the row moves, the map does not, and one step puts it back", async () => {
+      await studyAndFolder();
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+
+      drag(rowOfPin("TMC-001"), placesRow("Site A"));
+
+      // Under the folder now, opened up to it and picked; the file keeps the other.
+      const site = branchOf("Site A");
+      expect(within(site).getByRole("button", { name: "TMC-001" })).toHaveAttribute("aria-current", "true");
+      expect(placesBox("study.kmz")).toHaveAccessibleName("study.kmz (1)");
+      // The same pin: same name, same number, same place in the list.
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+
+      expect(undoButton()).toHaveAccessibleName("Undo moving TMC-001 to Site A");
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(placesBox("study.kmz")).toHaveAccessibleName("study.kmz (2)"));
+      expect(within(branchOf("study.kmz")).getByRole("button", { name: "TMC-001" })).toBeInTheDocument();
+    });
+
+    it("lights a folder up under a pin, and never a pin under a pin", async () => {
+      await studyAndFolder();
+      const data = dragData();
+      fireEvent.dragStart(rowOfPin("TMC-001"), { dataTransfer: data });
+
+      fireEvent.dragOver(placesRow("Site A"), { dataTransfer: data });
+      expect(placesRow("Site A")).toHaveClass("is-drop-over");
+      fireEvent.dragOver(rowOfPin("TMC-002"), { dataTransfer: data });
+      expect(rowOfPin("TMC-002")).not.toHaveClass("is-drop-over");
+    });
+
+    it("keeps a pin dragged onto My Places, and lets it go again", async () => {
+      vi.mocked(saveMyPlaces).mockClear();
+      await studyAndFolder();
+
+      drag(rowOfPin("TMC-001"), placesRow("My Places"));
+
+      expect(within(branchOf("My Places")).getByRole("button", { name: "TMC-001" })).toBeInTheDocument();
+      await screen.findAllByText(/TMC-001 kept — it will be here when you sign in again/);
+      // On the server with My Places, and no longer in this browser's cache.
+      await waitFor(
+        () =>
+          expect(vi.mocked(saveMyPlaces).mock.calls.at(-1)?.[0].pins.map((p) => p.origName)).toEqual([
+            "First Street",
+          ]),
+        { timeout: 4000 },
+      );
+      expect(loadTemporary().contents.pins.map((p) => p.origName)).toEqual(["Second Street"]);
+
+      // And back: dropped on the file it came from, it is Temporary Places' again.
+      drag(rowOfPin("TMC-001"), placesRow("study.kmz"));
+      await screen.findAllByText(/TMC-001 moved to Temporary Places — it won't be kept/);
+      expect(placesBox("study.kmz")).toHaveAccessibleName("study.kmz (2)");
+    });
+
+    it("drags a folder with everything in it onto My Places, and saves the lot", async () => {
+      vi.mocked(saveMyPlaces).mockClear();
+      await studyAndFolder();
+      drag(rowOfPin("TMC-001"), placesRow("Site A"));
+
+      drag(placesRow("Site A"), placesRow("My Places"));
+
+      const mine = branchOf("My Places");
+      expect(within(mine).getByRole("checkbox", { name: "Site A" })).toBeInTheDocument();
+      expect(within(mine).getByRole("button", { name: "TMC-001" })).toBeInTheDocument();
+      await waitFor(
+        () => {
+          const sent = vi.mocked(saveMyPlaces).mock.calls.at(-1)?.[0];
+          expect(sent?.folders).toEqual([expect.objectContaining({ name: "Site A", items: [expect.any(String)] })]);
+          expect(sent?.pins.map((p) => p.origName)).toEqual(["First Street"]);
+        },
+        { timeout: 4000 },
+      );
+    });
+
+    it("drags a file into a folder, where the export scope still finds it", async () => {
+      await studyAndFolder();
+
+      drag(placesRow("study.kmz"), placesRow("Site A"));
+
+      expect(within(branchOf("Site A")).getByRole("checkbox", { name: "study.kmz (2)" })).toBeInTheDocument();
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+      const scopes = Array.from(screen.getByLabelText<HTMLSelectElement>("What to export").options).map(
+        (option) => option.textContent,
+      );
+      expect(scopes).toContain("study.kmz — 2 pins");
+      expect(scopes).toContain("Site A — 2 pins");
+      expect(loadTemporary().files[0].parentId).toBe(loadTemporary().folders[0].id);
+    });
+
+    it("refuses a folder into its own folder, and records nothing for a drop where the row already is", async () => {
+      await studyAndFolder();
+      fireEvent.click(screen.getByRole("button", { name: "Site A" }));
+      fireEvent.click(newFolderButton());
+      nameIt("North");
+      const before = undoButton().getAttribute("aria-label") ?? undoButton().textContent;
+
+      drag(placesRow("Site A"), placesRow("North"));
+      drag(placesRow("North"), placesRow("Site A"));
+      drag(rowOfPin("TMC-002"), placesRow("study.kmz"));
+
+      expect(within(branchOf("Site A")).getByRole("checkbox", { name: "North" })).toBeInTheDocument();
+      expect(within(branchOf("study.kmz")).getByRole("button", { name: "TMC-002" })).toBeInTheDocument();
+      expect(undoButton().getAttribute("aria-label") ?? undoButton().textContent).toBe(before);
+    });
+
+    it("keeps a hidden pin hidden when it is moved — and hidden where it was, once the move is undone", async () => {
+      await studyAndFolder();
+      fireEvent.click(placesBox("TMC-001"));
+      expect(placesBox("TMC-001")).not.toBeChecked();
+
+      drag(rowOfPin("TMC-001"), placesRow("Site A"));
+      expect(within(branchOf("Site A")).getByRole("checkbox", { name: "TMC-001" })).not.toBeChecked();
+      expect(screen.getByRole("button", { name: "Places 1 hidden" })).toBeInTheDocument();
+
+      await userEvent.setup().click(undoButton());
+      await waitFor(() =>
+        expect(within(branchOf("study.kmz")).getByRole("checkbox", { name: "TMC-001" })).not.toBeChecked(),
+      );
+    });
+
+    it("moves a row from its menu, for whoever cannot drag", async () => {
+      await studyAndFolder();
+
+      fireEvent.contextMenu(screen.getByRole("button", { name: "TMC-002" }), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Move to…" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Site A" }));
+
+      expect(within(branchOf("Site A")).getByRole("button", { name: "TMC-002" })).toBeInTheDocument();
+      expect(undoButton()).toHaveAccessibleName("Undo moving TMC-002 to Site A");
+    });
+
+    it("puts a pin dropped on Temporary Places at its top, and remembers it there", async () => {
+      await studyAndFolder();
+
+      drag(rowOfPin("TMC-001"), placesRow("Temporary Places"));
+
+      // Loose under the heading — a group directly beneath it, at the file's
+      // own depth, rather than inside the file (which keeps a "Pin (1)" too).
+      const looseGroup = () =>
+        within(branchOf("Temporary Places"))
+          .getAllByRole("checkbox", { name: "Pin (1)" })
+          .find((box) => (box.closest(".layer-row") as HTMLElement).style.getPropertyValue("--layer-depth") === "2");
+      expect(looseGroup()).toBeDefined();
+      expect(within(branchOf("study.kmz")).queryByRole("button", { name: "TMC-001" })).toBeNull();
+      expect(within(branchOf("My Places")).queryByRole("checkbox", { name: /^Pins? \(/ })).toBeNull();
+      expect(loadTemporary().looseTemporary).toHaveLength(1);
+
+      // A fresh session in this browser finds it where it was left.
+      cleanup();
+      await renderApp();
+      openPlacesPanel();
+      expect(looseGroup()).toBeDefined();
+      expect(pinNames()).toEqual(["TMC-001", "TMC-002"]);
+    });
+
+    it("deletes a folder with what is filed in it, saying so first", async () => {
+      await studyAndFolder();
+      drag(rowOfPin("TMC-001"), placesRow("Site A"));
+
+      fireEvent.contextMenu(placesRow("Site A"), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+      const dialog = screen.getByRole("alertdialog");
+      expect(dialog.textContent).toContain("everything in it — 1 pin?");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+
+      expect(pinNames()).toEqual(["TMC-001"]);
+      expect(screen.queryByRole("checkbox", { name: "Site A" })).toBeNull();
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "TMC-002"]));
+      expect(within(branchOf("Site A")).getByRole("button", { name: "TMC-001" })).toBeInTheDocument();
     });
   });
 
@@ -1872,7 +2726,10 @@ describe("places", () => {
     // What the last session left in this browser: one file, one pin.
     const kept = { ...serverPin("Bon Air St"), id: "kept-pin", seq: 1 } as Pin;
     saveTemporary(
-      [{ id: "cached", name: "cached.kmz", openedAt: 1, home: "temporary", items: [kept.id] }],
+      {
+        ...EMPTY_SHELF,
+        files: [{ id: "cached", name: "cached.kmz", openedAt: 1, home: "temporary", items: [kept.id] }],
+      },
       { pins: [kept], polygons: [], paths: [], cameras: [], icons: [], routes: [] },
       {},
     );

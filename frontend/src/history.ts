@@ -28,7 +28,7 @@
  * own.
  */
 import { useCallback, useReducer } from "react";
-import type { PlaceFile } from "./places";
+import type { FolderNames, PlaceFile, PlaceFolder } from "./places";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
 /** Everything an undoable edit can touch. */
@@ -54,6 +54,24 @@ export interface MapDoc {
    *  as loose work under My Places, kept and saved, which is not what was
    *  undone. Opening a file and keeping one are steps for the same reason. */
   files: PlaceFile[];
+  /** What the analyst has renamed the loose groups under My Places to — the
+   *  document's own folders, named the way a file names its own (see
+   *  places.FolderNames). In here because a rename is an edit like any other,
+   *  and one undo has to put the old name back. */
+  folderNames: FolderNames;
+  /** The folders the analyst has made in the Places panel, nesting and all
+   *  (see places.PlaceFolder). In the document because making one, naming
+   *  it, filing things in it and deleting it are edits somebody will want to
+   *  take back. */
+  folders: PlaceFolder[];
+  /** The items dragged onto the Temporary Places heading itself — the loose
+   *  work under that heading, which nothing else records. See
+   *  places.PlaceShelf, of which these four fields and `files` are the
+   *  document's copy. */
+  looseTemporary: string[];
+  /** What the loose groups under Temporary Places have been renamed to — the
+   *  other heading's `folderNames`. */
+  temporaryFolderNames: FolderNames;
   /** The project's region key. In here because switching region clears every
    *  pin's count type — putting the pins back without the region that emptied
    *  them would leave the list wearing one region's settings under another's
@@ -71,6 +89,10 @@ export const EMPTY_DOC: MapDoc = {
   icons: [],
   routes: [],
   files: [],
+  folderNames: {},
+  folders: [],
+  looseTemporary: [],
+  temporaryFolderNames: {},
   region: "",
 };
 
@@ -104,6 +126,11 @@ export interface CommitOptions {
    *  key always merges — which is what a text field wants, since only the step
    *  directly on top of the stack is ever a candidate. */
   coalesceWindowMs?: number;
+  /** When merging, keep the step's label rather than taking this commit's —
+   *  for an edit that finishes what the step already names, such as the
+   *  naming of a folder the step added. Undoing the merged step takes the
+   *  folder away, and "adding a folder" is what that is. */
+  keepLabel?: boolean;
 }
 
 export type HistoryAction =
@@ -133,9 +160,10 @@ export function historyReducer(state: HistoryState, action: HistoryAction): Hist
         top?.coalesceKey === action.coalesceKey &&
         (action.coalesceWindowMs == null || action.at - top.at <= action.coalesceWindowMs);
       // Merging keeps the older snapshot (the state before the gesture began)
-      // and takes the newer label, which describes where the gesture got to.
+      // and takes the newer label, which describes where the gesture got to —
+      // unless the commit says the step's own label still describes it.
       const step: HistoryStep = merges
-        ? { ...top!, label: action.label, at: action.at }
+        ? { ...top!, label: action.keepLabel ? top!.label : action.label, at: action.at }
         : {
             label: action.label,
             doc: state.doc,
@@ -198,6 +226,9 @@ export const withRoutes = (doc: MapDoc, routes: MapRoute[]): MapDoc =>
 
 export const withFiles = (doc: MapDoc, files: PlaceFile[]): MapDoc =>
   files === doc.files ? doc : { ...doc, files };
+
+export const withFolders = (doc: MapDoc, folders: PlaceFolder[]): MapDoc =>
+  folders === doc.folders ? doc : { ...doc, folders };
 
 export interface MapHistory {
   doc: MapDoc;

@@ -16,6 +16,7 @@ import {
   useMapHistory,
   withCameras,
   withFiles,
+  withFolders,
   withIcons,
   withPaths,
   withPins,
@@ -125,27 +126,38 @@ import {
 } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
 import {
+  canFileRow,
   clearTemporary,
+  containerItems,
+  containerRowId,
+  describeContents,
   describeFile,
   exportScopes,
-  fileItems,
+  fileIdFromNode,
+  fileRowInto,
+  folderContents,
+  folderPlacement,
+  hasTemporary,
   hiddenItemIds,
+  isFolderKeyOf,
   isPlaceKeyOf,
   loadTemporary,
-  looseItems,
-  moveFileHome,
   newPlaceId,
+  NEW_FOLDER_NAME,
   placeFileId,
+  placeFolderId,
+  placeFolderOfNode,
   placeGroupOfNode,
   placeItemNodeId,
   placeItemOfNode,
   placesTree,
+  rowHome,
   PLACE_KINDS,
   PLACE_ROOT,
   saveTemporary,
   scopeContents,
 } from "./places";
-import type { PlaceDoc, PlaceFile, PlaceHome, PlaceKind } from "./places";
+import type { PlaceContainer, PlaceDoc, PlaceFile, PlaceFolder, PlaceKind } from "./places";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { DirectionsPanel } from "./components/DirectionsPanel";
 import { LayersPanel } from "./components/LayersPanel";
@@ -174,6 +186,7 @@ import {
   IconChevronRight,
   IconDownload,
   IconFolder,
+  IconFolderPlus,
   IconLayers,
   IconList,
   IconLock,
@@ -873,6 +886,9 @@ export default function App() {
     ...EMPTY_DOC,
     ...restoredTemporary.contents,
     files: restoredTemporary.files,
+    folders: restoredTemporary.folders,
+    looseTemporary: restoredTemporary.looseTemporary,
+    temporaryFolderNames: restoredTemporary.folderNames,
   });
   const { pins, polygons, paths, cameras, icons, routes, region } = doc;
   // What is picked out on the map, and so what Delete/Backspace acts on. Only
@@ -993,10 +1009,9 @@ export default function App() {
     () => ({ pins, polygons, paths, cameras, icons, routes }),
     [pins, polygons, paths, cameras, icons, routes],
   );
-  const hiddenIds = useMemo(
-    () => hiddenItemIds(placeFiles, placeDoc, placeVis),
-    [placeFiles, placeDoc, placeVis],
-  );
+  // The document is handed over as the shelf — where everything is filed —
+  // since it carries exactly those fields; see places.PlaceShelf.
+  const hiddenIds = useMemo(() => hiddenItemIds(doc, placeDoc, placeVis), [doc, placeDoc, placeVis]);
   const collapsePlaceGroup = (id: string) =>
     setCollapsedPlaces((was) => {
       const next = new Set(was);
@@ -1010,13 +1025,13 @@ export default function App() {
    *
    * Memoized because it is now a row per item rather than a row per kind: a
    * project of several hundred pins is several hundred nodes, each named the
-   * way its card is, and rebuilding those on every keystroke in the pin list
-   * for a panel that has not changed would be work for nothing. The tree only
-   * moves when the document or the files do.
+   * way its card is, and rebuilding those on every render of the app for a
+   * panel that has not changed would be work for nothing. The tree only moves
+   * when the document does.
    */
   const placesRows: LayerNode[] = useMemo(
-    () => placesTree(placeFiles, placeDoc, PLACE_TREE_ICONS),
-    [placeFiles, placeDoc],
+    () => placesTree(doc, placeDoc, PLACE_TREE_ICONS),
+    [doc, placeDoc],
   );
   // Read by the reveal effect below without being a dependency of it: the
   // effect answers a *pick*, and re-running it whenever the tree is rebuilt
@@ -1033,11 +1048,11 @@ export default function App() {
    * is reached.
    */
   const placeSelectedId =
-    (selectedPinId && placeItemNodeId(placeFiles, "pins", selectedPinId)) ||
-    (selectedPolygonId && placeItemNodeId(placeFiles, "polygons", selectedPolygonId)) ||
-    (selectedPathId && placeItemNodeId(placeFiles, "paths", selectedPathId)) ||
-    (selectedCameraId && placeItemNodeId(placeFiles, "cameras", selectedCameraId)) ||
-    (selectedIconId && placeItemNodeId(placeFiles, "icons", selectedIconId)) ||
+    (selectedPinId && placeItemNodeId(doc, "pins", selectedPinId)) ||
+    (selectedPolygonId && placeItemNodeId(doc, "polygons", selectedPolygonId)) ||
+    (selectedPathId && placeItemNodeId(doc, "paths", selectedPathId)) ||
+    (selectedCameraId && placeItemNodeId(doc, "cameras", selectedCameraId)) ||
+    (selectedIconId && placeItemNodeId(doc, "icons", selectedIconId)) ||
     null;
   /**
    * The picked row of the Places tree, by row id — what the panel lights up,
@@ -1052,6 +1067,10 @@ export default function App() {
    * meant.
    */
   const [placesPick, setPlacesPick] = useState<string | null>(null);
+  // A row the panel is asked to open for renaming — a folder just made, which
+  // Earth hands over with its name already selected for typing. A counter
+  // rides along so a second folder made in a row is asked for afresh.
+  const [placesRename, setPlacesRename] = useState<{ id: string; signal: number } | null>(null);
   // The map's pick leads. A marker picked on the map lights its row; a pick
   // the map has dropped — Esc, a click on the ground, the item deleted — takes
   // its row's light with it. A row the map never held is not the map's to
@@ -1313,12 +1332,12 @@ export default function App() {
    * a session that opened nothing leaves nothing behind.
    */
   useEffect(() => {
-    if (!placeFiles.some((file) => file.home === "temporary")) {
+    if (!hasTemporary(doc)) {
       clearTemporary();
       warnedTooLargeRef.current = "";
       return;
     }
-    const { dropped } = saveTemporary(placeFiles, placeDoc, placeVis);
+    const { dropped } = saveTemporary(doc, placeDoc, placeVis);
     // Said once per set of casualties, not once per checkbox: this effect also
     // runs when a box is ticked, and the same warning on every click would be
     // its own kind of failure.
@@ -1330,7 +1349,7 @@ export default function App() {
       "info",
       `${dropped.map((file) => file.name).join(", ")} — too large for this browser to remember. Still on the map now; drag them onto My Places to keep them properly.`,
     );
-  }, [placeFiles, placeDoc, placeVis, toast]);
+  }, [doc, placeDoc, placeVis, toast]);
 
   /**
    * Bring My Places back at sign-in.
@@ -1370,6 +1389,19 @@ export default function App() {
               ...d.files,
               ...restored.files.map((file) => ({ ...file, home: "mine" as const })),
             ],
+            // The loose groups' names are My Places' own: nothing under
+            // Temporary Places is loose, so there is nothing here to keep.
+            folderNames: restored.folderNames,
+            // The kept folders, beside whatever Temporary Places restored. A
+            // folder written before folders held items holds none.
+            folders: [
+              ...d.folders,
+              ...restored.folders.map((folder) => ({
+                ...folder,
+                home: "mine" as const,
+                items: folder.items ?? [],
+              })),
+            ],
             region: restored.region || d.region,
           }));
           setPanelOpen(restored.pins.length > 0);
@@ -1404,11 +1436,15 @@ export default function App() {
       // files kept there. Temporary Places is excluded on purpose — that is the
       // entire difference between the two headings, and it is Earth's own rule
       // for what "Save My Places" writes.
-      const kept = scopeContents(PLACE_ROOT.mine, placeFiles, placeDoc);
+      const kept = scopeContents(PLACE_ROOT.mine, doc, placeDoc);
       void saveMyPlaces({
         ...kept,
         region,
-        files: placeFiles.filter((file) => file.home === "mine"),
+        files: doc.files.filter((file) => file.home === "mine"),
+        // A kept file's folder names ride on the file; these are the loose
+        // groups', which have nowhere else to ride.
+        folderNames: doc.folderNames,
+        folders: doc.folders.filter((folder) => folder.home === "mine"),
       }).catch((err) => {
         // Said, not swallowed: an analyst who thinks their work is saved and is
         // wrong finds out at the next sign-in, which is far too late.
@@ -1416,7 +1452,7 @@ export default function App() {
       });
     }, MY_PLACES_SAVE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [placeDoc, placeFiles, region, toast]);
+  }, [doc, placeDoc, region, toast]);
 
   // Fetch the pricing map the first time it is switched on, and keep it after
   // that — it is a few hundred KB that changes a few times a year, so switching
@@ -2165,7 +2201,7 @@ export default function App() {
    * gone: closing the file you were about to export must not leave the button
    * pointed at a node that no longer exists.
    */
-  const scopeChoices = exportScopes(placeFiles, placeDoc);
+  const scopeChoices = exportScopes(doc, placeDoc);
   const exportScope =
     scopeChoices.find((scope) => scope.id === exportScopeId) ?? scopeChoices[0] ?? null;
 
@@ -2749,6 +2785,26 @@ export default function App() {
     );
   };
 
+  /**
+   * Rename a pin from its row in the Places panel.
+   *
+   * The same edit the card's name field makes — the typed name becomes the
+   * override, the client's Custom ID goes back on the end of it, and a typed
+   * "-NNN" moves the pin to that slot — so the card, the marker, the row and
+   * the export all read the one name afterwards. Made in a single step rather
+   * than through the field's coalescing: a rename from a menu is one deliberate
+   * act, not a name arriving a keystroke at a time.
+   */
+  const renamePin = (id: string, name: string) => {
+    commitPins(`renaming ${pinName(id)}`, (d) => {
+      const index = d.pins.findIndex((p) => p.id === id);
+      if (index < 0) return d;
+      const pins = [...d.pins];
+      pins[index] = { ...pins[index], nameOverride: withCustomId(name, pins[index]) };
+      return withPins(d, applyTypedNumber(pins, id));
+    });
+  };
+
   // Pan + zoom the map to a single pin (with an arrival pulse), so a freshly
   // added or selected pin is unmistakable instead of lost among the others.
   const focusPin = (id: string) => {
@@ -2849,6 +2905,16 @@ export default function App() {
     );
   };
 
+  // From its row in the Places panel — an area has no card to be renamed on.
+  // The name is what the export writes over the shape, and nothing else reads
+  // it, so this is the plain edit it looks like.
+  const renamePolygon = (id: string, name: string) => {
+    const was = polygons.find((p) => p.id === id)?.name ?? "the area";
+    commit(`renaming ${was}`, (d) =>
+      withPolygons(d, d.polygons.map((p) => (p.id === id ? { ...p, name } : p))),
+    );
+  };
+
   // ── Path operations ─────────────────────────────────────────────────
   // The polygon's twin, over an open line, and named the same way: what Google
   // Earth calls one drawn in its own editor, and what the export writes.
@@ -2869,6 +2935,14 @@ export default function App() {
   const removePath = (id: string) => {
     const name = paths.find((p) => p.id === id)?.name ?? "the path";
     commit(`deleting ${name}`, (d) => withPaths(d, d.paths.filter((p) => p.id !== id)));
+  };
+
+  // The polygon's twin again: renamed from its row, since a path has no card.
+  const renamePath = (id: string, name: string) => {
+    const was = paths.find((p) => p.id === id)?.name ?? "the path";
+    commit(`renaming ${was}`, (d) =>
+      withPaths(d, d.paths.map((p) => (p.id === id ? { ...p, name } : p))),
+    );
   };
 
   // A route goes whole: the dots, the line, and every ATR pin it stood along
@@ -2897,6 +2971,33 @@ export default function App() {
       };
     });
     toast("info", `Removed ${route.name}.`);
+  };
+
+  /**
+   * Rename a route from its row in the Places panel — the name its card wears
+   * and its dots are titled with on the map.
+   *
+   * The ATR pins it placed were named after it ("Source: Route 003"), and a
+   * pin still called what its route called it follows the rename — the same
+   * rule renameRoutesByOrder keeps when a drag renumbers the routes, so a route
+   * and its counters do not end up answering to two different names. One
+   * step for all of it.
+   */
+  const renameRoute = (id: string, name: string) => {
+    const route = routes.find((r) => r.id === id);
+    if (!route) return;
+    commit(`renaming ${route.name}`, (d) => {
+      const current = d.routes.find((r) => r.id === id);
+      if (!current) return d;
+      const standing = new Set(current.stops.map((stop) => stop.pinId));
+      return {
+        ...d,
+        routes: d.routes.map((r) => (r.id === id ? { ...r, name } : r)),
+        pins: d.pins.map((pin) =>
+          standing.has(pin.id) && pin.origName === current.name ? { ...pin, origName: name } : pin,
+        ),
+      };
+    });
   };
 
   /**
@@ -3542,40 +3643,64 @@ export default function App() {
   };
 
   /**
-   * A file's row dragged onto a heading — Google Earth's own gesture, and the
-   * only way a file crosses between them.
+   * A row dragged onto another — Google Earth's own gesture for filing — or
+   * given a place from "Move to…" in its menu.
    *
-   * Onto My Places it is kept: saved against the login and back on the map at
-   * the next sign-in. Back onto Temporary Places it stops being kept — the file
-   * is still on the map, still editable, still exportable, and simply will not
-   * be there next session. That is the entire difference between the two
-   * headings, so this is the entire gesture: one field changes.
+   * An item, a file or a folder lands inside the folder, file or heading it
+   * was dropped on (see places.fileRowInto), and nothing about the map moves:
+   * it is the same pin in a different place in the tree. What can change is
+   * what keeps it. A row that crosses onto My Places, or into one of its
+   * folders, is kept from then on — saved against the login and back on the
+   * map at the next sign-in — and one that crosses back stops being kept: still
+   * on the map, still editable, still exportable, and simply not there next
+   * session. That is the entire difference between the two headings, and it
+   * is said out loud when it happens, since nothing on screen shows it.
    *
-   * Nothing about the contents moves, because nothing about the contents lives
-   * in a heading. A file is a folder over the document, and dragging a folder
-   * does not disturb what is inside it. It is a step in the history all the
-   * same: keeping a file is a decision, and Ctrl+Z is how a decision is
-   * taken back here.
+   * A drop on the container a row is already in changes nothing, records no
+   * step and provokes no save — the shelf comes back untouched and `commit`
+   * declines it. A real move is one step, so Ctrl+Z is how a filing is taken
+   * back here.
+   *
+   * A moved item's checkbox follows it: its row is named for where it is
+   * filed, so a hidden pin dragged into a folder has a new row, and that row
+   * is told the pin is hidden. The old entry is left where it was rather than
+   * taken along, so that undoing the move — which puts the old row back but
+   * knows nothing of the checkboxes — finds the pin still hidden there too.
    */
-  const movePlaceFile = (draggedId: string, targetId: string) => {
-    const home: PlaceHome | null =
-      targetId === PLACE_ROOT.mine
-        ? "mine"
-        : targetId === PLACE_ROOT.temporary
-          ? "temporary"
-          : null;
-    if (!home) return;
-    const file = placeFiles.find((entry) => placeFileId(entry.id) === draggedId);
-    if (!file || file.home === home) return;
-    commit(home === "mine" ? `keeping ${file.name}` : `letting go of ${file.name}`, (d) =>
-      withFiles(d, moveFileHome(d.files, file.id, home)),
-    );
-    toast(
-      "success",
-      home === "mine"
-        ? `${file.name} kept — it will be here when you sign in again.`
-        : `${file.name} moved to Temporary Places — it won't be kept.`,
-    );
+  const dropPlaceRow = (draggedId: string, targetId: string) => {
+    const next = fileRowInto(doc, draggedId, targetId);
+    if (next === doc) return;
+    const dragged = findNode(placesRows, draggedId);
+    const target = findNode(placesRows, targetId);
+    if (!dragged || !target) return;
+    const homeBefore = rowHome(doc, draggedId);
+    const homeAfter = rowHome(next, draggedId);
+
+    commit(`moving ${dragged.label} to ${target.label}`, (d) => {
+      const moved = fileRowInto(d, draggedId, targetId);
+      return moved === d ? d : { ...d, files: moved.files, folders: moved.folders, looseTemporary: moved.looseTemporary };
+    });
+
+    // Where the row is now, by its new id, opened up to and picked — a move
+    // that landed out of sight, inside a rolled-up folder, is a move nobody
+    // can see happened.
+    const item = placeItemOfNode(draggedId);
+    const rowId = item ? placeItemNodeId(next, item.kind, item.id) : draggedId;
+    if (item && rowId !== draggedId && placeVis[draggedId] === false) {
+      setPlaceVis((was) => ({ ...was, [rowId]: false }));
+    }
+    const nextRows = placesTree(next, placeDoc, PLACE_TREE_ICONS);
+    setCollapsedPlaces((was) => expandTo(nextRows, rowId, was));
+    setPlacesPick(rowId);
+
+    if (homeBefore !== homeAfter) {
+      toast(
+        "success",
+        homeAfter === "mine"
+          ? `${dragged.label} kept — it will be here when you sign in again.`
+          : `${dragged.label} moved to Temporary Places — it won't be kept.`,
+      );
+    }
   };
 
   /**
@@ -3629,8 +3754,8 @@ export default function App() {
   };
 
   /**
-   * A row double-clicked: fly the map to it — Earth's gesture for "take me
-   * there".
+   * "Go to" from a row's menu: fly the map to it. Earth puts this on a
+   * double-click; here the double-click renames, so the menu carries it.
    *
    * A point gets the pan-and-pulse a card click gives it; anything with an
    * extent — an area, a path, a route's line, a folder or a file of them —
@@ -3695,20 +3820,16 @@ export default function App() {
    * themselves. An empty folder would go without asking, though the tree never
    * draws one: a group with nothing in it is no row at all.
    */
-  const deletePlaceGroup = (node: LayerNode, group: { kind: PlaceKind; fileId: string | null }) => {
-    const file = group.fileId ? placeFiles.find((entry) => entry.id === group.fileId) : undefined;
-    if (group.fileId && !file) return;
-    const items = file
-      ? fileItems(placeDoc, group.kind, file)
-      : looseItems(placeDoc, group.kind, placeFiles);
+  const deletePlaceGroup = (node: LayerNode, group: { kind: PlaceKind; owner: PlaceContainer }) => {
+    const owner = findNode(placesRows, containerRowId(group.owner));
+    if (!owner) return;
+    const items = containerItems(placeDoc, group.kind, doc, group.owner);
     const ids = new Set(items.map((item) => item.id));
     const words = PLACE_KINDS.find((entry) => entry.kind === group.kind)!;
     const what = `${ids.size} ${(ids.size === 1 ? words.one : words.many).toLowerCase()}`;
-    const where = file ? `“${file.name}”` : "My Places";
+    const where = group.owner.type === "heading" ? owner.label : `“${owner.label}”`;
     const apply = () => {
-      commitPins(`deleting ${what} from ${file ? file.name : "My Places"}`, (d) =>
-        withoutItems(d, ids),
-      );
+      commitPins(`deleting ${what} from ${owner.label}`, (d) => withoutItems(d, ids));
       toast("info", `Deleted ${what} from ${where}.`);
     };
     if (ids.size === 0) {
@@ -3721,6 +3842,55 @@ export default function App() {
         group.kind === "routes"
           ? `Delete “${node.label}” and the ${what} under ${where}? Their dots, lines and the ATR pins standing on them come off the map. Undo will bring them back.`
           : `Delete “${node.label}” and the ${what} under ${where}? They come off the map, the list and the export. Undo will bring them back.`,
+      confirmLabel: "Delete",
+      danger: true,
+      onConfirm: apply,
+    });
+  };
+
+  /**
+   * "Delete" on one of the analyst's own folders: it goes, and everything in
+   * it goes with it — the folders inside it, the files inside any of them,
+   * and every item filed in any of those, each the way its own delete takes
+   * it — after a word of confirmation saying what, since a folder rolled up
+   * gives no sign of how much it holds. One step, so undo puts the whole
+   * branch back at once. Their checkboxes go too, as a closed file's do, so
+   * nothing is left behind against rows that no longer exist.
+   */
+  const deletePlaceFolder = (folder: PlaceFolder) => {
+    const going = folderContents(doc, folder.id);
+    const held = scopeContents(placeFolderId(folder.id), doc, placeDoc);
+    const counts = [
+      describeContents(held),
+      going.files.size > 0 ? `${going.files.size} file${going.files.size === 1 ? "" : "s"}` : "",
+      going.folders.size > 1 ? `${going.folders.size - 1} folder${going.folders.size === 2 ? "" : "s"}` : "",
+    ].filter((part) => part !== "");
+    const apply = () => {
+      commitPins(`deleting ${folder.name}`, (d) => {
+        const emptied = withoutItems(d, going.items);
+        return {
+          ...emptied,
+          files: emptied.files.filter((entry) => !going.files.has(entry.id)),
+          folders: emptied.folders.filter((entry) => !going.folders.has(entry.id)),
+        };
+      });
+      setPlaceVis((was) =>
+        Object.fromEntries(
+          Object.entries(was).filter(
+            ([key]) =>
+              ![...going.folders].some((id) => isFolderKeyOf(id, key)) &&
+              ![...going.files].some((id) => isPlaceKeyOf(id, key)),
+          ),
+        ),
+      );
+    };
+    if (counts.length === 0) {
+      apply();
+      return;
+    }
+    setConfirm({
+      title: `Delete ${folder.name}?`,
+      message: `Delete “${folder.name}” and everything in it — ${counts.join(", ")}? It all comes off the map, the list and the export. Undo will bring it back.`,
       confirmLabel: "Delete",
       danger: true,
       onConfirm: apply,
@@ -3747,11 +3917,155 @@ export default function App() {
       deletePlaceGroup(node, group);
       return;
     }
+    const folderId = placeFolderOfNode(node.id);
+    const folder = folderId ? doc.folders.find((entry) => entry.id === folderId) : undefined;
+    if (folder) {
+      deletePlaceFolder(folder);
+      return;
+    }
     if (node.removable) closePlaceFile(node);
   };
   deletePlacePickRef.current = () => {
     const node = placesPick ? findNode(placesRows, placesPick) : null;
     if (node) deletePlaceRow(node);
+  };
+
+  /**
+   * "New folder" — Earth's Add ▸ Folder, from the header's button, the menu on
+   * the panel's empty space, or a row's menu.
+   *
+   * Made where Earth would make it (see places.folderPlacement): inside the
+   * row it was asked for on, else inside the picked row, else at the top of
+   * Temporary Places. It arrives as "Untitled Folder" with its name open for
+   * typing, picked, and with everything over it unrolled so it is on screen
+   * — the row's own scroll-into-view does the rest. The step it records is
+   * "adding a folder", and the name typed straight after folds into it (see
+   * renamePlaceRow), so one undo takes the named folder away as Earth's one
+   * dialog would have made it.
+   */
+  const createPlaceFolder = (node: LayerNode | null) => {
+    const { home, parentId } = folderPlacement(placesRows, doc.folders, node?.id ?? placesPick);
+    // Built out here rather than inside the commit, which has to stay pure to
+    // be replayable — the id comes from a random uuid, and the clock moves.
+    const folder: PlaceFolder = {
+      id: newPlaceId(),
+      name: NEW_FOLDER_NAME,
+      home,
+      parentId,
+      createdAt: Date.now(),
+      items: [],
+    };
+    const rowId = placeFolderId(folder.id);
+    commit("adding a folder", (d) => withFolders(d, [...d.folders, folder]), {
+      coalesceKey: `folder:${folder.id}`,
+    });
+    // Unrolled along the tree as it is about to be, so a folder made inside
+    // a rolled-up one is not made out of sight.
+    const next = placesTree({ ...doc, folders: [...doc.folders, folder] }, placeDoc, PLACE_TREE_ICONS);
+    setCollapsedPlaces((was) => expandTo(next, rowId, was));
+    // Picked, the way a folder clicked in the panel is: on its own, with the
+    // map's pick let go of, so one thing is picked at a time wherever it is.
+    clearMapSelection();
+    setPlacesPick(rowId);
+    setPlacesRename((was) => ({ id: rowId, signal: (was?.signal ?? 0) + 1 }));
+    setPlacesOpen(true);
+  };
+
+  /**
+   * "Rename" from a row's menu, once the name has been typed in — Google
+   * Earth's rename, over every row but the two headings.
+   *
+   * An item is renamed the way its card would rename it: a pin takes the
+   * typed name as its override, Custom ID and all (see renamePin); a camera
+   * or an icon goes by the label its card edits; an area, a path or a route
+   * by its own name. A folder keeps its new name on whatever it is a folder
+   * *of* — its file, or the document for the loose work under My Places — so
+   * the name is saved wherever that is (see places.FolderNames). A file is
+   * relabelled and nothing more: the file on disk is untouched, and the export
+   * scope picker, which lists files by name, follows. Each is one undo step.
+   *
+   * The name arrives already trimmed, non-empty and different from the row's
+   * — the panel sees to that — so nothing here has to check it again.
+   */
+  const renamePlaceRow = (node: LayerNode, name: string) => {
+    const item = placeItemOfNode(node.id);
+    if (item) {
+      switch (item.kind) {
+        case "pins":
+          renamePin(item.id, name);
+          return;
+        case "cameras":
+          renameCamera(item.id, name);
+          return;
+        case "icons":
+          renameIcon(item.id, name);
+          return;
+        case "polygons":
+          renamePolygon(item.id, name);
+          return;
+        case "paths":
+          renamePath(item.id, name);
+          return;
+        case "routes":
+          renameRoute(item.id, name);
+          return;
+      }
+    }
+    const folderId = placeFolderOfNode(node.id);
+    if (folderId) {
+      // Folded into the step that made the folder when it is the step on
+      // top — the naming a new folder opens with is part of making it, and
+      // one undo takes the named folder away (see createPlaceFolder). Keeping
+      // that step's label is what makes the undo control say so.
+      commit(
+        `renaming ${node.label}`,
+        (d) =>
+          withFolders(
+            d,
+            d.folders.map((folder) => (folder.id === folderId ? { ...folder, name } : folder)),
+          ),
+        { coalesceKey: `folder:${folderId}`, keepLabel: true },
+      );
+      return;
+    }
+    const group = placeGroupOfNode(node.id);
+    if (group) {
+      // Kept on whatever the group is a group of — see places.FolderNames.
+      const { kind, owner } = group;
+      commit(`renaming ${node.label}`, (d) => {
+        switch (owner.type) {
+          case "file":
+            return withFiles(
+              d,
+              d.files.map((file) =>
+                file.id === owner.id
+                  ? { ...file, folderNames: { ...file.folderNames, [kind]: name } }
+                  : file,
+              ),
+            );
+          case "folder":
+            return withFolders(
+              d,
+              d.folders.map((folder) =>
+                folder.id === owner.id
+                  ? { ...folder, folderNames: { ...folder.folderNames, [kind]: name } }
+                  : folder,
+              ),
+            );
+          default:
+            return owner.home === "mine"
+              ? { ...d, folderNames: { ...d.folderNames, [kind]: name } }
+              : { ...d, temporaryFolderNames: { ...d.temporaryFolderNames, [kind]: name } };
+        }
+      });
+      return;
+    }
+    const fileId = fileIdFromNode(node.id);
+    const file = placeFiles.find((entry) => entry.id === fileId);
+    if (!file) return;
+    commit(`renaming ${file.name}`, (d) =>
+      withFiles(d, d.files.map((entry) => (entry.id === file.id ? { ...entry, name } : entry))),
+    );
   };
 
   /**
@@ -4159,7 +4473,7 @@ export default function App() {
     setGenerating(true);
     try {
       const outName = fileName.trim() || "Output";
-      const scoped = scopeContents(exportScope.id, placeFiles, placeDoc);
+      const scoped = scopeContents(exportScope.id, doc, placeDoc);
       // Freeze each pin's previewed name into name_override so the exported KMZ
       // matches the list exactly — the backend numbers positionally and can't
       // reproduce sticky numbers or gaps on its own.
@@ -4547,12 +4861,27 @@ export default function App() {
 
           </WorkspacePanel>
           <WorkspacePanel id="places-panel" title="Places" icon={<IconFolder size={15} />}
+            className="tree-panel"
             open={placesOpen} onToggle={() => setPlacesOpen((open) => !open)}
             hiddenCount={hiddenCount(placesRows, placeVis)} busy={placesBusy}
-            hiddenNote="Rows switched off — your files and exports are unchanged">
+            hiddenNote="Rows switched off — your files and exports are unchanged"
+            actions={
+              // Earth's Add ▸ Folder, for whoever would rather not right-click.
+              // The same rule for where it goes as the menus: inside the
+              // picked folder or heading, else at the top of Temporary Places.
+              <button
+                type="button"
+                className="workspace-panel-action"
+                title="New folder"
+                aria-label="New folder"
+                onClick={() => createPlaceFolder(null)}
+              >
+                <IconFolderPlus size={15} />
+              </button>
+            }>
             <p className="workspace-panel-note">
-              Drag files onto My Places to keep them. Click a row to pick it, double-click to go there,
-              right-click to delete it.
+              Drag rows into folders, or onto My Places to keep them. Click a row to pick it,
+              double-click to rename it, right-click to go there, move it, make a folder or delete it.
             </p>
             <PlacesPanel
               tree={placesRows}
@@ -4561,14 +4890,19 @@ export default function App() {
               onToggle={(node) => setPlaceVis((state) => toggleLayer(node, state))}
               onCollapse={collapsePlaceGroup}
               onRemove={closePlaceFile}
-              onDropNode={movePlaceFile}
+              onDropNode={dropPlaceRow}
+              canDrop={(draggedId, targetId) => canFileRow(doc, draggedId, targetId)}
               onDelete={deletePlaceRow}
               selectedId={placesPick}
               onSelect={pickPlaceRow}
               onActivate={flyToPlaceRow}
+              onRename={renamePlaceRow}
+              onNewFolder={createPlaceFolder}
+              renameRequest={placesRename}
             />
           </WorkspacePanel>
           <WorkspacePanel id="layers-panel" title="Layers" icon={<IconLayers size={15} />}
+            className="tree-panel"
             open={layersOpen} onToggle={() => setLayersOpen((open) => !open)}
             hiddenCount={hiddenCount(basemapTree, layers)}
             hiddenNote="Parts of Google's basemap switched off — your own work is unchanged">

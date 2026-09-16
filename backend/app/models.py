@@ -351,6 +351,29 @@ class MyPlacesFile(CamelModel):
     name: str = ""
     opened_at: int = 0
     items: list[str] = Field(default_factory=list)
+    # What the analyst has renamed this file's groups to, by the kind each
+    # group holds ("pins": "Study points"). A group never renamed has no entry.
+    folder_names: dict[str, str] = Field(default_factory=dict)
+    # The folder the file has been dragged into, or none at the top of My
+    # Places.
+    parent_id: Optional[str] = None
+
+
+class MyPlacesFolder(CamelModel):
+    """One folder the analyst made in the Places panel — Earth's Add ▸ Folder.
+
+    A flat list on the document rather than a tree: each folder names the one
+    it sits in, or none for a folder at the top of My Places. The browser
+    draws the nesting from that. A folder over the document like a file:
+    `items` holds the client ids of what has been dragged into it.
+    """
+
+    id: str
+    name: str = ""
+    parent_id: Optional[str] = None
+    created_at: int = 0
+    items: list[str] = Field(default_factory=list)
+    folder_names: dict[str, str] = Field(default_factory=dict)
 
 
 class MyPlacesDocument(CamelModel):
@@ -376,6 +399,11 @@ class MyPlacesDocument(CamelModel):
     routes: list[SavedRoute] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     files: list[MyPlacesFile] = Field(default_factory=list)
+    # The same thing for the loose work under My Places — the document's own
+    # folders, named the way a file names its own.
+    folder_names: dict[str, str] = Field(default_factory=dict)
+    # The folders the analyst made under My Places, nesting and all.
+    folders: list[MyPlacesFolder] = Field(default_factory=list)
 
 
 class MyPlacesResponse(CamelModel):

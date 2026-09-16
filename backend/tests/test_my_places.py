@@ -239,8 +239,97 @@ def test_kept_file_rows_survive_a_sign_out(client):
 
     document = client.get("/api/my-places").json()["document"]
     assert document["files"] == [
-        {"id": "f1", "name": "client.kmz", "openedAt": 17, "items": ["p1"]}
+        {
+            "id": "f1",
+            "name": "client.kmz",
+            "openedAt": 17,
+            "items": ["p1"],
+            "folderNames": {},
+            "parentId": None,
+        }
     ]
+
+
+def test_where_everything_is_filed_survives_a_sign_out(client):
+    """A file dragged into a folder names the folder, and a folder holds what
+    was dragged into it — both are what the browser draws the tree from."""
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [a_pin(id="p1"), a_pin(id="p2")],
+            "files": [
+                {"id": "f1", "name": "client.kmz", "openedAt": 17, "items": ["p1"], "parentId": "a"}
+            ],
+            "folders": [
+                {"id": "a", "name": "Site A", "parentId": None, "createdAt": 1, "items": ["p2"]}
+            ],
+        },
+    )
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["files"][0]["parentId"] == "a"
+    assert document["folders"][0]["items"] == ["p2"]
+
+
+def test_renamed_folders_survive_a_sign_out(client):
+    """A group renamed in the Places panel keeps its name on whatever it is a
+    folder of — the file, or the document for the loose work — so both come
+    back as they were left, and a group never renamed comes back with nothing
+    to say about it."""
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [a_pin(id="p1"), a_pin(id="p2")],
+            "files": [
+                {
+                    "id": "f1",
+                    "name": "client.kmz",
+                    "openedAt": 17,
+                    "items": ["p1"],
+                    "folderNames": {"pins": "Study points"},
+                }
+            ],
+            "folderNames": {"pins": "Counts"},
+        },
+    )
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["files"][0]["folderNames"] == {"pins": "Study points"}
+    assert document["folderNames"] == {"pins": "Counts"}
+
+
+def test_the_analysts_folders_survive_a_sign_out(client):
+    """A folder is a name and the folder it sits in; both have to come back
+    for the browser to draw the nesting again."""
+    client.put(
+        "/api/my-places",
+        json={
+            "folders": [
+                {"id": "a", "name": "Site A", "parentId": None, "createdAt": 1},
+                {"id": "n", "name": "North", "parentId": "a", "createdAt": 2},
+            ],
+        },
+    )
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["folders"] == [
+        {"id": "a", "name": "Site A", "parentId": None, "createdAt": 1, "items": [], "folderNames": {}},
+        {"id": "n", "name": "North", "parentId": "a", "createdAt": 2, "items": [], "folderNames": {}},
+    ]
+
+
+def test_a_document_saved_before_folders_could_be_renamed_still_loads(client, store):
+    """Rows written by an earlier build carry no folder names at all; they read
+    as never renamed rather than failing to load."""
+    store.rows["nds-26013"] = {
+        "pins": [a_pin(id="p1")],
+        "files": [{"id": "f1", "name": "client.kmz", "openedAt": 17, "items": ["p1"]}],
+    }
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["folderNames"] == {}
+    assert document["files"][0]["folderNames"] == {}
+    assert document["folders"] == []
 
 
 def test_routes_are_kept_now(client):

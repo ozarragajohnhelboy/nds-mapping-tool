@@ -99,6 +99,13 @@ export interface LayerNode {
    * structure rather than its contents.
    */
   deletable?: boolean;
+  /**
+   * The row's name can be typed over in place, from its context menu — Google
+   * Earth's rename. Every item, folder and file of the Places panel; never the
+   * two fixed headings, which are the panel's structure, and never a basemap
+   * layer, whose name is Google's rather than the analyst's.
+   */
+  renamable?: boolean;
   children?: LayerNode[];
 }
 

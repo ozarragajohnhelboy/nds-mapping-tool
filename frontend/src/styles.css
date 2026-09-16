@@ -523,6 +523,29 @@ html[data-theme="dark"] .workflow-mode-toggle button.is-active {
 .panel-hidden-badge { padding: 1px 6px; border-radius: 999px; background: var(--amber-100); color: var(--ink); font: 500 var(--fs-micro) var(--mono); white-space: nowrap; }
 .workspace-panel-toggle:focus-visible { box-shadow: inset 0 0 0 2px var(--amber-500) !important; }
 
+/* A section's own controls — the Places panel's "New folder" — drawn in its
+   header just ahead of the chevron. The toggle is one button and cannot hold
+   another, so it leaves a slot empty (the span below, the button's width) and
+   the controls float over it: same place to the eye, separate control to the
+   pointer and the screen reader. The offset is the chevron's width plus the
+   toggle's padding and gap, which is where the slot's right edge lands. */
+.workspace-panel-head { position: relative; flex: 0 0 auto; }
+.workspace-panel-action-slot { flex: 0 0 auto; width: 26px; }
+.workspace-panel-actions { position: absolute; top: 50%; right: 34px; display: flex; gap: 2px; transform: translateY(-50%); }
+.workspace-panel-action { display: flex; width: 26px; height: 26px; flex: 0 0 auto; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--ink-soft); cursor: pointer; }
+.workspace-panel-action:hover { background: rgba(0, 0, 0, 0.08); color: var(--ink); }
+html[data-theme="dark"] .workspace-panel-action:hover { background: rgba(255, 255, 255, 0.12); }
+.workspace-panel-action:focus-visible { box-shadow: var(--focus-ring); outline: none; }
+
+/* A tree section's body fills the section, and the tree's shell fills the
+   body, so the empty space under the last row is still the panel's — a
+   right-click there is a right-click on the Places panel, which is where a
+   new folder is asked for. Flex rather than a min-height, because the body
+   is the scroll container and a long tree still has to grow past it. */
+.tree-panel > .workspace-panel-body { display: flex; flex: 1 1 auto; flex-direction: column; }
+.tree-panel > .workspace-panel-body[hidden] { display: none; }
+.layers-tree-shell { flex: 1 1 auto; }
+
 .sidebar-footer {
   position: relative;
   z-index: 3;
@@ -2158,6 +2181,16 @@ html[data-theme="dark"] .layer-twisty:hover { background: rgba(255, 255, 255, 0.
 .layer-row.is-selected .layer-pick { color: var(--ink); font-weight: 750; }
 .layer-row.is-selected .layer-icon { color: var(--ink); }
 html[data-theme="dark"] .layer-row.is-selected { background: var(--pine-800); }
+
+/* A row's name while it is being typed over — Earth's rename, from the row's
+   menu. The field takes the name's own footprint, in the name's own type, so
+   the row neither grows nor shifts around it: one hairline of the accent says
+   it is a field at all, and the focus ring is the one every other field wears.
+   The icon ahead of it and the count after it stay where they were — neither
+   is part of the name. The app's base input rule sizes a field for a form, so
+   the height, padding and radius are all taken back down here. */
+.layer-rename { display: flex; min-width: 0; flex: 1 1 auto; align-items: center; gap: 7px; padding: 0 4px; }
+.layer-rename-input { flex: 1 1 auto; width: auto; min-width: 0; min-height: 0; padding: 2px 5px; border: 1px solid var(--amber-500); border-radius: 4px; background: var(--surface); color: var(--ink); font: inherit; font-size: var(--fs-sm); font-weight: 600; }
 
 /* Closing an opened file. Faint until the row is under the cursor — it sits on
    every file in Temporary Places, and a column of × down the panel would read
