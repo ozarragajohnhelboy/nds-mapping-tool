@@ -34,7 +34,7 @@ from app.constants import (
 )
 from app.kml_io import parse_kml_text, parse_kmz_bytes
 from app.kmz_builder import build_kml, build_kmz
-from app.models import LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
+from app.models import ExportPin, LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
 from app.naming import build_names
 
 FLOAT_RE = re.compile(r"-?\d+\.\d+")
@@ -273,18 +273,121 @@ def test_generated_kml_roundtrips_complete_editor_state():
     assert [pin.model_dump() for pin in restored] == [pin.model_dump() for pin in pins]
 
 
-def test_tmc_pin_exports_as_point_only_no_polygon():
-    """The app must never auto-generate a study-area polygon for a TMC pin."""
+# ── Study areas ─────────────────────────────────────────────────────────
+# The yellow square round a TMC pin. The v3 macro drew one for every TMC pin at
+# export; the app draws it the moment a pin becomes TMC, as a polygon in the
+# document linked to its pin by pin_id, and the export writes what it is
+# handed. Everything here is about that link: it is the pairing, and nothing
+# is generated for a pin that arrives without one.
+
+
+def study_area(
+    pin_id: str, lat: float, lon: float, half: float = 0.0004, name: str = "Untitled Polygon"
+) -> MapPolygon:
+    """The square the frontend makes for a TMC pin: four corners round the pin,
+    open (the map keeps the closure implicit), carrying the pin's id."""
+    ring = [
+        LatLon(lat=lat + half, lon=lon + half),
+        LatLon(lat=lat + half, lon=lon - half),
+        LatLon(lat=lat - half, lon=lon - half),
+        LatLon(lat=lat - half, lon=lon + half),
+    ]
+    return MapPolygon(name=name, ring=ring, pin_id=pin_id)
+
+
+def test_a_tmc_pin_exports_with_exactly_one_square():
+    """The file a client opens: the pin, then its study area, inside TMC."""
+    pin = ExportPin(id="tmc-a", lat=40.6, lon=-73.9)
+    kml = build_kml([pin], [study_area("tmc-a", 40.6, -73.9)])
+    assert kml.count("<Polygon>") == 1
+    assert '<Style id="mapPoly">' in kml
+    assert kml.count("<name>Untitled Polygon</name>") == 1
+    # Directly after its pin — the very next placemark — and inside the TMC
+    # folder rather than a trailing Polygons one.
+    pin_at = kml.index('<Placemark id="tmc-pin-001">')
+    square_at = kml.index("<Placemark><name>Untitled Polygon</name>")
+    assert pin_at < square_at
+    assert kml.index("</Placemark>", pin_at) + len("</Placemark>") == square_at
+    assert kml.index("<Folder><name>TMC</name>") < pin_at
+    assert "<Folder><name>Polygons</name>" not in kml
+    assert "<styleUrl>#mapPoly</styleUrl>" in kml
+    # Closed back to its first corner, so Google Earth strokes all four sides.
+    corners = ring_coords(kml)
+    assert len(corners) == 5 and corners[0] == corners[-1]
+
+
+def test_a_tmc_pin_without_a_square_exports_as_a_point_alone():
+    """The export writes squares, it does not make them: a pin whose square
+    was deleted, or one uploaded from an older export whose squares came in as
+    plain polygons, is a point and nothing else."""
     kml = build_kml([Pin(lat=40.6, lon=-73.9)])
     assert '<Placemark id="tmc-pin-001">' in kml
     assert "<Polygon>" not in kml
-    assert "tmc-poly" not in kml
     assert "Untitled Polygon" not in kml
     assert 'id="mapPoly"' not in kml  # no polygon style when there are none
 
 
+def test_a_renamed_study_area_keeps_its_name():
+    pin = ExportPin(id="tmc-a", lat=40.6, lon=-73.9)
+    kml = build_kml([pin], [study_area("tmc-a", 40.6, -73.9, name="Main & Broad study area")])
+    assert kml.count("<Polygon>") == 1
+    assert "<name>Main & Broad study area</name>".replace("&", "&amp;") in kml
+    assert "Untitled Polygon" not in kml
+
+
+def test_a_study_area_follows_its_pin_by_link_not_by_geometry():
+    """The square is the pin's wherever the two have ended up. Here it has
+    been resized until its pin stands outside it and another pin stands
+    inside — and it is still written under its own pin."""
+    pins = [
+        ExportPin(id="tmc-a", lat=40.6, lon=-73.9),
+        ExportPin(id="tmc-b", lat=40.7, lon=-73.8),  # inside the square below
+    ]
+    kml = build_kml(pins, [study_area("tmc-a", 40.7, -73.8)])
+    assert kml.count("<Polygon>") == 1
+    assert kml.index('<Placemark id="tmc-pin-001"') < kml.index("<Polygon>")
+    assert kml.index("<Polygon>") < kml.index('<Placemark id="tmc-pin-002"')
+
+
+def test_a_study_area_is_written_ahead_of_an_area_drawn_round_its_pin():
+    """Directly after its pin means before anything else the pin owns, even
+    an area that was drawn earlier and so sits earlier in the list."""
+    pin = ExportPin(id="tmc-a", lat=40.6, lon=-73.9)
+    drawn_first = MapPolygon(name="Site boundary", ring=[
+        LatLon(lat=40.5, lon=-74.0), LatLon(lat=40.5, lon=-73.8),
+        LatLon(lat=40.7, lon=-73.8), LatLon(lat=40.7, lon=-74.0),
+    ])
+    kml = build_kml([pin], [drawn_first, study_area("tmc-a", 40.6, -73.9)])
+    assert kml.count("<Polygon>") == 2
+    assert kml.index("<name>Untitled Polygon</name>") < kml.index("<name>Site boundary</name>")
+    assert "<Folder><name>Polygons</name>" not in kml
+
+
+def test_a_study_area_whose_pin_is_not_exported_pairs_with_nothing():
+    """Linked, not guessed: exporting a folder that holds the square but not
+    its pin writes the square in the trailing Polygons folder, not under the
+    unrelated pin that happens to stand inside it."""
+    bystander = ExportPin(id="tmc-b", lat=40.6, lon=-73.9)
+    kml = build_kml([bystander], [study_area("tmc-a", 40.6, -73.9)])
+    assert kml.count("<Polygon>") == 1
+    assert kml.index("<Folder><name>Polygons</name>") < kml.index("<Polygon>")
+
+
+def test_a_study_area_survives_a_round_trip_as_a_plain_polygon():
+    """An older export's squares come back as polygons the app draws and keeps
+    — not as squares linked to anything, which is why opening one never makes
+    a second square for the pin."""
+    pin = ExportPin(id="tmc-a", lat=40.6, lon=-73.9)
+    kml = build_kml([pin], [study_area("tmc-a", 40.6, -73.9)])
+    _pins, restored, _paths, _cameras, _icons, skipped = parse_kml_text(kml)
+    assert skipped == 0
+    assert len(restored) == 1
+    assert restored[0].name == "Untitled Polygon"
+    assert restored[0].pin_id == ""
+
+
 def test_uploaded_polygons_are_preserved_on_export():
-    """Uploaded overlays are re-emitted verbatim; the app still adds none itself."""
+    """Uploaded overlays are re-emitted verbatim; the export adds none itself."""
     ring = [
         LatLon(lat=40.6, lon=-73.9),
         LatLon(lat=40.6, lon=-73.8),

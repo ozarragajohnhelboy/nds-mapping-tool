@@ -8,9 +8,15 @@ PostgreSQL activity database.
 Upload a KMZ/KML/CSV/XLSX or search intersections, tag every pin as **TMC / ATR /
 OTHER** with region-aware naming, then export a Google Earth KMZ — TMC pins are
 yellow, ATR pins are red/green, OTHER pins use stock pushpin colors, all grouped
-into folders like the old macro. Every pin exports as a point only; polygons are
-never generated (uploaded polygons are still shown on the map as read-only
-overlays).
+into folders like the old macro. A TMC pin carries a yellow 30 m × 30 m
+study-area square (the macro's box, drawn smaller), made round it the moment it
+becomes TMC as real content: the square is a polygon in the document linked to
+its pin, so it moves with the pin, can be resized by its corners, goes when the
+pin is retyped or deleted, and exports directly after the pin
+(`backend/app/constants.py` sets the size, served through `/api/config`). The
+export writes the squares it is handed and never makes one of its own — a pin
+whose square was deleted exports as a point alone, and a file's own polygons
+come back exactly as they arrived.
 
 A KMZ/KML the app did not write is a **client's** file, and is treated as one:
 its placemarks arrive **unassigned**, keeping the name, pushpin color, note and
@@ -290,10 +296,10 @@ supplied `X-Remote-User` header.
 
 Everything the macro did, same rules, same output:
 
-- KMZ/KML upload (Point placemarks → pins; polygons ignored; names kept as reference)
+- KMZ/KML upload (Point placemarks → pins; a file's own polygons, paths and cameras are kept and re-exported as they arrived — no study-area square is added to an uploaded pin; names kept as reference)
 - CSV bulk import (Street, City, State) with header detection, quoted commas, 200 ms geocode pacing, failure list
 - Google Maps view: search + autocomplete, add pin, draggable markers, click marker → jump to its card, auto-fit bounds, zoom cap for single pins
-- Pin types: **TMC** (yellow pin + 50 m square polygon, duration, persons), **ATR** (red pin / green when "speed requested", region subtypes, custom duration), **OTHER** (8 stock pushpin colors)
+- Pin types: **TMC** (yellow pin + 30 m × 30 m study-area square, duration, persons), **ATR** (red pin / green when "speed requested", region subtypes, custom duration), **OTHER** (8 stock pushpin colors)
 - Custom label per pin (replaces the TMC/ATR/OTHER prefix; `-001` numbering per type always appended)
 - Regions: NoCal, SoCal, FL & SE, NE & Mid Atlantic, South Central — controlling ATR subtype presets, duration-field visibility, the speed toggle (South Central only) and the filename template (auto-swapped only if you haven't edited it)
 - Bulk "set all pins to one study" with color/label for OTHER
@@ -349,7 +355,7 @@ Everything the macro did, same rules, same output:
 │   │   ├── constants.py    # regions, subtypes, colors, templates (single source of truth)
 │   │   ├── models.py       # Pydantic models (camelCase JSON)
 │   │   ├── naming.py       # pin-name builder (port of v3 buildName)
-│   │   ├── geometry.py     # 50 m square ring, JS-identical float formatting
+│   │   ├── geometry.py     # arrangement measurements (nearest camera, point in ring), JS-identical float formatting
 │   │   ├── kml_io.py       # KMZ/KML parsing + CSV/XLSX location lists
 │   │   └── kmz_builder.py  # KML/KMZ generation (byte-compatible with v3)
 │   └── tests/              # 87 tests incl. database and golden round-trip coverage

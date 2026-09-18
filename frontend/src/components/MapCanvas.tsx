@@ -262,8 +262,14 @@ const US_CENTER = { lat: 39.8283, lng: -98.5795 };
 // close as 17 — street level, close enough to read the kerb the pin sits on.
 const PIN_FOCUS_ZOOM = 18;
 
-// Uploaded study areas are drawn in the app's TMC-polygon accent so they read
-// as native to Google Earth's yellow squares, but translucent and unclickable.
+// Every area — a TMC pin's own study-area square, one drawn by hand, one
+// uploaded — is drawn in the app's study-area accent, a softer take on the
+// yellow border and translucent yellow fill the export writes (mapPoly), so it
+// reads as native to Google Earth's squares. Polygons sit in the overlay pane
+// beneath the marker pane, so a square is always under its pin and the pin
+// stays clickable and draggable; and a polygon is editable by its handles but
+// never draggable whole — a square is moved by moving its pin (see
+// studyArea.ts), not by itself.
 const POLYGON_STROKE = "#e7ad4a";
 const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.

@@ -33,18 +33,21 @@
  *      folder sits at the top of its container, ahead of every folder. Pins
  *      made here go into TMC, ATR and OTHER folders, in that order, after any
  *      uploaded folders. A type with no pins gets no folder.
- *   2. Each pin is followed by the areas that enclose it (an area goes to the
- *      first pin, in list order, found inside it), then by the cameras that
- *      carry its number (the nearest such pin, where two share a number —
- *      never a route's pin, never an uploaded camera), each camera followed by
- *      the paths drawn nearest to it (never an uploaded path). All of it one
- *      level under the pin, in that order: area, camera, that camera's paths.
+ *   2. Each pin is followed by its study area (the square linked to it by
+ *      `pinId`, paired by that link however it has been resized), then the
+ *      areas that enclose it (an area goes to the first pin, in list order,
+ *      found inside it), then by the cameras that carry its number (the
+ *      nearest such pin, where two share a number — never a route's pin, never
+ *      an uploaded camera), each camera followed by the paths drawn nearest to
+ *      it (never an uploaded path). All of it one level under the pin, in that
+ *      order: square, area, camera, that camera's paths.
  *   3. An uploaded path, camera or icon that paired with nothing goes back
  *      into its own folder, after that folder's pins — paths, then cameras,
  *      then icons, which is the order the folders are met in when nothing
  *      else put them there first.
  *   4. What is left goes to trailing folders after the type folders: Polygons
- *      (areas enclosing no pin), Paths (drawn where there is no camera at
+ *      (areas enclosing no pin, and a square whose pin is not among these
+ *      pins — linked, not guessed), Paths (drawn where there is no camera at
  *      all), Cameras (numbered for no pin, each with its paths after it),
  *      Icons (every icon placed here).
  */
@@ -134,9 +137,18 @@ const placedWith = (
   return (other) => containerOf(other.id) === here;
 };
 
-/** Split polygons into the ones a pin sits inside and the ones left over.
- *  The first pin (in list order) found inside a polygon claims it; an area
- *  filed by hand looks only at the pins in its own container. */
+/**
+ * Split polygons into the ones a pin owns and the ones left over.
+ *
+ * A pin's study area — the square linked to it by `pinId` (see studyArea.ts)
+ * — is that pin's wherever the two have ended up, and the link is settled
+ * first: the geometry never gets a say over it, and a square whose pin is not
+ * among these pins pairs with nothing rather than with whichever pin happens
+ * to stand inside it. Then the areas drawn by hand: the first pin (in list
+ * order) found inside one claims it, and an area filed by hand looks only at
+ * the pins in its own container. A pin's square comes ahead of the areas
+ * drawn round it, so the square is written directly after its pin.
+ */
 function attachPolygons(
   pins: Pin[],
   polygons: MapPolygon[],
@@ -144,12 +156,25 @@ function attachPolygons(
 ): { owned: Map<number, number[]>; loose: number[] } {
   const owned = new Map<number, number[]>();
   const loose: number[] = [];
+  const claim = (owner: number, index: number) =>
+    owned.set(owner, [...(owned.get(owner) ?? []), index]);
+  const unlinked: number[] = [];
   polygons.forEach((polygon, index) => {
+    if (!polygon.pinId) {
+      unlinked.push(index);
+      return;
+    }
+    const owner = pins.findIndex((pin) => pin.id === polygon.pinId);
+    if (owner < 0) loose.push(index);
+    else claim(owner, index);
+  });
+  for (const index of unlinked) {
+    const polygon = polygons[index];
     const allowed = placedWith(polygon, containerOf);
     const owner = pins.findIndex((pin) => allowed(pin) && pointInRing(pin, polygon.ring));
     if (owner < 0) loose.push(index);
-    else owned.set(owner, [...(owned.get(owner) ?? []), index]);
-  });
+    else claim(owner, index);
+  }
   return { owned, loose };
 }
 

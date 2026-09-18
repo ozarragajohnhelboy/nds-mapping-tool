@@ -288,6 +288,18 @@ export interface MapPolygon {
   id: string;
   name: string;
   ring: LatLon[];
+  /**
+   * The pin this polygon is the study area of, by client id — set on the
+   * square the app draws round a pin when it becomes TMC, and on nothing
+   * else. The link is what ties the two together from then on: the square
+   * moves with the pin, hides with it, goes with it, and exports directly
+   * after it, however it has since been resized (see studyArea.ts). Unlike a
+   * camera's `pinId` this one does reach the backend, because the export
+   * pairs the square with its pin by it rather than by which pin happens to
+   * stand inside. Absent on an area drawn by hand and on one uploaded from a
+   * file — an older export's squares come in as ordinary polygons.
+   */
+  pinId?: string;
   /** See Pin.visible. */
   visible?: boolean;
   /** See Pin.placed. */
@@ -568,6 +580,10 @@ export interface AppConfig {
   defaultFilenameTemplate: string;
   defaultOtherKey: string;
   otherPinPresets: OtherPreset[];
+  /** How long each side of a TMC pin's study-area square is, in metres. The
+   *  backend's STUDY_AREA_SIDE_M, read here rather than typed out again so
+   *  the square is one size everywhere. See studyArea.ts. */
+  studyAreaSideMeters: number;
   /** The icon picker's catalogue, in the order it shows them. */
   iconShapes: IconShape[];
   defaultIconShape: string;

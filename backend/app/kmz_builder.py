@@ -18,13 +18,20 @@ hand (`placed`), which pairs only within its own folder: a camera dragged into
 a file stays in the file, under the file's own pin of that number if there is
 one, whatever pin elsewhere would otherwise have claimed it.
 
-Every pin is exported as a point placemark only — the app never generates a
-polygon. Standard KML ExtendedData is added to every point for complete editor
+A TMC pin's study area — the yellow square the app draws round a pin when it
+becomes TMC, the one the v3 macro used to add at export — is content: an
+ordinary polygon in the document, linked to its pin by `pin_id`. It is
+written directly after that pin inside the pin's folder, paired by the link
+rather than by whether the pin still happens to fall inside it, since the
+analyst may have resized it. The export never generates a square itself: a
+TMC pin without one — its square deleted, or the pin uploaded from an older
+export whose squares arrived as plain polygons — exports as a point alone.
+Standard KML ExtendedData is added to every point for complete editor
 recovery:
 - Fixed style block (TMC yellow pin, ATR red/green pins, and one style per
   stock OTHER pushpin color) — always emitted in full, plus one style per
-  pushpin color carried in from an upload. A polygon style is added only when
-  there are uploaded polygons to preserve.
+  pushpin color carried in from an upload. The polygon style is added only
+  when there is a polygon to wear it.
 - Every style hides its balloon, so Google Earth never surfaces the metadata
   as a clickable attribute table on the placemark.
 - Pins that came from an uploaded file stay in the folder that file had them
@@ -40,9 +47,9 @@ recovery:
   round-trip preserves them, under the name the analyst gave them — "Untitled
   Polygon", Google Earth's own default, until somebody renames one — and
   always closed back to their first corner — the map keeps a boundary's
-  closure implicit and KML does not. One drawn around a pin is written
-  directly after that pin inside its type folder; the rest go to a trailing
-  "Polygons" folder.
+  closure implicit and KML does not. A pin's study area is written directly
+  after that pin, and so is one drawn around a pin, inside the pin's folder;
+  the rest go to a trailing "Polygons" folder.
 - Paths are open LineString placemarks, named the same way ("Untitled Path"
   until renamed), drawn in whichever of the app's stock colors they were
   traced in.
@@ -331,8 +338,18 @@ def _attach_polygons(
     pins: list[Pin],
     polygons: list[MapPolygon],
     container_of: Callable[[object], str] = _anywhere,
+    pin_indexes: dict[str, int] | None = None,
 ) -> tuple[dict[int, list[int]], list[int]]:
-    """Split polygons into the ones a pin sits inside and the ones left over.
+    """Split polygons into the ones a pin owns and the ones left over.
+
+    A pin's study area — the square linked to it by `pin_id` — is that pin's
+    wherever the two have ended up: the pin dragged on, the square resized
+    until the pin no longer sits inside it, the two filed in different
+    folders. The link is the pairing, so it is settled first and the geometry
+    never gets a say over it; a square whose pin is not in this export pairs
+    with nothing rather than with whichever pin it happens to enclose, which
+    is what "linked, not guessed" has to mean at the edge. `pin_indexes` is
+    the pins by client id, and a caller with no ids has no links to honour.
 
     An area drawn around a pin is about that pin, so it is filed with it rather
     than in a separate list at the bottom of the document where a reader has to
@@ -341,12 +358,25 @@ def _attach_polygons(
     lowest-numbered of them. An area the analyst filed by hand looks only at
     the pins in its own folder — see _placed_with.
 
-    Returns the claimed polygon indexes keyed by pin index, plus the indexes of
-    those enclosing no pin.
+    Returns the claimed polygon indexes keyed by pin index — a pin's study area
+    ahead of the areas drawn round it, so the square is written directly after
+    its pin — plus the indexes of those that pair with nothing.
     """
+    pin_indexes = pin_indexes or {}
     owned: dict[int, list[int]] = {}
     loose: list[int] = []
+    unlinked: list[int] = []
     for index, polygon in enumerate(polygons):
+        if not polygon.pin_id:
+            unlinked.append(index)
+            continue
+        owner = pin_indexes.get(polygon.pin_id)
+        if owner is None:
+            loose.append(index)
+        else:
+            owned.setdefault(owner, []).append(index)
+    for index in unlinked:
+        polygon = polygons[index]
         allowed = _placed_with(polygon, container_of)
         owner = next(
             (
@@ -572,22 +602,26 @@ def build_kml(
     icon_ids = [f"icon-{pad(index + 1)}" for index in range(len(icons))]
     known = {node.key for node in nodes}
 
-    # What goes with what, over the whole document: an area is written under
-    # the pin it encloses and a camera under the pin whose number it carries
-    # wherever each of them was filed — an area drawn round an uploaded pin
-    # lands in the file's folder with it, whatever folder the area itself is
-    # in. Only what paired with nothing stays where it was filed.
+    # What goes with what, over the whole document: a study area is written
+    # under the pin it is linked to and an area under the pin it encloses, a
+    # camera under the pin whose number it carries, wherever each of them was
+    # filed — an area drawn round an uploaded pin lands in the file's folder
+    # with it, whatever folder the area itself is in. Only what paired with
+    # nothing stays where it was filed.
     def where(item: object) -> str:
         return _container_of(item, known)
 
-    owned_polygons, loose_polygons = _attach_polygons(pins, polygons, where)
+    # The pins by client id — what a study area's link and an explicit Places
+    # parent both name. Identity stays stable across renaming and export
+    # subsets; a plain Pin has no id and so can be neither.
+    pin_indexes = {pin.id: i for i, pin in enumerate(pins) if getattr(pin, "id", "")}
+
+    owned_polygons, loose_polygons = _attach_polygons(pins, polygons, where, pin_indexes)
     paths_by_camera, loose_paths = _attach_paths(cameras, paths, where)
     cameras_by_pin, loose_cameras = _attach_cameras(pins, names, cameras, where)
 
-    # Explicit Places parents override number/geometry pairing. Identity stays
-    # stable across renaming and export subsets; a missing parent stays loose.
-    pin_indexes = {pin.id: i for i, pin in enumerate(pins) if getattr(pin, "id", "")}
-
+    # Explicit Places parents override number/geometry pairing; a missing
+    # parent stays loose.
     def bind_manual(items, loose, owned=None):
         owned = {} if owned is None else owned
         for index in list(loose):
@@ -627,12 +661,12 @@ def build_kml(
         else:  # ATR
             style = "#atrPinGreen" if pin.speed_request else "#atrPinRed"
             placemark = _point_placemark(pin_ids[index], name, style, pin)
-        # Any area drawn around this pin follows it immediately, so Google
-        # Earth lists it against the pin it belongs to. Still a separate
-        # placemark — the app never merges a polygon into a point. Then the
-        # cameras placed for this location, each trailing the paths drawn
-        # beside it: pin, area, camera, path, all under the one pin and in
-        # whatever folder that pin is filed in.
+        # This pin's study area, then any area drawn around it, follow it
+        # immediately, so Google Earth lists them against the pin they belong
+        # to. Still separate placemarks — the app never merges a polygon into
+        # a point. Then the cameras placed for this location, each trailing
+        # the paths drawn beside it: pin, area, camera, path, all under the
+        # one pin and in whatever folder that pin is filed in.
         placemark += "".join(_polygon_placemark(polygons[i]) for i in owned_polygons.get(index, ()))
         placemark += "".join(camera_blocks[i] for i in cameras_by_pin.get(index, ()))
         placemark += "".join(path_placemarks[i] for i in paths_by_pin.get(index, ()))

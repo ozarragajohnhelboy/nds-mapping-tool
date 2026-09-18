@@ -111,6 +111,9 @@ def test_config_exposes_domain_constants(client):
     assert south["allowSpeedToggle"] is True
     assert south["filenameTemplate"].startswith("MAP_(Firm)")
     assert len(body["otherPinPresets"]) == 8
+    # The size of the square round a TMC pin, metres a side: the browser
+    # builds the square from this number and nothing else.
+    assert body["studyAreaSideMeters"] == 30
     assert body["exportFormats"] == ["kmz", "kml"]
     assert body["defaultExportFormat"] == "kmz"
     assert "googleMapsApiKey" in body

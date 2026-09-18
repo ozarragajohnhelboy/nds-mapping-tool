@@ -127,13 +127,23 @@ class LatLon(CamelModel):
 class MapPolygon(Placemark):
     """A polygon's outer boundary, carried through for display on the map.
 
-    Polygons are either drawn by the user (the QGIS-style draw tool) or parsed
-    from an uploaded KMZ/KML. Both are editable on the map and passed through
-    verbatim on generate, so an upload/draw → edit → export round-trip
-    preserves them.
+    Polygons are the study-area square the app draws round a TMC pin, an area
+    drawn by hand (the QGIS-style draw tool), or one parsed from an uploaded
+    KMZ/KML. All three are editable on the map and passed through ring for
+    ring on generate, so a draw/upload → edit → export round-trip preserves
+    them.
     """
     name: str = ""
     ring: list[LatLon]
+    # The pin this polygon is the study area of, by client id: set on the
+    # square the app makes when a pin becomes TMC, blank on everything else.
+    # The export writes a linked square directly after its pin, wherever the
+    # pin has since been dragged or the square resized to, rather than working
+    # out which pin it happens to enclose; the browser uses the same link to
+    # move, hide and delete it with the pin (frontend/src/studyArea.ts). Blank
+    # for an area drawn by hand and for one carried in from an upload — an
+    # older export's squares arrive as ordinary polygons and stay that way.
+    pin_id: str = ""
 
 
 class MapPath(Placemark):

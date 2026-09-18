@@ -73,6 +73,7 @@ import {
   shiftSeqsFrom,
 } from "./pinOrder";
 import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./panelOrder";
+import { newStudyArea, settleStudyAreas } from "./studyArea";
 import type {
   AppConfig,
   CsvRow,
@@ -909,13 +910,41 @@ export default function App() {
   // held last time — files and contents together, since a file row restored
   // without its contents is a folder over nothing — and My Places is added to
   // it once the server has answered (see below).
-  const { doc, commit, updateQuietly, undo, redo, undoLabel, redoLabel } = useMapHistory({
+  const {
+    doc,
+    commit: commitEdit,
+    updateQuietly: applyQuietly,
+    undo,
+    redo,
+    undoLabel,
+    redoLabel,
+  } = useMapHistory({
     ...EMPTY_DOC,
     ...restoredTemporary.contents,
     files: restoredTemporary.files,
     folders: restoredTemporary.folders,
     looseTemporary: restoredTemporary.looseTemporary,
   });
+  /**
+   * Every edit, labelled or quiet, settles the TMC study areas against what
+   * it did to the pins before it lands: a square follows the pin it is linked
+   * to when the pin is dragged, and goes when the pin is retyped or deleted
+   * (see studyArea.settleStudyAreas). Done here, over the one door every edit
+   * goes through, rather than in each handler that moves or removes a pin —
+   * there are several, and one that forgot would leave a square standing over
+   * nothing. Inside the edit, so it is part of the same undo step: taking a
+   * drag back puts the square back where it was too. Undo and redo restore
+   * snapshots and run no edit, so nothing here runs for them.
+   */
+  const commit = useCallback(
+    (label: string, mutate: DocMutation, options?: CommitOptions) =>
+      commitEdit(label, (d) => settleStudyAreas(d, mutate(d)), options),
+    [commitEdit],
+  );
+  const updateQuietly = useCallback(
+    (mutate: DocMutation) => applyQuietly((d) => settleStudyAreas(d, mutate(d))),
+    [applyQuietly],
+  );
   const { pins, polygons, paths, cameras, icons, routes, region } = doc;
   // What is picked out on the map, and so what Delete/Backspace acts on. Only
   // ever one of the three at a time — clicking any of them drops the others —
@@ -2654,7 +2683,9 @@ export default function App() {
   //
   // Dragging a route's ATR pin is also how that pin stops following the route:
   // the flag goes on in the same commit, so undoing the drag hands the pin back
-  // to the middle of the line as well as to where it stood.
+  // to the middle of the line as well as to where it stood. A TMC pin's study
+  // area travels with the pin by the same offset, in the same step — that is
+  // the settling every edit goes through (see `commit`), not this one's doing.
   const moveMarker = (id: string, lat: number, lon: number) => {
     commit(
       `moving ${pinName(id)}`,
@@ -2758,11 +2789,47 @@ export default function App() {
     });
   }
 
+  /**
+   * A new pin's study area: the square that goes with every TMC pin the app
+   * makes, built beside the pin so the two are committed — and filed, and
+   * undone — as one. Every new pin starts as TMC, which is why there is no
+   * type to check here; a pin that arrives from a file is the exception, and
+   * never comes this way (see openPlaceFiles).
+   */
+  const studyAreaFor = (pin: Pin) => newStudyArea(pin, config.studyAreaSideMeters);
+
+  /**
+   * The document with a fresh study area round this pin — a pin that has
+   * just become TMC — filed where the pin is filed, so the square sits in the
+   * pin's folder as one made with the pin would. `squareId` is drawn by the
+   * caller, outside the step: a step's edit has to be pure to be replayable.
+   */
+  const withStudyAreaFor = (d: MapDoc, pin: Pin, squareId: string): MapDoc => {
+    const square = newStudyArea(pin, config.studyAreaSideMeters, squareId);
+    return fileItemsInto(
+      withPolygons(d, [...d.polygons, square]),
+      itemContainer(d, pin.id),
+      [square.id],
+    );
+  };
+
   // Parity with v3 updatePinType(): switching type resets the speed flag, and
   // the label / duration fields follow the new study instead of lingering. The
   // pin also joins the end of its new type's numbering and the list re-sorts.
+  //
+  // A pin becoming TMC gains a fresh, default-size study area centred on where
+  // it stands now, in the same step — whatever became of any square it had
+  // before. A pin leaving TMC loses its square in the same step, resized or
+  // not; that side is the settling every edit goes through (see `commit`), so
+  // it is not written out here. Only a pin that *was not* TMC gains a square:
+  // a TMC pin retyped to TMC keeps the square it has, or the absence of one
+  // the analyst deleted.
   const changePinType = (id: string, type: PinType) => {
+    // Drawn out here, where the edit is not: a step's edit has to be pure to
+    // be replayable, and the id is random.
+    const squareId = newId();
     commitPins(`retyping ${pinName(id)} to ${TYPE_LABELS[type]}`, (d) => {
+      const wasTmc = d.pins.find((p) => p.id === id)?.type === "TMC";
       const seq = nextSeq(d.pins.filter((p) => p.id !== id), type);
       const retyped = d.pins.map((p) =>
         p.id === id
@@ -2773,7 +2840,10 @@ export default function App() {
       const mapped = retyped.map((p, index) =>
         p.id === id ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
       );
-      return { ...d, pins: commitNumbers(mapped) };
+      const next = { ...d, pins: commitNumbers(mapped) };
+      if (type !== "TMC" || wasTmc) return next;
+      const pin = next.pins.find((p) => p.id === id);
+      return pin ? withStudyAreaFor(next, pin, squareId) : next;
     });
   };
 
@@ -2792,6 +2862,10 @@ export default function App() {
     // leaves the other two at the thirds. A route down to no stops at all keeps
     // its dots and its line: it stays the working drawing it always was, and
     // now exports nothing.
+    //
+    // A TMC pin's study area goes with it, in the same step — the settling
+    // every edit goes through (see `commit`) takes it, here and in every other
+    // edit that removes a pin.
     commitPins(`deleting ${pinName(id)}`, (d) => {
       const gone = d.pins.find((p) => p.id === id);
       if (!gone) return d;
@@ -2900,12 +2974,15 @@ export default function App() {
   // A picked search result drops a pin straight away — no confirm step. The
   // new marker is a normal draggable pin, so its position can be nudged after.
   // The map then flies to it so the user can see exactly where it landed. It
-  // is filed where new work goes, like a pin dropped by hand — see commitNew.
+  // is filed where new work goes, like a pin dropped by hand — see commitNew —
+  // and its study area lands with it, in the same step.
   const addPlace = (place: PendingPlace) => {
     const pin = newPin(place.lat, place.lon, place.name, config.defaultOtherKey);
-    commitNew(`adding “${place.name}”`, [pin.id], (d) => ({
+    const square = studyAreaFor(pin);
+    commitNew(`adding “${place.name}”`, [pin.id, square.id], (d) => ({
       ...d,
       pins: [...d.pins, { ...pin, seq: nextSeq(d.pins, pin.type) }],
+      polygons: [...d.polygons, square],
     }));
     setSearchClearSignal((n) => n + 1);
     setPanelOpen(true);
@@ -2920,13 +2997,16 @@ export default function App() {
   // The pin lands in the picked folder, or in Temporary Places with nothing
   // picked — Earth's rule, see newItemsGoTo — and the filing is part of the
   // same step, so one undo takes the pin away and leaves the folder standing.
+  // Its study area is part of that step too: one undo takes both away.
   const dropPinAt = (lat: number, lon: number) => {
     if (mapsStatus !== "ready") return;
     const fallback = `Dropped pin (${lat.toFixed(5)}, ${lon.toFixed(5)})`;
     const pin = newPin(lat, lon, fallback, config.defaultOtherKey);
-    commitNew("dropping a pin", [pin.id], (d) => ({
+    const square = studyAreaFor(pin);
+    commitNew("dropping a pin", [pin.id, square.id], (d) => ({
       ...d,
       pins: [...d.pins, { ...pin, seq: nextSeq(d.pins, pin.type) }],
+      polygons: [...d.polygons, square],
     }));
     setPanelOpen(true);
     focusPin(pin.id);
@@ -3519,6 +3599,9 @@ export default function App() {
       message: `Set the ${count} selected pin${plural} to ${label}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
       confirmLabel: `Set to ${label}`,
       onConfirm: () => {
+        // A square for every pin that becomes TMC here, ids drawn outside
+        // the step as a single retype draws its one — see changePinType.
+        const squareIds = new Map([...targetIds].map((id) => [id, newId()]));
         commitPins(`setting ${count} pin${plural} to ${label}`, (d) => {
           // Like a single type change: append the retyped pins to the end of the
           // target type's numbering and leave every other pin's number untouched.
@@ -3527,6 +3610,7 @@ export default function App() {
               p.type === type && !targetIds.has(p.id) ? Math.max(m, p.seq ?? 0) : m,
             0,
           );
+          const wasTmc = new Set(d.pins.filter((p) => p.type === "TMC").map((p) => p.id));
           const retyped = d.pins.map((p) => {
             if (!targetIds.has(p.id)) return p;
             counter += 1;
@@ -3542,7 +3626,13 @@ export default function App() {
           const mapped = retyped.map((p, index) =>
             targetIds.has(p.id) ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
           );
-          return { ...d, pins: commitNumbers(mapped) };
+          let next: MapDoc = { ...d, pins: commitNumbers(mapped) };
+          if (type !== "TMC") return next; // leaving TMC: the settling drops the squares
+          for (const pin of next.pins) {
+            if (!targetIds.has(pin.id) || wasTmc.has(pin.id)) continue;
+            next = withStudyAreaFor(next, pin, squareIds.get(pin.id)!);
+          }
+          return next;
         });
         setSelectedPinIds(new Set());
         toast("success", `${count} pin${plural} set to ${label}.`);
@@ -3738,6 +3828,9 @@ export default function App() {
           }
           // The row and what it brought, in one step: undoing the open takes
           // the folder away with its contents rather than leaving it empty.
+          // No study area is made for a pin that arrives this way, TMC or not:
+          // an older export already carries its squares as polygons, and they
+          // are in `newPolygons` — a fresh one per pin would double them.
           commit(`opening ${file.name}`, (d) => ({
             ...d,
             pins: [...d.pins, ...numberOnto(d.pins, newPins)],
@@ -4394,18 +4487,25 @@ export default function App() {
         // pins. It goes where new work goes, settled inside the step as a
         // KMZ's row is. Built out here rather than inside the commit, which
         // has to stay pure to be replayable — the id comes from a random uuid.
+        //
+        // Every imported location is a TMC pin, and every TMC pin the app
+        // makes gets its study area: one square per pin, made here with the
+        // pins and filed in the list's row with them. Unlike a KMZ, a location
+        // list carries no squares of its own to double up.
+        const squares = added.map((pin) => newStudyArea(pin, config!.studyAreaSideMeters));
         const opened: PlaceFile = {
           id: newPlaceId(),
           name: file.name,
           openedAt: Date.now(),
           ...placementIn(doc, into),
-          items: added.map((pin) => pin.id),
+          items: [...added.map((pin) => pin.id), ...squares.map((square) => square.id)],
         };
         commit(`adding ${added.length} location${added.length !== 1 ? "s" : ""}`, (d) => {
           let seq = nextSeq(d.pins, "TMC") - 1; // imported locations default to TMC
           return {
             ...d,
             pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))],
+            polygons: [...d.polygons, ...squares],
             files: [...d.files, { ...opened, ...placementIn(d, into) }],
           };
         });
