@@ -1,0 +1,53 @@
+# A local database, for working off the office network.
+#
+# The stack's Postgres lives on the office LAN — DATABASE_URL in .env points at
+# it — and the backend will not start without its database, which leaves the
+# frontend waiting on the backend. Off the network (home Wi-Fi, VPN down) this
+# file stands a throwaway Postgres up beside the stack and points the backend
+# and the auth-server at it instead:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.local-db.yml up -d --build
+#
+# Back on the network, the plain command puts everything back — the local
+# database is simply left out:
+#
+#   docker compose up -d --build --remove-orphans
+#
+# Opt-in by name, deliberately not docker-compose.override.yml: a file Compose
+# picked up on its own would quietly swap the real database for this one every
+# time. What it holds is its own — it lives in the postgres-data volume the
+# stack's earlier local database left behind, under the POSTGRES_* credentials
+# .env still carries for it, since Postgres keeps the credentials a data
+# directory was made with — and signing in still needs the office AD, so it is
+# of use while the browser's existing session token is valid.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mapping_tool}
+      POSTGRES_USER: ${POSTGRES_USER:-mapping_tool}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    # No host port: 5432 and 5433 belong to other projects on this machine, and
+    # the backend reaches it over the compose network as "db".
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mapping_tool} -d ${POSTGRES_DB:-mapping_tool}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  backend:
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mapping_tool}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-mapping_tool}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  auth-server:
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mapping_tool}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-mapping_tool}
+    depends_on:
+      db:
+        condition: service_healthy

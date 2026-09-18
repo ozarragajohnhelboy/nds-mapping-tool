@@ -10,6 +10,7 @@ import {
   type RulerShape,
 } from "../ruler";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
+import type { MeasuredRouteLine } from "../pricingDistance";
 import type {
   IconShape,
   LatLon,
@@ -140,6 +141,18 @@ interface Props {
   onRulerFinish: () => void;
   /** Ctrl+Z during a trace: take back the point just placed. */
   onRulerUndo: () => void;
+  /**
+   * The drive behind the picked pin's mileage, drawn so the number can be
+   * checked against the road it was measured along — or null when the picked
+   * pin has no reading, or nothing is picked.
+   *
+   * A picture and nothing more, like the ruler's line: not a path, not a row
+   * anywhere, not something a click can land on, never exported. App derives
+   * it from the picked pin's reading (see pricingDistance.measuredRouteLine),
+   * so it appears as the reading lands, follows a re-measurement, and goes
+   * with the reading when that is cleared, undone, deleted or hidden.
+   */
+  measuredRoute: MeasuredRouteLine | null;
   sidebarCollapsed: boolean;
   panelOpen: boolean;
   hoveredPinId: string | null;
@@ -306,6 +319,122 @@ const RULER_CORE_STYLE = {
   fillOpacity: 0.14,
   zIndex: 7,
 } as const;
+
+/**
+ * The measured drive — the road behind the picked pin's mileage — in orange
+ * over a dark casing, translucent, with chevrons running along it.
+ *
+ * Orange because it is the one hue nothing else on the map wears: a path is
+ * drawn in the pushpin palette (yellow, blue, green, red, purple, pink, light
+ * blue, white), a route is blue, an area amber, a pick red, the ruler white —
+ * so a line in orange cannot be read as any of them, which is the whole
+ * requirement, since this is the one line that is not content. Translucent
+ * for the same reason, and because the roads under it are what it is for.
+ *
+ * The chevrons say which way the drive ran — a route out of a hub is a
+ * different drive from the one back — and they move, which is what tells a
+ * live reading from a stale one: a stale line stands still and fades.
+ *
+ * They are spaced in pixels, worked out from how long the line is on screen
+ * at the current zoom (see measuredSymbolGap): close enough to read as a
+ * pattern when the whole drive is in view, and never more than a few hundred
+ * of them, so a drive to a hub two hundred miles off costs the map the same
+ * at street level as at state level — where the symbols thin out, the
+ * translucent core carries the line. They walk at a fixed pace on screen,
+ * whatever the gap, so zooming in never turns a drift into a race.
+ *
+ * A straight-line reading wears the same colours but dashes instead of
+ * chevrons, over a fainter core: there is no road under it and no direction
+ * it was driven, and a dashed line is what the reading's own words —
+ * "straight line" — look like.
+ */
+const MEASURED_INK = "#ff7a1a";
+const MEASURED_CASING = "#3a1a05";
+const MEASURED_CASING_STYLE = {
+  clickable: false,
+  editable: false,
+  draggable: false,
+  strokeColor: MEASURED_CASING,
+  strokeOpacity: 0.45,
+  strokeWeight: 7,
+  zIndex: 5,
+} as const;
+const MEASURED_CORE_STYLE = {
+  clickable: false,
+  editable: false,
+  draggable: false,
+  strokeColor: MEASURED_INK,
+  strokeOpacity: 0.8,
+  strokeWeight: 3,
+  zIndex: 6,
+} as const;
+/** The core under a straight line's dashes — a guide, not the line itself. */
+const MEASURED_STRAIGHT_CORE_OPACITY = 0.3;
+/** The moving symbols: never closer than this on screen, never more than this
+ *  many on the line, and walking at this pace. */
+const MEASURED_SYMBOL_MIN_GAP_PX = 26;
+const MEASURED_SYMBOL_MAX_COUNT = 300;
+const MEASURED_SYMBOL_SPEED_PX_PER_S = 22;
+const MEASURED_FRAME_MS = 50;
+/** How much a stale line fades: the route from where the pin *was*, drawn as
+ *  the reminder it is rather than as the answer. */
+const MEASURED_STALE_OPACITY = 0.45;
+
+/** A chevron for a driven line, a dash for a straight one. Built at use, not
+ *  at load: `google.maps.SymbolPath` does not exist until the API has run. */
+const measuredSymbol = (by: MeasuredRouteLine["by"]): google.maps.Symbol =>
+  by === "road"
+    ? {
+        path: google.maps.SymbolPath.FORWARD_OPEN_ARROW,
+        scale: 2.6,
+        strokeColor: "#fff3e8",
+        strokeOpacity: 0.95,
+        strokeWeight: 2,
+        fillOpacity: 0,
+      }
+    : {
+        path: "M 0,-1 0,1",
+        scale: 5,
+        strokeColor: MEASURED_INK,
+        strokeOpacity: 0.95,
+        strokeWeight: 3,
+      };
+
+/**
+ * How far apart the line's symbols sit on screen at this zoom.
+ *
+ * Google spaces a polyline's icons along its whole length, on and off screen
+ * alike, so a gap fixed in pixels would be a hundred thousand chevrons on a
+ * long drive at street zoom. The gap grows with the line's on-screen length
+ * instead, so the count stays bounded, and it never shrinks under the minimum
+ * that keeps one symbol clear of the next.
+ */
+function measuredSymbolGap(lengthMetres: number, lat: number, zoom: number): number {
+  // Metres per pixel at the equator at zoom 0, scaled by latitude and zoom —
+  // the Web Mercator constant.
+  const metresPerPx = (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
+  const lengthPx = metresPerPx > 0 ? lengthMetres / metresPerPx : 0;
+  return Math.max(MEASURED_SYMBOL_MIN_GAP_PX, lengthPx / MEASURED_SYMBOL_MAX_COUNT);
+}
+
+/** The mileage chip at the line's middle, in the route dots' own chip so the
+ *  two read as the same kind of thing: a mark on the map, not a placement. */
+function measuredLabel(text: string, stale: boolean, onDark: boolean): google.maps.MarkerLabel {
+  return {
+    text,
+    color: onDark ? "#ffd9bf" : "#7a3a0a",
+    fontSize: "12px",
+    fontWeight: "600",
+    className: [
+      "route-dot-label",
+      "measured-route-label",
+      onDark ? "route-dot-label--dark" : "",
+      stale ? "is-stale" : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
+  };
+}
 
 // A route's dot, in screen pixels: its radius, and how far clear of it the
 // location chip hangs. Small enough to read as a mark on the map rather than as
@@ -918,6 +1047,7 @@ export function MapCanvas({
   onRulerCursor,
   onRulerFinish,
   onRulerUndo,
+  measuredRoute,
   sidebarCollapsed,
   panelOpen,
   hoveredPinId,
@@ -1032,6 +1162,14 @@ export function MapCanvas({
   const rulerCircleCasingRef = useRef<google.maps.Circle | null>(null);
   const rulerCircleRef = useRef<google.maps.Circle | null>(null);
   const rulerDotsRef = useRef<google.maps.Marker[]>([]);
+  // The measured drive's overlays — a casing, a core carrying the moving
+  // symbols, and the mileage chip at its middle — and the timer that moves
+  // the symbols. Their own set, for the ruler's reason: the two can be up at
+  // once, and this one is torn down whenever the pick or the reading changes.
+  const measuredCasingRef = useRef<google.maps.Polyline | null>(null);
+  const measuredLineRef = useRef<google.maps.Polyline | null>(null);
+  const measuredLabelRef = useRef<google.maps.Marker | null>(null);
+  const measuredTimerRef = useRef<number | null>(null);
   /**
    * Where the pointer is, for the rubber band.
    *
@@ -2761,6 +2899,112 @@ export function MapCanvas({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rulerShape, rulerMouseNav, mapsStatus]);
+
+  // ── The measured drive ──────────────────────────────────────────────────
+
+  /**
+   * Draw the road behind the picked pin's mileage, and keep it drawn.
+   *
+   * Torn down and rebuilt whenever the line changes rather than reconciled,
+   * because the line *is* the reading: a new reading is a new drive, a new
+   * pick is another pin's, and there is never more than one up. Rebuilding a
+   * pair of polylines and a chip is nothing next to the marker reconciliation
+   * the map already does on every edit, and it means nothing here can be left
+   * describing a reading that has gone — the cleanup takes everything, timer
+   * included.
+   *
+   * The symbols walk the line by nudging their offset a little every frame,
+   * the way Google's own examples animate a symbol along a polyline; the
+   * offset wraps at the gap, so the walk is seamless, and the gap is worked
+   * out again whenever the zoom changes (see measuredSymbolGap). A stale line
+   * does not walk — it fades and holds still, a route from where the pin used
+   * to be — and nothing moves for somebody who has asked their system for
+   * less motion: the chevrons still say which way, they simply stay put.
+   */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapsStatus !== "ready" || !measuredRoute || measuredRoute.points.length < 2) {
+      return;
+    }
+    const path = measuredRoute.points.map((pt) => ({ lat: pt.lat, lng: pt.lon }));
+    const fade = measuredRoute.stale ? MEASURED_STALE_OPACITY : 1;
+    const symbol = measuredSymbol(measuredRoute.by);
+    const coreOpacity =
+      measuredRoute.by === "road" ? MEASURED_CORE_STYLE.strokeOpacity : MEASURED_STRAIGHT_CORE_OPACITY;
+    let gapPx = measuredSymbolGap(
+      measuredRoute.lengthMetres,
+      measuredRoute.midpoint.lat,
+      map.getZoom() ?? 4,
+    );
+    let walkedPx = 0;
+    const icons = (): google.maps.IconSequence[] => [
+      { icon: symbol, offset: `${walkedPx % gapPx}px`, repeat: `${gapPx}px` },
+    ];
+
+    measuredCasingRef.current = new google.maps.Polyline({
+      map,
+      path,
+      ...MEASURED_CASING_STYLE,
+      strokeOpacity: MEASURED_CASING_STYLE.strokeOpacity * fade,
+    });
+    measuredLineRef.current = new google.maps.Polyline({
+      map,
+      path,
+      ...MEASURED_CORE_STYLE,
+      strokeOpacity: coreOpacity * fade,
+      icons: icons(),
+    });
+    const zoomListener = map.addListener("zoom_changed", () => {
+      gapPx = measuredSymbolGap(
+        measuredRoute.lengthMetres,
+        measuredRoute.midpoint.lat,
+        map.getZoom() ?? 4,
+      );
+      measuredLineRef.current?.set("icons", icons());
+    });
+    measuredLabelRef.current = new google.maps.Marker({
+      map,
+      position: { lat: measuredRoute.midpoint.lat, lng: measuredRoute.midpoint.lon },
+      clickable: false,
+      // No marker to see — the chip is the marker. A zero-size symbol is what
+      // leaves the label standing on its own at the line's middle.
+      icon: { path: google.maps.SymbolPath.CIRCLE, scale: 0 },
+      label: measuredLabel(
+        measuredRoute.label,
+        measuredRoute.stale,
+        labelOnDark(mapTheme, mapView),
+      ),
+      optimized: false,
+      // Over the pins, which the middle of a long drive can land on — it is
+      // the number the whole line exists to show.
+      zIndex: google.maps.Marker.MAX_ZINDEX - 1,
+    });
+
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!measuredRoute.stale && !reduceMotion) {
+      const startedAt = performance.now();
+      measuredTimerRef.current = window.setInterval(() => {
+        const line = measuredLineRef.current;
+        if (!line) return;
+        walkedPx = ((performance.now() - startedAt) / 1000) * MEASURED_SYMBOL_SPEED_PX_PER_S;
+        line.set("icons", icons());
+      }, MEASURED_FRAME_MS);
+    }
+
+    return () => {
+      zoomListener.remove();
+      if (measuredTimerRef.current !== null) {
+        window.clearInterval(measuredTimerRef.current);
+        measuredTimerRef.current = null;
+      }
+      measuredCasingRef.current?.setMap(null);
+      measuredCasingRef.current = null;
+      measuredLineRef.current?.setMap(null);
+      measuredLineRef.current = null;
+      measuredLabelRef.current?.setMap(null);
+      measuredLabelRef.current = null;
+    };
+  }, [measuredRoute, mapsStatus, mapTheme, mapView]);
 
   // Tracing an area from inside Street View. The panorama has no click event
   // that carries a coordinate — a photo has no depth — so this listens on the

@@ -1,7 +1,7 @@
 """Pydantic models. JSON uses camelCase (frontend), Python uses snake_case."""
 from typing import Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from .constants import (
@@ -45,7 +45,32 @@ class CamelModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
-class Pin(CamelModel):
+class Placemark(CamelModel):
+    """What every kind of thing on the map shares with a KML placemark.
+
+    `visible` is the placemark's checkbox, as Google Earth keeps it: the file
+    says whether each one opens ticked. On the way in it is what the uploaded
+    file said, folder and all — a placemark in an unticked folder is unticked
+    — and on the way out it is what the Places panel shows, so a map that was
+    tidied down to the rows worth seeing opens in Google Earth the same way.
+    In between, the panel's own state is the truth and this is not consulted.
+
+    `placed` says the analyst filed the thing by hand — dragged it into a
+    folder or file, or made it with one picked — so the export's arrangement
+    keeps it in the folder it is in: an area that would otherwise be written
+    under the pin it encloses in some other folder stays put, and pairs only
+    with what shares its folder. Kept with the item, so it survives a
+    sign-out with the filing it protects.
+    """
+
+    visible: bool = True
+    placed: bool = False
+    # Explicit item move overrides both pairing and default folder grouping.
+    manual_placement: bool = False
+    manual_parent_pin_id: str = ""
+
+
+class Pin(Placemark):
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
     orig_name: str = "Pin"
@@ -99,7 +124,7 @@ class LatLon(CamelModel):
     lon: float = Field(ge=-180, le=180)
 
 
-class MapPolygon(CamelModel):
+class MapPolygon(Placemark):
     """A polygon's outer boundary, carried through for display on the map.
 
     Polygons are either drawn by the user (the QGIS-style draw tool) or parsed
@@ -111,7 +136,7 @@ class MapPolygon(CamelModel):
     ring: list[LatLon]
 
 
-class MapPath(CamelModel):
+class MapPath(Placemark):
     """An open line drawn on the map — Google Earth's "Add Path".
 
     A polygon's ring closes and encloses an area; a path does neither. It is a
@@ -128,7 +153,7 @@ class MapPath(CamelModel):
     source_folder: list[str] = Field(default_factory=list)
 
 
-class MapCamera(CamelModel):
+class MapCamera(Placemark):
     """A camera location marked on the map.
 
     Not a Pin: a camera is a piece of field equipment, not a study location, so
@@ -146,7 +171,7 @@ class MapCamera(CamelModel):
     source_folder: list[str] = Field(default_factory=list)
 
 
-class MapIcon(CamelModel):
+class MapIcon(Placemark):
     """A Google Earth stock icon placed on the map.
 
     Not a Pin and not a camera: an icon says what is at a spot — a pedestrian, a
@@ -242,21 +267,103 @@ class ParseRouteResponse(CamelModel):
     pairs: list[RoutePair]
 
 
+class Filed(CamelModel):
+    """Where an exported item sits in the analyst's own tree.
+
+    The Places panel files everything somewhere — the top of the document, or
+    one of the folders and files under it — and the file is written the same
+    way, so what an analyst sees in Places is what a client opens in Google
+    Earth. `container` names the node (see ExportNode) the item is filed in;
+    blank is the document itself. Inside each node the export arranges the
+    items by its own rules — type folders, an area filed after the pin it
+    encloses, a camera after the pin whose number it carries — and the panel
+    draws the same arrangement; see kmz_builder.
+    """
+
+    container: str = ""
+
+
+class ExportPin(Pin, Filed):
+    # Stable client identity for explicit Places parent relationships.
+    id: str = ""
+
+
+class ExportPolygon(MapPolygon, Filed):
+    pass
+
+
+class ExportPath(MapPath, Filed):
+    pass
+
+
+class ExportCamera(MapCamera, Filed):
+    pass
+
+
+class ExportIcon(MapIcon, Filed):
+    pass
+
+
+class ExportNode(CamelModel):
+    """One folder of the analyst's tree, as the export writes it: a folder they
+    made in the Places panel, or an uploaded file's row, each becoming a
+    <Folder> named after it. Listed parent before child, in the order the
+    panel shows them; `parent` is another node's key, or blank for the
+    document itself."""
+
+    key: str = Field(min_length=1)
+    name: str = ""
+    parent: str = ""
+
+
 class GenerateRequest(CamelModel):
-    pins: list[Pin]
+    pins: list[ExportPin]
     # Study-area polygons to preserve verbatim in the export — whether drawn by
     # the user on the map or carried in from a prior upload.
-    polygons: list[MapPolygon] = Field(default_factory=list)
+    polygons: list[ExportPolygon] = Field(default_factory=list)
     # Paths, camera markers and icons, likewise carried through verbatim.
-    paths: list[MapPath] = Field(default_factory=list)
-    cameras: list[MapCamera] = Field(default_factory=list)
-    icons: list[MapIcon] = Field(default_factory=list)
+    paths: list[ExportPath] = Field(default_factory=list)
+    cameras: list[ExportCamera] = Field(default_factory=list)
+    icons: list[ExportIcon] = Field(default_factory=list)
+    # The folders and files the items above are filed in. Absent — a caller
+    # that predates the tree — means everything is at the top of the document,
+    # which is where an unfiled item goes anyway.
+    nodes: list[ExportNode] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE
     # Zipped or plain. Defaults to the KMZ the app has always written, so a
     # caller that predates the choice — an older tab still open, a saved
     # request — keeps getting the file it asked for.
     export_format: ExportFormat = DEFAULT_EXPORT_FORMAT
+
+    @model_validator(mode="after")
+    def _tree_holds_together(self) -> "GenerateRequest":
+        """Every node and every item has to name a node that exists, and the
+        nodes have to form a tree — refused at the door rather than written
+        out as a file with a folder inside itself or an item nowhere at all."""
+        keys: set[str] = set()
+        for node in self.nodes:
+            if node.key in keys:
+                raise ValueError(f"Duplicate export node: {node.key!r}")
+            keys.add(node.key)
+        by_key = {node.key: node for node in self.nodes}
+        for node in self.nodes:
+            if node.parent and node.parent not in by_key:
+                raise ValueError(f"Export node {node.key!r} names an unknown parent.")
+            seen = {node.key}
+            parent = node.parent
+            while parent:
+                if parent in seen:
+                    raise ValueError(f"Export node {node.key!r} is inside itself.")
+                seen.add(parent)
+                parent = by_key[parent].parent
+        for items in (self.pins, self.polygons, self.paths, self.cameras, self.icons):
+            for item in items:
+                if item.container and item.container not in by_key:
+                    raise ValueError(
+                        f"An item is filed in an unknown export node: {item.container!r}"
+                    )
+        return self
 
 
 class SavedPin(Pin):
@@ -351,12 +458,12 @@ class MyPlacesFile(CamelModel):
     name: str = ""
     opened_at: int = 0
     items: list[str] = Field(default_factory=list)
-    # What the analyst has renamed this file's groups to, by the kind each
-    # group holds ("pins": "Study points"). A group never renamed has no entry.
-    folder_names: dict[str, str] = Field(default_factory=dict)
     # The folder the file has been dragged into, or none at the top of My
     # Places.
     parent_id: Optional[str] = None
+    # Rows written before the panel showed the export's own folders carried a
+    # `folderNames` map of renamed groups. Nothing reads it now — the folders
+    # are the file's, named as the file names them — and pydantic drops it.
 
 
 class MyPlacesFolder(CamelModel):
@@ -373,7 +480,6 @@ class MyPlacesFolder(CamelModel):
     parent_id: Optional[str] = None
     created_at: int = 0
     items: list[str] = Field(default_factory=list)
-    folder_names: dict[str, str] = Field(default_factory=dict)
 
 
 class MyPlacesDocument(CamelModel):
@@ -399,9 +505,6 @@ class MyPlacesDocument(CamelModel):
     routes: list[SavedRoute] = Field(default_factory=list)
     region: RegionKey = DEFAULT_REGION
     files: list[MyPlacesFile] = Field(default_factory=list)
-    # The same thing for the loose work under My Places — the document's own
-    # folders, named the way a file names its own.
-    folder_names: dict[str, str] = Field(default_factory=dict)
     # The folders the analyst made under My Places, nesting and all.
     folders: list[MyPlacesFolder] = Field(default_factory=list)
 

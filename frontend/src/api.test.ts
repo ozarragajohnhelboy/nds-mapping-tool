@@ -8,9 +8,11 @@ import {
   parseFile,
   parseRouteFile,
   postUsage,
+  saveMyPlaces,
 } from "./api";
 import { authFetch } from "./auth";
-import { newPin, type MapPath } from "./types";
+import { newCamera, newIcon, newPath, newPin, newPolygon } from "./types";
+import type { Exported, ExportRequest, MapPath } from "./types";
 
 // api.ts is the layer above auth.ts — the token plumbing has its own tests.
 vi.mock("./auth", () => ({ authFetch: vi.fn() }));
@@ -152,16 +154,55 @@ describe("fetchReferenceLayer", () => {
 });
 
 describe("generateKmz", () => {
+  it("sends explicit placement for every kind of exported item", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
+    const moved = <T,>(item: T) => ({ ...item, manualPlacement: true, manualParentPinId: "chosen-pin", container: "file", visible: true });
+    await generateKmz({
+      pins: [moved(newPin(1, 2, "Pin", "ylw"))],
+      polygons: [moved(newPolygon([{ lat: 1, lon: 2 }], "Area"))],
+      paths: [moved(newPath([{ lat: 1, lon: 2 }], "Path"))],
+      cameras: [moved(newCamera(1, 2, "CAM-001"))],
+      icons: [moved(newIcon(1, 2, "Car", "car", "blue"))],
+      nodes: [{ key: "file", name: "File", parent: "" }],
+      region: "NOCAL", fileName: "test", format: "kml",
+    });
+    const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
+    for (const kind of ["pins", "polygons", "paths", "cameras", "icons"]) {
+      expect(body[kind][0].manualPlacement).toBe(true);
+      expect(body[kind][0].manualParentPinId).toBe("chosen-pin");
+    }
+  });
   const pins = [newPin(41.5, -81.7, "orig", "blue")];
+  /** An item as the export request files it: at the top of the document,
+   *  ticked — the plainest case. */
+  const filed = <T,>(item: T, over: Partial<{ container: string; visible: boolean }> = {}) => ({
+    ...item,
+    container: "",
+    visible: true,
+    ...over,
+  });
+  /** A request for these items and nothing else. */
+  const request = (over: Partial<ExportRequest>): ExportRequest => ({
+    pins: [],
+    polygons: [],
+    paths: [],
+    cameras: [],
+    icons: [],
+    nodes: [],
+    region: "OHIO",
+    fileName: "study.kmz",
+    format: "kmz",
+    ...over,
+  });
 
   it("posts the pins as JSON and returns the blob", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
 
     const polygons = [
-      { id: "poly-1", name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] },
+      filed({ id: "poly-1", name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] }, { container: "site-a" }),
     ];
     const cameras = [
-      {
+      filed({
         id: "cam-1",
         name: "Camera 1",
         // Client-side bookkeeping, like the id — the export pairs by name.
@@ -169,35 +210,51 @@ describe("generateKmz", () => {
         lat: 41.51,
         lon: -81.71,
         sourceFolder: ["CAM"],
-      },
+      }),
     ];
-    const paths: MapPath[] = [
-      {
-        id: "path-1",
-        name: "Path 1",
-        points: [
-          { lat: 41.5, lon: -81.7 },
-          { lat: 41.52, lon: -81.72 },
-        ],
-        color: "ltblu",
-        sourceFolder: [],
-      },
+    const paths: Exported<MapPath>[] = [
+      filed(
+        {
+          id: "path-1",
+          name: "Path 1",
+          points: [
+            { lat: 41.5, lon: -81.7 },
+            { lat: 41.52, lon: -81.72 },
+          ],
+          color: "ltblu",
+          sourceFolder: [],
+        },
+        { visible: false },
+      ),
     ];
     const icons = [
-      { id: "i1", name: "Car 1", lat: 41.53, lon: -81.73, shape: "car", color: "blue", sourceFolder: [] },
+      filed({ id: "i1", name: "Car 1", lat: 41.53, lon: -81.73, shape: "car", color: "blue", sourceFolder: [] }),
     ];
-    const blob = await generateKmz(pins, polygons, paths, cameras, icons, "OHIO", "study.kmz");
+    const nodes = [{ key: "site-a", name: "Site A", parent: "" }];
+    const blob = await generateKmz(
+      request({ pins: pins.map((pin) => filed(pin)), polygons, paths, cameras, icons, nodes }),
+    );
 
     expect(blob).toBeInstanceOf(Blob);
     const [url, init] = authFetchMock.mock.calls[0];
     expect(url).toBe("/api/generate");
     expect(init?.method).toBe("POST");
     // The client-only ids are stripped; the wire keeps the boundary and the
-    // camera's own placement, folder included so the export can put it back.
-    // A path's colour goes too — it is which style the export draws it with.
+    // camera's own placement, folder included so the export can put it back,
+    // and every item says where in the tree it is filed, whether its row is
+    // ticked, and whether the analyst filed it there by hand (placed). A
+    // path's colour goes too — it is which style the export draws it with.
     expect(JSON.parse(init?.body as string)).toEqual({
-      pins: JSON.parse(JSON.stringify(pins)),
-      polygons: [{ name: "Study Area", ring: [{ lat: 41.5, lon: -81.7 }] }],
+      pins: JSON.parse(JSON.stringify(pins.map((pin) => filed(pin)))),
+      polygons: [
+        {
+          name: "Study Area",
+          ring: [{ lat: 41.5, lon: -81.7 }],
+          container: "site-a",
+          visible: true,
+          placed: false,
+        },
+      ],
       paths: [
         {
           name: "Path 1",
@@ -207,9 +264,22 @@ describe("generateKmz", () => {
           ],
           color: "ltblu",
           sourceFolder: [],
+          container: "",
+          visible: false,
+          placed: false,
         },
       ],
-      cameras: [{ name: "Camera 1", lat: 41.51, lon: -81.71, sourceFolder: ["CAM"] }],
+      cameras: [
+        {
+          name: "Camera 1",
+          lat: 41.51,
+          lon: -81.71,
+          sourceFolder: ["CAM"],
+          container: "",
+          visible: true,
+          placed: false,
+        },
+      ],
       icons: [
         {
           name: "Car 1",
@@ -218,18 +288,20 @@ describe("generateKmz", () => {
           shape: "car",
           color: "blue",
           sourceFolder: [],
+          container: "",
+          visible: true,
         },
       ],
+      nodes,
       region: "OHIO",
       fileName: "study.kmz",
-      // Unasked for, so the format the app has always written.
       exportFormat: "kmz",
     });
   });
 
   it("asks for a plain KML when that is the format chosen", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
-    await generateKmz(pins, [], [], [], [], "OHIO", "study", "kml");
+    await generateKmz(request({ pins: pins.map((pin) => filed(pin)), fileName: "study", format: "kml" }));
 
     const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
     expect(body.exportFormat).toBe("kml");
@@ -250,21 +322,74 @@ describe("generateKmz", () => {
           steps: [
             { maneuver: "Turn left onto", road: "S Wilmington St", turn: "left" as const, miles: 0.05 },
           ],
+          // The road's shape, drawn on the map and never written anywhere.
+          geometry: "_p~iF~ps|U_ulLnnqC_mqNvxq`@",
         },
       },
     ];
-    await generateKmz(measured, [], [], [], [], "OHIO", "study.kmz");
+    await generateKmz(request({ pins: measured.map((pin) => filed(pin)) }));
 
     const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
-    expect(body.pins).toEqual(JSON.parse(JSON.stringify(pins)));
+    expect(body.pins).toEqual(JSON.parse(JSON.stringify(pins.map((pin) => filed(pin)))));
     expect(body.pins[0]).not.toHaveProperty("pricingDistance");
+    expect(JSON.stringify(body)).not.toContain("_p~iF");
   });
 
   it("throws rather than handing back an error page as a download", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ detail: "Nothing to export." }, { status: 400 }));
-    await expect(generateKmz([], [], [], [], [], "OHIO", "study.kmz")).rejects.toThrow(
-      "Nothing to export.",
-    );
+    await expect(generateKmz(request({}))).rejects.toThrow("Nothing to export.");
+  });
+});
+
+describe("saveMyPlaces", () => {
+  it("leaves an analyst's measurement behind, road shape and all — it is retaken, never restored", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ saved: true }));
+    const pin = {
+      ...newPin(41.5, -81.7, "orig", "blue"),
+      pricingDistance: {
+        refName: "Atlanta, GA - 18",
+        refAt: { lat: 33.749, lon: -84.388 },
+        miles: 24.6,
+        by: "road" as const,
+        run: "pin-to-ref" as const,
+        pinAt: { lat: 41.5, lon: -81.7 },
+        geometry: "_p~iF~ps|U_ulLnnqC_mqNvxq`@",
+      },
+    };
+    await saveMyPlaces({
+      pins: [pin],
+      polygons: [],
+      paths: [],
+      cameras: [],
+      icons: [],
+      routes: [],
+      region: "OHIO",
+      files: [],
+      folders: [],
+    });
+
+    const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
+    expect(body.pins[0]).not.toHaveProperty("pricingDistance");
+    expect(JSON.stringify(body)).not.toContain("_p~iF");
+  });
+
+  it("leaves what an upload said about ticking behind — the panel's boxes are the truth now", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ saved: true }));
+    await saveMyPlaces({
+      pins: [{ ...newPin(41.5, -81.7, "orig", "blue"), visible: false }],
+      polygons: [{ ...newPolygon([{ lat: 1, lon: 1 }], "Area"), visible: false }],
+      paths: [],
+      cameras: [],
+      icons: [],
+      routes: [],
+      region: "OHIO",
+      files: [],
+      folders: [],
+    });
+
+    const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
+    expect(body.pins[0]).not.toHaveProperty("visible");
+    expect(body.polygons[0]).not.toHaveProperty("visible");
   });
 });
 

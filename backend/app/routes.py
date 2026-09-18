@@ -297,6 +297,7 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
         payload.cameras,
         payload.paths,
         payload.icons,
+        payload.nodes,
     )
     content = (
         build_kmz(*args)

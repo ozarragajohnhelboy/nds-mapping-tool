@@ -1,0 +1,65 @@
+[
+  { "folder": "TMC", "children": [
+    { "placemark": "TMC-001" },
+    { "placemark": "TMC-001 square" }
+  ] },
+  { "folder": "ATR", "children": [
+    { "placemark": "ATR-001" },
+    { "placemark": "CAM-001" },
+    { "placemark": "Untitled Path" },
+    { "placemark": "ATR-002" },
+    { "placemark": "CAM-002" }
+  ] },
+  { "folder": "OTHER", "children": [
+    { "placemark": "OTHER-001" }
+  ] },
+  { "folder": "Polygons", "children": [
+    { "placemark": "Untitled Polygon" }
+  ] },
+  { "folder": "Cameras", "children": [
+    { "placemark": "CAM-009" },
+    { "placemark": "Approach" }
+  ] },
+  { "folder": "Icons", "children": [
+    { "placemark": "Marker dot 1" }
+  ] },
+  { "folder": "Site A", "children": [
+    { "folder": "TMC", "children": [
+      { "placemark": "TMC-002" },
+      { "placemark": "Area over TMC-002" }
+    ] },
+    { "folder": "North", "children": [
+      { "folder": "ATR", "children": [
+        { "placemark": "ATR-003" },
+        { "placemark": "CAM-003" },
+        { "placemark": "Site line" }
+      ] },
+      { "folder": "Polygons", "children": [
+        { "placemark": "Kept in North" }
+      ] }
+    ] },
+    { "folder": "client.kmz", "children": [
+      { "placemark": "Loose point" },
+      { "folder": "Points", "children": [
+        { "placemark": "Main & 2nd" },
+        { "folder": "North Points", "children": [
+          { "placemark": "Main & 1st" },
+          { "placemark": "Client area" }
+        ] },
+        { "folder": "South Points", "children": [
+          { "placemark": "Main & 3rd" }
+        ] }
+      ] },
+      { "folder": "Lines", "children": [
+        { "placemark": "Client line" }
+      ] },
+      { "folder": "CAM", "children": [
+        { "placemark": "Client cam" }
+      ] },
+      { "folder": "Icons of theirs", "children": [
+        { "placemark": "Client icon" }
+      ] }
+    ] }
+  ] },
+  { "folder": "Empty", "children": [] }
+]

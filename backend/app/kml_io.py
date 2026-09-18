@@ -482,10 +482,19 @@ def _line_strings(
     return paths
 
 
+def _is_visible(elem: Any) -> bool:
+    """What a placemark's or folder's <visibility> says — ticked unless the
+    element is there and says 0, which is the one way KML has of saying
+    unticked. Google Earth writes it for every row somebody has switched off,
+    and reads it back the same way."""
+    return (_direct_child_text(elem, "visibility") or "1").strip() != "0"
+
+
 def _read_placemark(
     placemark: Any,
     *,
     folder: list[str],
+    visible: bool,
     icon_hrefs: dict[str, str],
     icon_colors: dict[str, str],
     line_colors: dict[str, str],
@@ -497,9 +506,13 @@ def _read_placemark(
 ) -> int:
     """Append this placemark's pin, camera, icon, polygons and paths.
 
-    Returns how many placemarks it had to skip.
+    `visible` is whether the folders over it are ticked; a placemark in an
+    unticked folder is not showing whatever its own element says, which is how
+    Google Earth reads it too. Returns how many placemarks it had to skip.
     """
     raw_name = (_direct_child_text(placemark, "name") or "").strip()
+    shown = visible and _is_visible(placemark)
+    before = len(polygons), len(paths)
     polygons.extend(_polygon_rings(placemark, raw_name))
     paths.extend(
         _line_strings(
@@ -509,6 +522,11 @@ def _read_placemark(
             _path_color(_placemark_line_color(placemark, line_colors)),
         )
     )
+    if not shown:
+        for polygon in polygons[before[0]:]:
+            polygon.visible = False
+        for path in paths[before[1]:]:
+            path.visible = False
     point = next((el for el in placemark.iter() if _local(el.tag) == "Point"), None)
     if point is None:
         return 0  # polygon/line placemarks are not pins
@@ -535,6 +553,7 @@ def _read_placemark(
                 lat=lat,
                 lon=lon,
                 source_folder=list(folder),
+                visible=shown,
             )
         )
         return 0
@@ -558,6 +577,7 @@ def _read_placemark(
                     else _icon_color_from_kml(_placemark_icon_color(placemark, icon_colors))
                 ),
                 source_folder=list(folder),
+                visible=shown,
             )
         )
         return 0
@@ -587,6 +607,9 @@ def _read_placemark(
             source_folder=list(folder),
             description=(_direct_child_text(placemark, "description") or "").strip(),
         )
+    # The checkbox is the file's to say, whichever road the pin came in by:
+    # our own metadata never carries it, and a client's file has only this.
+    pin.visible = shown
     pins.append(pin)
     return 0
 
@@ -595,6 +618,7 @@ def _collect(
     container: Any,
     *,
     folder: list[str],
+    visible: bool = True,
     icon_hrefs: dict[str, str],
     icon_colors: dict[str, str],
     line_colors: dict[str, str],
@@ -604,7 +628,9 @@ def _collect(
     cameras: list[MapCamera],
     icons: list[MapIcon],
 ) -> int:
-    """Walk direct children in document order, carrying the folder path down."""
+    """Walk direct children in document order, carrying the folder path down —
+    and whether the folders so far are ticked, since an unticked folder hides
+    everything under it the way it does in Google Earth."""
     skipped = 0
     styles = {
         "icon_hrefs": icon_hrefs,
@@ -621,17 +647,31 @@ def _collect(
     for child in container:
         tag = _local(child.tag)
         if tag == "Placemark":
-            skipped += _read_placemark(child, folder=folder, **styles, **collected)
+            skipped += _read_placemark(
+                child, folder=folder, visible=visible, **styles, **collected
+            )
         elif tag == "Folder":
             child_name = (_direct_child_text(child, "name") or "").strip()
             # An unnamed folder adds no level a reader could see, so its pins
             # are filed against whatever folder encloses it.
             nested = folder + [child_name] if child_name else folder
-            skipped += _collect(child, folder=nested, **styles, **collected)
+            skipped += _collect(
+                child,
+                folder=nested,
+                visible=visible and _is_visible(child),
+                **styles,
+                **collected,
+            )
         elif tag == "Document":
             # A <Document> is the file, not a folder inside it — its name is the
             # file's own and would only add a level nobody drew.
-            skipped += _collect(child, folder=folder, **styles, **collected)
+            skipped += _collect(
+                child,
+                folder=folder,
+                visible=visible and _is_visible(child),
+                **styles,
+                **collected,
+            )
     return skipped
 
 

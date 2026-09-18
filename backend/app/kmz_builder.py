@@ -1,5 +1,23 @@
 """KML/KMZ generation for Google Earth and lossless app re-imports.
 
+The file is the analyst's Places tree, written out. Every folder they made in
+the panel and every uploaded file's row becomes a <Folder> named after it,
+nested as the panel nests them (see ExportNode), and what is filed in each one
+is arranged inside it by the rules below — the same rules the panel draws by
+(frontend/src/arrangement.ts is their port, and tests/data/arrangement.json
+holds one document both sides are checked against), so what an analyst sees in
+Places is what a client opens in Google Earth. An item filed nowhere sits at
+the top of the document.
+
+The pairing below reaches across the whole document: an area drawn round a pin
+is written under that pin wherever each of them was filed, so an area drawn
+with nothing picked (which lands at the top of Temporary Places) still follows
+the uploaded pin it encloses into the file's own folder. Only what pairs with
+nothing stays in the folder it was filed in — and what the analyst filed by
+hand (`placed`), which pairs only within its own folder: a camera dragged into
+a file stays in the file, under the file's own pin of that number if there is
+one, whatever pin elsewhere would otherwise have claimed it.
+
 Every pin is exported as a point placemark only — the app never generates a
 polygon. Standard KML ExtendedData is added to every point for complete editor
 recovery:
@@ -14,13 +32,20 @@ recovery:
   a client gets their own document back. Pins created in the app are filed by
   study type instead: one <Folder> per used type, in TMC → ATR → OTHER order.
   Every folder is <open>1</open>.
+- Every placemark carries the panel's checkbox as its <visibility>: a row
+  switched off in Places opens unticked in Google Earth, exactly as it would
+  had it been switched off there. Nothing is left out of the file for being
+  hidden — hiding is a way of looking at the map, not of editing it.
 - Polygon overlays are re-emitted ring-for-ring, so an upload → edit → export
-  round-trip preserves them, but always under the name "Untitled Polygon", and
-  always closed back to their first corner — the map keeps a boundary's closure
-  implicit and KML does not. One drawn around a pin is written directly after
-  that pin inside its type folder; the rest go to a trailing "Polygons" folder.
-- Paths are open LineString placemarks, always named "Untitled Path", drawn in
-  whichever of the app's stock colors they were traced in.
+  round-trip preserves them, under the name the analyst gave them — "Untitled
+  Polygon", Google Earth's own default, until somebody renames one — and
+  always closed back to their first corner — the map keeps a boundary's
+  closure implicit and KML does not. One drawn around a pin is written
+  directly after that pin inside its type folder; the rest go to a trailing
+  "Polygons" folder.
+- Paths are open LineString placemarks, named the same way ("Untitled Path"
+  until renamed), drawn in whichever of the app's stock colors they were
+  traced in.
 - Camera markers are point placemarks wearing Google Earth's stock movie-camera
   icon, under their own names.
 - Icon markers are point placemarks pointing at one of Google Earth's own stock
@@ -52,6 +77,7 @@ recovery:
 import io
 import json
 import zipfile
+from typing import Callable
 
 from .constants import (
     CAMERA_ICON_HOTSPOT,
@@ -73,7 +99,7 @@ from .constants import (
     SOURCE_PIN_FALLBACK_KEY,
 )
 from .geometry import flat_distance, js_num, point_in_ring
-from .models import LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
+from .models import ExportNode, LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
 from .naming import build_names, pad, seq_in_name, visible_seq
 
 
@@ -88,16 +114,39 @@ def esc_xml(s: str) -> str:
 # the app on re-import while leaving nothing clickable in the viewer.
 HIDE_BALLOON = "<BalloonStyle><displayMode>hide</displayMode></BalloonStyle>"
 
-# What every exported study area is called, matching what Google Earth names an
-# unlabelled shape drawn in its own editor.
+# What a study area is called when nobody has named it, matching what Google
+# Earth names an unlabelled shape drawn in its own editor.
 POLYGON_EXPORT_NAME = "Untitled Polygon"
 
-# And what an unlabelled path is called, for the same reason.
+# And what an unnamed path is called, for the same reason.
 PATH_EXPORT_NAME = "Untitled Path"
 
 # The style id each path color is written under — one per color, so two lines of
 # the same color share a style and no line has to carry one inline.
 PATH_STYLE_IDS = {color: f"mapPath-{color}" for color in KML_PATH_COLORS}
+
+# Placemark ids by pin type: tmc-pin-001, atr-pin-001, … numbered per type in
+# document order, whatever folder each pin ends up in.
+PIN_ID_PREFIX = {"TMC": "tmc-pin", "ATR": "atr-pin", "OTHER": "other-pin", "SOURCE": "source-pin"}
+
+# What the export writes for the panel's checkbox. Only the unticked state is
+# written: visible is KML's default, and a file that said so on every placemark
+# would be saying nothing, at length.
+_HIDDEN = "<visibility>0</visibility>"
+
+
+def _visibility(item: object) -> str:
+    """The <visibility> element an item needs, right after its <name> — which
+    is where the KML schema puts it — or nothing for one that is showing."""
+    return "" if getattr(item, "visible", True) else _HIDDEN
+
+
+def _container_of(item: object, known: set[str]) -> str:
+    """Which export node an item is filed in, or "" for the document itself —
+    also the answer for a plain model with no container at all, and for a
+    node the request never listed."""
+    key = getattr(item, "container", "") or ""
+    return key if key in known else ""
 
 
 def _icon_style(style_id: str, pushpin_key: str) -> str:
@@ -117,7 +166,11 @@ def _point_placemark(placemark_id: str, name: str, style_url: str, pin: Pin) -> 
     # Google Earth preserves standard KML ExtendedData. Keeping the complete
     # editor state here makes a generated KMZ a lossless, portable project
     # file while remaining compatible with other KML viewers.
-    metadata = pin.model_dump(by_alias=True, exclude={"lat", "lon"})
+    # Not where it was filed: that is the folder the placemark is written in,
+    # which a re-import reads from the file's own nesting, and not the
+    # checkbox, which the <visibility> below carries the way every KML reader
+    # expects.
+    metadata = pin.model_dump(by_alias=True, exclude={"lat", "lon", "container", "visible"})
     metadata_json = esc_xml(
         json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
     )
@@ -130,6 +183,7 @@ def _point_placemark(placemark_id: str, name: str, style_url: str, pin: Pin) -> 
     )
     return (
         f'<Placemark id="{placemark_id}"><name>{esc_xml(name)}</name>'
+        f"{_visibility(pin)}"
         f"{description}"
         f"<styleUrl>{style_url}</styleUrl>"
         f'<ExtendedData><Data name="ndsMappingToolPin"><value>{metadata_json}</value>'
@@ -162,13 +216,14 @@ def _closed_ring(ring: list[LatLon]) -> list[LatLon]:
 
 def _polygon_placemark(polygon: MapPolygon) -> str:
     # Re-emit an overlay's stored ring, styled with the shared polygon style. No
-    # ExtendedData — these are display-only. Every area exports under the same
-    # name: "Area 1", "Area 2", … are labels for picking one out in the app's
-    # own list, and carrying them into Google Earth would only clutter the tree
-    # beside the pin the area is filed under.
+    # ExtendedData — these are display-only. Under the name the analyst gave
+    # it in the Places panel, or Google Earth's own default for a shape nobody
+    # has named — the same word the app uses, so a renamed area is the one
+    # thing that changes.
     ring = " ".join(f"{js_num(p.lon)},{js_num(p.lat)},0" for p in _closed_ring(polygon.ring))
+    name = polygon.name.strip() or POLYGON_EXPORT_NAME
     return (
-        f"<Placemark><name>{POLYGON_EXPORT_NAME}</name>"
+        f"<Placemark><name>{esc_xml(name)}</name>{_visibility(polygon)}"
         f"<styleUrl>#mapPoly</styleUrl><Polygon><outerBoundaryIs><LinearRing>"
         f"<coordinates>{ring}</coordinates></LinearRing></outerBoundaryIs>"
         f"</Polygon></Placemark>"
@@ -178,14 +233,16 @@ def _polygon_placemark(polygon: MapPolygon) -> str:
 def _path_placemark(path: MapPath) -> str:
     # An open line, so the coordinates are written exactly as drawn — no closing
     # point back to the start, which is what would turn it into a ring. Named
-    # like the areas are, after what Google Earth calls one drawn in its own
-    # editor. <tessellate> is what makes the line follow the ground rather than
-    # cutting through a hill, and is what Google Earth writes for its own paths.
-    # The color the line was drawn in is carried as the style it points at.
+    # like the areas are: as the analyst named it, else after what Google
+    # Earth calls one drawn in its own editor. <tessellate> is what makes the
+    # line follow the ground rather than cutting through a hill, and is what
+    # Google Earth writes for its own paths. The color the line was drawn in
+    # is carried as the style it points at.
     points = " ".join(f"{js_num(p.lon)},{js_num(p.lat)},0" for p in path.points)
     style_id = PATH_STYLE_IDS[path.color]
+    name = path.name.strip() or PATH_EXPORT_NAME
     return (
-        f"<Placemark><name>{PATH_EXPORT_NAME}</name>"
+        f"<Placemark><name>{esc_xml(name)}</name>{_visibility(path)}"
         f"<styleUrl>#{style_id}</styleUrl><LineString><tessellate>1</tessellate>"
         f"<coordinates>{points}</coordinates></LineString></Placemark>"
     )
@@ -199,6 +256,7 @@ def _camera_placemark(placemark_id: str, camera: MapCamera) -> str:
     # back as one rather than reading it as somebody else's pin.
     return (
         f'<Placemark id="{placemark_id}"><name>{esc_xml(camera.name)}</name>'
+        f"{_visibility(camera)}"
         f"<styleUrl>#cameraMarker</styleUrl>"
         f'<ExtendedData><Data name="{CAMERA_MARKER}"><value>1</value></Data>'
         f"</ExtendedData>"
@@ -243,6 +301,7 @@ def _icon_placemark(placemark_id: str, icon: MapIcon) -> str:
     )
     return (
         f'<Placemark id="{placemark_id}"><name>{esc_xml(icon.name)}</name>'
+        f"{_visibility(icon)}"
         f"<styleUrl>#{_icon_style_id(icon.shape, icon.color)}</styleUrl>"
         f'<ExtendedData><Data name="{ICON_MARKER}"><value>{marker}</value></Data>'
         f"</ExtendedData>"
@@ -251,30 +310,56 @@ def _icon_placemark(placemark_id: str, icon: MapIcon) -> str:
     )
 
 
+def _placed_with(item: object, container_of: Callable[[object], str]) -> Callable[[object], bool]:
+    """Which candidates an item may pair with: any, unless the analyst filed
+    the item by hand (`placed`), in which case only what shares its folder —
+    a drag into a folder is the one arrangement the rules do not overrule."""
+    if getattr(item, "manual_placement", False) or getattr(item, "manual_parent_pin_id", ""):
+        return lambda _other: False
+    if not getattr(item, "placed", False):
+        return lambda _other: True
+    here = container_of(item)
+    return lambda other: container_of(other) == here
+
+
+def _anywhere(_item: object) -> str:
+    """The container of an item with no tree — the whole document is one."""
+    return ""
+
+
 def _attach_polygons(
-    pins: list[Pin], polygons: list[MapPolygon]
-) -> tuple[dict[int, list[MapPolygon]], list[MapPolygon]]:
+    pins: list[Pin],
+    polygons: list[MapPolygon],
+    container_of: Callable[[object], str] = _anywhere,
+) -> tuple[dict[int, list[int]], list[int]]:
     """Split polygons into the ones a pin sits inside and the ones left over.
 
     An area drawn around a pin is about that pin, so it is filed with it rather
     than in a separate list at the bottom of the document where a reader has to
     match the two up by eye. The first pin (in list order) found inside a
     polygon claims it, so an area covering several pins is filed once, under the
-    lowest-numbered of them.
+    lowest-numbered of them. An area the analyst filed by hand looks only at
+    the pins in its own folder — see _placed_with.
 
-    Returns the claimed polygons keyed by pin index, plus those enclosing no pin.
+    Returns the claimed polygon indexes keyed by pin index, plus the indexes of
+    those enclosing no pin.
     """
-    owned: dict[int, list[MapPolygon]] = {}
-    loose: list[MapPolygon] = []
-    for polygon in polygons:
+    owned: dict[int, list[int]] = {}
+    loose: list[int] = []
+    for index, polygon in enumerate(polygons):
+        allowed = _placed_with(polygon, container_of)
         owner = next(
-            (i for i, pin in enumerate(pins) if point_in_ring(pin.lat, pin.lon, polygon.ring)),
+            (
+                i
+                for i, pin in enumerate(pins)
+                if allowed(pin) and point_in_ring(pin.lat, pin.lon, polygon.ring)
+            ),
             None,
         )
         if owner is None:
-            loose.append(polygon)
+            loose.append(index)
         else:
-            owned.setdefault(owner, []).append(polygon)
+            owned.setdefault(owner, []).append(index)
     return owned, loose
 
 
@@ -284,7 +369,10 @@ def _source_folder(parts: list[str]) -> tuple[str, ...]:
 
 
 def _attach_cameras(
-    pins: list[Pin], names: list[str], cameras: list[MapCamera]
+    pins: list[Pin],
+    names: list[str],
+    cameras: list[MapCamera],
+    container_of: Callable[[object], str] = _anywhere,
 ) -> tuple[dict[int, list[int]], list[int]]:
     """Split cameras into the ones a pin claims by number and the ones left over.
 
@@ -305,11 +393,14 @@ def _attach_cameras(
     loose: list[int] = []
     for index, camera in enumerate(cameras):
         number = None if camera.source_folder else seq_in_name(camera.name)
+        allowed = _placed_with(camera, container_of)
         candidates = (
             [
                 i
                 for i, pin in enumerate(pins)
-                if pin.source_folder[:1] != ["Routes"] and visible_seq(pin, names[i]) == number
+                if allowed(pin)
+                and pin.source_folder[:1] != ["Routes"]
+                and visible_seq(pin, names[i]) == number
             ]
             if number is not None
             else []
@@ -326,7 +417,9 @@ def _attach_cameras(
 
 
 def _attach_paths(
-    cameras: list[MapCamera], paths: list[MapPath]
+    cameras: list[MapCamera],
+    paths: list[MapPath],
+    container_of: Callable[[object], str] = _anywhere,
 ) -> tuple[dict[int, list[int]], list[int]]:
     """Split paths onto the camera each was drawn nearest to, and the rest.
 
@@ -341,11 +434,13 @@ def _attach_paths(
     owned: dict[int, list[int]] = {}
     loose: list[int] = []
     for index, path in enumerate(paths):
-        if path.source_folder or not cameras or not path.points:
+        allowed = _placed_with(path, container_of)
+        candidates = [i for i, camera in enumerate(cameras) if allowed(camera)]
+        if path.source_folder or not candidates or not path.points:
             loose.append(index)
             continue
         owner = min(
-            range(len(cameras)),
+            candidates,
             key=lambda i: min(
                 flat_distance(cameras[i].lat, cameras[i].lon, point.lat, point.lon)
                 for point in path.points
@@ -401,11 +496,22 @@ def build_kml(
     cameras: list[MapCamera] | None = None,
     paths: list[MapPath] | None = None,
     icons: list[MapIcon] | None = None,
+    nodes: list[ExportNode] | None = None,
 ) -> str:
+    """The document: the analyst's tree, each node's contents arranged.
+
+    `nodes` are the folders of that tree (see ExportNode), and each item says
+    which of them it is filed in (`container`, on the Export* models); plain
+    models with neither are the whole document at top level, which is what an
+    export from before the tree was written looked like. Names and placemark
+    ids are given out over the whole document first, in list order, so a pin
+    is TMC-004 and tmc-pin-004 wherever its folder happens to fall.
+    """
     polygons = polygons or []
     cameras = cameras or []
     paths = paths or []
     icons = icons or []
+    nodes = list(nodes or [])
     styles = [
         _icon_style("tmcPin", "ylw"),
         _icon_style("atrPinRed", "red"),
@@ -453,67 +559,172 @@ def build_kml(
         + "\n  ".join(styles)
     )
 
+    # Names and ids over the whole document, in list order, before anything is
+    # filed: a pin's number is its place in its type's run across the map, not
+    # within whichever folder it is written in.
     names = build_names(pins)
     counters = {"TMC": 0, "ATR": 0, "OTHER": 0, "SOURCE": 0}
-    # Uploaded folders, in the order the file introduced them, and the app's own
-    # per-type folders. Kept apart so the type folders stay at the end of the
-    # document in their fixed TMC → ATR → OTHER order.
-    uploaded: dict[tuple[str, ...], str] = {}
-    folders = {"TMC": "", "ATR": "", "OTHER": ""}
-    owned, loose = _attach_polygons(pins, polygons)
+    pin_ids: list[str] = []
+    for pin in pins:
+        counters[pin.type] += 1
+        pin_ids.append(f"{PIN_ID_PREFIX[pin.type]}-{pad(counters[pin.type])}")
+    camera_ids = [f"camera-{pad(index + 1)}" for index in range(len(cameras))]
+    icon_ids = [f"icon-{pad(index + 1)}" for index in range(len(icons))]
+    known = {node.key for node in nodes}
+
+    # What goes with what, over the whole document: an area is written under
+    # the pin it encloses and a camera under the pin whose number it carries
+    # wherever each of them was filed — an area drawn round an uploaded pin
+    # lands in the file's folder with it, whatever folder the area itself is
+    # in. Only what paired with nothing stays where it was filed.
+    def where(item: object) -> str:
+        return _container_of(item, known)
+
+    owned_polygons, loose_polygons = _attach_polygons(pins, polygons, where)
+    paths_by_camera, loose_paths = _attach_paths(cameras, paths, where)
+    cameras_by_pin, loose_cameras = _attach_cameras(pins, names, cameras, where)
+
+    # Explicit Places parents override number/geometry pairing. Identity stays
+    # stable across renaming and export subsets; a missing parent stays loose.
+    pin_indexes = {pin.id: i for i, pin in enumerate(pins) if getattr(pin, "id", "")}
+
+    def bind_manual(items, loose, owned=None):
+        owned = {} if owned is None else owned
+        for index in list(loose):
+            parent = pin_indexes.get(items[index].manual_parent_pin_id)
+            if parent is not None:
+                owned.setdefault(parent, []).append(index)
+                loose.remove(index)
+        return owned
+
+    bind_manual(polygons, loose_polygons, owned_polygons)
+    bind_manual(cameras, loose_cameras, cameras_by_pin)
+    paths_by_pin = bind_manual(paths, loose_paths)
+    loose_icons = list(range(len(icons)))
+    icons_by_pin = bind_manual(icons, loose_icons)
 
     # Each camera with the paths drawn beside it already attached, so wherever a
     # camera ends up — under its pin, in a client's folder, in the trailing
     # "Cameras" folder — its paths go with it rather than being filed twice over.
     path_placemarks = [_path_placemark(path) for path in paths]
-    paths_by_camera, loose_paths = _attach_paths(cameras, paths)
     camera_blocks = [
-        _camera_placemark(f"camera-{pad(index + 1)}", camera)
+        _camera_placemark(camera_ids[index], camera)
         + "".join(path_placemarks[i] for i in paths_by_camera.get(index, ()))
         for index, camera in enumerate(cameras)
     ]
-    cameras_by_pin, loose_cameras = _attach_cameras(pins, names, cameras)
-
+    pin_blocks: list[str] = []
     for index, (pin, name) in enumerate(zip(pins, names)):
-        counters[pin.type] += 1
-        n = pad(counters[pin.type])
-
         if pin.type == "TMC":
-            placemark = _point_placemark(f"tmc-pin-{n}", name, "#tmcPin", pin)
+            placemark = _point_placemark(pin_ids[index], name, "#tmcPin", pin)
         elif pin.type == "OTHER":
             placemark = _point_placemark(
-                f"other-pin-{n}", name, f"#otherPin-{pin.other_color_key}", pin
+                pin_ids[index], name, f"#otherPin-{pin.other_color_key}", pin
             )
         elif pin.type == "SOURCE":
             placemark = _point_placemark(
-                f"source-pin-{n}", name, f"#sourcePin-{_source_key(pin)}", pin
+                pin_ids[index], name, f"#sourcePin-{_source_key(pin)}", pin
             )
         else:  # ATR
             style = "#atrPinGreen" if pin.speed_request else "#atrPinRed"
-            placemark = _point_placemark(f"atr-pin-{n}", name, style, pin)
-
+            placemark = _point_placemark(pin_ids[index], name, style, pin)
         # Any area drawn around this pin follows it immediately, so Google
         # Earth lists it against the pin it belongs to. Still a separate
-        # placemark — the app never merges a polygon into a point.
-        placemark += "".join(_polygon_placemark(p) for p in owned.get(index, ()))
-        # Then the cameras placed for this location, each trailing the paths
-        # drawn beside it: pin, area, camera, path, all under the one pin and in
+        # placemark — the app never merges a polygon into a point. Then the
+        # cameras placed for this location, each trailing the paths drawn
+        # beside it: pin, area, camera, path, all under the one pin and in
         # whatever folder that pin is filed in.
+        placemark += "".join(_polygon_placemark(polygons[i]) for i in owned_polygons.get(index, ()))
         placemark += "".join(camera_blocks[i] for i in cameras_by_pin.get(index, ()))
+        placemark += "".join(path_placemarks[i] for i in paths_by_pin.get(index, ()))
+        placemark += "".join(_icon_placemark(icon_ids[i], icons[i]) for i in icons_by_pin.get(index, ()))
+        pin_blocks.append(placemark)
 
-        path = _folder_path(pin)
+    def render(key: str) -> str:
+        """One node's contents: its own items arranged, then its child nodes,
+        each a folder holding the same again, in the order the panel lists
+        them — a folder's own rows ahead of the folders inside it."""
+        def filed(items: list, among: list[int] | None = None) -> list[int]:
+            return [
+                i
+                for i, item in enumerate(items)
+                if (among is None or i in among) and _container_of(item, known) == key
+            ]
+
+        body = _file(
+            filed(pins),
+            pins,
+            pin_blocks,
+            filed(polygons, loose_polygons),
+            polygons,
+            filed(cameras, loose_cameras),
+            cameras,
+            camera_blocks,
+            filed(paths, loose_paths),
+            paths,
+            path_placemarks,
+            filed(icons, loose_icons),
+            icons,
+            icon_ids,
+        )
+        for node in nodes:
+            if node.parent == key:
+                body += (
+                    f"<Folder><name>{esc_xml(node.name)}</name><open>1</open>"
+                    f"{render(node.key)}</Folder>"
+                )
+        return body
+
+    return kml + render("") + "</Document></kml>"
+
+
+def _file(
+    pin_indexes: list[int],
+    pins: list[Pin],
+    pin_blocks: list[str],
+    polygon_indexes: list[int],
+    polygons: list[MapPolygon],
+    camera_indexes: list[int],
+    cameras: list[MapCamera],
+    camera_blocks: list[str],
+    path_indexes: list[int],
+    paths: list[MapPath],
+    path_placemarks: list[str],
+    icon_indexes: list[int],
+    icons: list[MapIcon],
+    icon_ids: list[str],
+) -> str:
+    """One folder's worth of items, filed as the module docstring says.
+
+    Handed the pins filed in the folder — each already a block carrying
+    whatever paired with it, from wherever that was filed — and the areas,
+    cameras and paths filed here that paired with nothing. Pins go first, in
+    the client's own folders or the type folders; the leftovers follow, in
+    their own uploaded folders or the trailing ones. frontend/src/arrangement.ts
+    draws the same arrangement, and must go on doing so.
+    """
+    # Uploaded folders, in the order the file introduced them, and the app's own
+    # per-type folders. Kept apart so the type folders stay at the end of the
+    # document in their fixed TMC → ATR → OTHER order.
+    uploaded: dict[tuple[str, ...], str] = {}
+    folders = {"TMC": "", "ATR": "", "OTHER": ""}
+
+    for index in pin_indexes:
+        path = () if pins[index].manual_placement else _folder_path(pins[index])
         if path is None:
-            folders[pin.type] += placemark
+            folders[pins[index].type] += pin_blocks[index]
         else:
-            uploaded[path] = uploaded.get(path, "") + placemark
+            uploaded[path] = uploaded.get(path, "") + pin_blocks[index]
 
-    # Whatever the arrangement above did not place. A path or camera that
-    # arrived in a folder of the client's own goes back into it, after that
-    # folder's pins — the same promise the pins get, that a file comes back as
-    # the document it was. Ones drawn in the app that paired with nothing have no
-    # folder to go back to and are gathered at the end instead.
+    # Whatever the pairing did not place. A path or camera that arrived in a
+    # folder of the client's own goes back into it, after that folder's pins —
+    # the same promise the pins get, that a file comes back as the document it
+    # was. Ones drawn in the app that paired with nothing have no folder to go
+    # back to and are gathered at the end instead.
     app_paths: list[str] = []
-    for index in loose_paths:
+    for index in path_indexes:
+        if paths[index].manual_placement:
+            uploaded[()] = uploaded.get((), "") + path_placemarks[index]
+            continue
         folder = _source_folder(paths[index].source_folder)
         if folder:
             uploaded[folder] = uploaded.get(folder, "") + path_placemarks[index]
@@ -521,7 +732,10 @@ def build_kml(
             app_paths.append(path_placemarks[index])
 
     app_cameras: list[str] = []
-    for index in loose_cameras:
+    for index in camera_indexes:
+        if cameras[index].manual_placement:
+            uploaded[()] = uploaded.get((), "") + camera_blocks[index]
+            continue
         folder = _source_folder(cameras[index].source_folder)
         if folder:
             uploaded[folder] = uploaded.get(folder, "") + camera_blocks[index]
@@ -532,9 +746,12 @@ def build_kml(
     # through first: one that arrived in a client's folder goes back into it,
     # and one placed here has none to go back to.
     app_icons: list[str] = []
-    for index, icon in enumerate(icons):
-        placemark = _icon_placemark(f"icon-{pad(index + 1)}", icon)
-        folder = _source_folder(icon.source_folder)
+    for index in icon_indexes:
+        placemark = _icon_placemark(icon_ids[index], icons[index])
+        if icons[index].manual_placement:
+            uploaded[()] = uploaded.get((), "") + placemark
+            continue
+        folder = _source_folder(icons[index].source_folder)
         if folder:
             uploaded[folder] = uploaded.get(folder, "") + placemark
         else:
@@ -545,10 +762,14 @@ def build_kml(
             key = (folder_name,)
             uploaded[key] = uploaded.get(key, "") + folders[folder_name]
 
-    kml += _render_folders(uploaded)
+    for index in polygon_indexes:
+        if polygons[index].manual_placement:
+            uploaded[()] = uploaded.get((), "") + _polygon_placemark(polygons[index])
+    polygon_indexes = [i for i in polygon_indexes if not polygons[i].manual_placement]
+    kml = _render_folders(uploaded)
 
-    if loose:
-        placemarks = "".join(_polygon_placemark(poly) for poly in loose)
+    if polygon_indexes:
+        placemarks = "".join(_polygon_placemark(polygons[i]) for i in polygon_indexes)
         kml += f"<Folder><name>Polygons</name><open>1</open>{placemarks}</Folder>"
 
     if app_paths:
@@ -571,7 +792,7 @@ def build_kml(
             f"<Folder><name>Icons</name><open>1</open>{''.join(app_icons)}</Folder>"
         )
 
-    return kml + "</Document></kml>"
+    return kml
 
 
 def build_kmz(
@@ -580,9 +801,10 @@ def build_kmz(
     cameras: list[MapCamera] | None = None,
     paths: list[MapPath] | None = None,
     icons: list[MapIcon] | None = None,
+    nodes: list[ExportNode] | None = None,
 ) -> bytes:
     """Zip the KML as doc.kml (stored, like JSZip's default in the macro)."""
-    kml = build_kml(pins, polygons, cameras, paths, icons)
+    kml = build_kml(pins, polygons, cameras, paths, icons, nodes)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr("doc.kml", kml)

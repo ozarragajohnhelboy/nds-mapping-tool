@@ -1,7 +1,6 @@
 // Type-only, so the two modules can name each other's shapes without either
 // loading the other: places.ts is built over these types, and the saved
 // document below carries a piece of the panel's model back.
-import type { FolderNames } from "./places";
 
 /** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
  *  KMZ/KML that still wears that file's name, pushpin color and folder until an
@@ -143,6 +142,26 @@ export interface PricingDistance {
    */
   steps?: RouteStep[];
   /**
+   * The shape of the drive, road for road, from origin to destination — what
+   * the map draws so the mileage can be checked against the road it was
+   * measured along.
+   *
+   * As OSRM sends it: an encoded polyline (Google's algorithm, five decimals),
+   * rather than the points it decodes to. A drive to a hub two hundred miles
+   * off is ten thousand points, and this browser remembers a Temporary pin's
+   * reading with the rest of the pin — the string is a fifth of the size of
+   * the same points written out, and it is decoded in a moment, only where it
+   * is drawn (see pricingDistance.measuredRouteLine).
+   *
+   * Absent on a straight-line reading, which has no road to follow, and on
+   * every reading taken before the app asked for the shape. Kept with the
+   * reading for the reason the steps are: undo puts back the whole
+   * measurement, and a line that outlived its mileage would be drawing a route
+   * nothing on screen still claims. Never sent to the server or into the
+   * export, because the reading it belongs to never is.
+   */
+  geometry?: string;
+  /**
    * Where the pin stood when the reading was taken.
    *
    * Kept because a pin moves after it is measured — dragged onto the right
@@ -231,6 +250,28 @@ export interface Pin {
    *  map, shown on its card. Undefined until somebody takes one, and cleared
    *  from the card's own control. */
   pricingDistance?: PricingDistance;
+  /**
+   * What the placemark's checkbox said in the file it came from, and what
+   * the export writes back as the placemark's <visibility> — false for a row
+   * that was unticked, in Google Earth or in the Places panel. Only ever read
+   * on the way in (an uploaded file's unticked rows open unticked) and set on
+   * the way out; in between, the panel's own checkbox state is the truth and
+   * this is not kept up to date. Absent means ticked.
+   */
+  visible?: boolean;
+  /**
+   * Filed by hand — dragged into a folder or file, moved there from its menu,
+   * or made with a row picked — so the export's arrangement keeps it in the
+   * folder it is in rather than sending it after the pin it pairs with in
+   * some other folder (see arrangement.ts). Absent means it landed where new
+   * work lands by default, and is free to follow its pin anywhere under its
+   * heading. Saved with the item, since the filing it protects is.
+   */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Pin as returned by POST /api/parse (no client id yet). */
@@ -247,6 +288,14 @@ export interface MapPolygon {
   id: string;
   name: string;
   ring: LatLon[];
+  /** See Pin.visible. */
+  visible?: boolean;
+  /** See Pin.placed. */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Polygon as returned by POST /api/parse (no client id yet). */
@@ -305,6 +354,14 @@ export interface MapPath {
   /** Generated routes can carry hundreds of vertices. When locked, the map
    *  draws the line without edit handles and skips vertex-change listeners. */
   locked?: boolean;
+  /** See Pin.visible. */
+  visible?: boolean;
+  /** See Pin.placed. */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Path as returned by POST /api/parse (no client id yet). */
@@ -404,6 +461,14 @@ export interface MapCamera {
    *  per level (["CAM"]). Carried into the export so a client gets their own
    *  folder tree back. Empty for cameras placed in the app. */
   sourceFolder: string[];
+  /** See Pin.visible. */
+  visible?: boolean;
+  /** See Pin.placed. */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Camera as returned by POST /api/parse (no client id, and no pin of ours). */
@@ -458,6 +523,14 @@ export interface MapIcon {
    *  per level. Carried into the export so a client gets their own folder tree
    *  back. Empty for icons placed in the app, which are filed together. */
   sourceFolder: string[];
+  /** See Pin.visible. */
+  visible?: boolean;
+  /** See Pin.placed. */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Icon as returned by POST /api/parse (no client id yet). */
@@ -601,9 +674,6 @@ export interface MyPlacesDocument {
    * puts the same items back under the same names.
    */
   files: MyPlacesFile[];
-  /** What the loose groups under My Places have been renamed to, by kind —
-   *  the document's own folders, kept the way a file keeps its own. */
-  folderNames: FolderNames;
   /** The folders the analyst made under My Places, nesting and all. */
   folders: MyPlacesFolder[];
 }
@@ -617,7 +687,6 @@ export interface MyPlacesFolder {
   createdAt: number;
   /** Client ids of the items filed in it. */
   items?: string[];
-  folderNames?: FolderNames;
 }
 
 /** One kept file row, as the server stores it. Mirrors places.PlaceFile minus
@@ -627,7 +696,6 @@ export interface MyPlacesFile {
   name: string;
   openedAt: number;
   items: string[];
-  folderNames?: FolderNames;
   /** The folder it was dragged into, if any. */
   parentId?: string | null;
 }
@@ -638,6 +706,41 @@ export interface MyPlacesFile {
 export interface MyPlaces {
   saved: boolean;
   document: MyPlacesDocument | null;
+}
+
+/**
+ * One folder of the analyst's tree, as the export writes it — a folder made
+ * in the Places panel or an uploaded file's row, each a <Folder> named after
+ * it. Mirrors ExportNode in backend/app/models.py. Listed parent before
+ * child, in the order the panel shows them; `parent` is another node's key,
+ * or "" for the document itself.
+ */
+export interface ExportNode {
+  key: string;
+  name: string;
+  parent: string;
+}
+
+/** An exported item: the thing itself, which node of the tree it is filed in
+ *  ("" for the document), and whether its row is ticked. */
+export type Exported<T> = T & { container: string; visible: boolean };
+
+/**
+ * What POST /api/generate is handed: the items to write, each saying where it
+ * is filed and whether it is showing, and the tree they are filed in. The
+ * file comes back arranged exactly as the Places panel shows it — see
+ * arrangement.ts, and kmz_builder.py on the other side.
+ */
+export interface ExportRequest {
+  pins: Exported<Pin>[];
+  polygons: Exported<MapPolygon>[];
+  paths: Exported<MapPath>[];
+  cameras: Exported<MapCamera>[];
+  icons: Exported<MapIcon>[];
+  nodes: ExportNode[];
+  region: string;
+  fileName: string;
+  format: ExportFormat;
 }
 
 export const TYPE_ACCENTS: Record<PinType, string> = {

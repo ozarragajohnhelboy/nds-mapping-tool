@@ -18,6 +18,13 @@
  * the route, and the directions panel reads what the pin's card has no room
  * for.
  *
+ * And it keeps the shape. A list of turns says which roads; only the line
+ * drawn along them says whether the router took the bridge or went round by
+ * the next one, and that is what the map shows for the picked pin — see
+ * `measuredRouteLine`. The line is a visual aid and nothing more: not a path,
+ * not a row in the Places panel, not something that can be picked up or
+ * edited, and never in the export.
+ *
  * Nothing in here reaches the export. A reading is a note an analyst takes
  * while pricing a job; the KMZ a client gets is pins, areas, paths and cameras,
  * and this is none of those.
@@ -308,10 +315,13 @@ export function describeStep(raw: OsrmStep): RouteStep {
   }
 }
 
-/** What the router had to say about one drive: how far, and how you get there. */
+/** What the router had to say about one drive: how far, how you get there, and
+ *  the shape of the road it took — as OSRM's encoded polyline, or "" when the
+ *  router sent none. */
 export interface DrivenRoute {
   metres: number;
   steps: RouteStep[];
+  geometry: string;
 }
 
 /**
@@ -321,9 +331,12 @@ export interface DrivenRoute {
  * `steps=true` is what turns a number into directions, and it is asked for on
  * every reading rather than on demand: the alternative is a second round trip
  * at the moment an analyst opens the panel, which is the one moment they are
- * waiting on it. `overview=false` still holds — that suppresses the *route's*
- * geometry, a few hundred KB of shape this app does not draw, while the steps
- * come back regardless and cost a line of text each.
+ * waiting on it. `overview=full` is the route's own shape, every vertex of it,
+ * asked for on the same request for the same reason — it is what the map draws
+ * the moment the reading lands, and "simplified" would cut the corners off the
+ * very streets the line exists to be checked against. It comes as an encoded
+ * polyline, which is how OSRM sends it anyway and a fraction of the size of
+ * the points written out; see PricingDistance.geometry.
  *
  * One leg, because one pair of points is one leg; a route carrying none is one
  * OSRM could not break down, and reads here as no steps rather than as no
@@ -332,7 +345,8 @@ export interface DrivenRoute {
 export async function fetchDrivingRoute(from: LatLon, to: LatLon): Promise<DrivenRoute | null> {
   const coordinates = `${from.lon},${from.lat};${to.lon},${to.lat}`;
   const params = new URLSearchParams({
-    overview: "false",
+    overview: "full",
+    geometries: "polyline",
     alternatives: "false",
     steps: "true",
   });
@@ -341,12 +355,158 @@ export async function fetchDrivingRoute(from: LatLon, to: LatLon): Promise<Drive
   );
   if (!response.ok) return null;
   const body = (await response.json()) as {
-    routes?: { distance?: number; legs?: { steps?: OsrmStep[] }[] }[];
+    routes?: { distance?: number; geometry?: unknown; legs?: { steps?: OsrmStep[] }[] }[];
   };
   const route = body.routes?.[0];
   const metres = route?.distance;
   if (typeof metres !== "number" || !Number.isFinite(metres) || metres < 0) return null;
-  return { metres, steps: (route?.legs?.[0]?.steps ?? []).map(describeStep) };
+  return {
+    metres,
+    steps: (route?.legs?.[0]?.steps ?? []).map(describeStep),
+    geometry: typeof route?.geometry === "string" ? route.geometry : "",
+  };
+}
+
+/**
+ * An encoded polyline back into points — Google's algorithm, which OSRM
+ * writes its geometry in: each coordinate a signed delta from the last, in
+ * units of 1e-5 degrees, zig-zagged and packed five bits to a character.
+ *
+ * Written here rather than taken from Google's geometry library, which the
+ * map does not load and the tests could not run. Anything malformed ends the
+ * line where it stops making sense rather than throwing: a shape the router
+ * sent short is still worth drawing as far as it goes.
+ */
+export function decodePolyline(encoded: string): LatLon[] {
+  const points: LatLon[] = [];
+  let index = 0;
+  let lat = 0;
+  let lon = 0;
+  const next = (): number | null => {
+    let shift = 0;
+    let result = 0;
+    let byte: number;
+    do {
+      if (index >= encoded.length) return null;
+      byte = encoded.charCodeAt(index++) - 63;
+      if (byte < 0) return null;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20);
+    return result & 1 ? ~(result >> 1) : result >> 1;
+  };
+  while (index < encoded.length) {
+    const dLat = next();
+    if (dLat === null) break;
+    const dLon = next();
+    if (dLon === null) break;
+    lat += dLat;
+    lon += dLon;
+    points.push({ lat: lat / 1e5, lon: lon / 1e5 });
+  }
+  return points;
+}
+
+/**
+ * The line the map draws for a reading: its points, where the mileage chip
+ * sits, and what the chip says.
+ *
+ * Nothing but a picture of the reading. It is derived from the reading and
+ * never stored, which is what makes it keep step for free: measure again and
+ * it is the new drive, clear the reading or undo it and there is nothing to
+ * draw, pick another pin and it is that pin's.
+ */
+export interface MeasuredRouteLine {
+  /** Origin to destination, in the order the drive was asked for. */
+  points: LatLon[];
+  /** Halfway along the line by length — where the mileage chip goes. */
+  midpoint: LatLon;
+  /** How long the line is on the ground, which is what the map spaces its
+   *  moving symbols by. Not the reading's mileage: a straight-line reading's
+   *  line is the straight line, and a road's is the road. */
+  lengthMetres: number;
+  by: "road" | "line";
+  /** The chip's text: the reading in words, and a note when it is stale. */
+  label: string;
+  /** The pin has moved out from under the reading — see isPricingDistanceStale.
+   *  The line is drawn as what it is, the route from where the pin *was*, and
+   *  the app is already measuring again. */
+  stale: boolean;
+}
+
+/** Whether two points are the same place to the precision the shape is
+ *  written at — a tenth of a metre, near enough. */
+const samePoint = (a: LatLon, b: LatLon): boolean =>
+  Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lon - b.lon) < 1e-6;
+
+/**
+ * The line behind a reading.
+ *
+ * A road reading follows the shape the router sent, with the two ends pinned
+ * to the two points the drive was asked between: the router snaps each end to
+ * the nearest road, and a line that began on the kerb fifty metres from the
+ * pin would leave the analyst wondering which pin it was about. So the shape
+ * gets the origin in front of it and the destination after — the short legs
+ * from the pin to the road are the honest picture of what was measured. A
+ * straight-line reading, or a road reading the router sent no shape for, is
+ * the two ends and nothing between.
+ *
+ * Both ends are where the reading was taken, `pinAt` and `refAt`, and not
+ * where the pin stands now: a stale line is the route from where the pin
+ * *was*, and the gap between its end and the marker is the picture of why the
+ * reading is being taken again. Whether it is stale is the caller's to say
+ * (see isPricingDistanceStale), since that is a fact about the pin's position
+ * now and this is a picture of the reading alone — which is also what lets
+ * the picture be kept while the pin is renamed around it.
+ */
+export function measuredRouteLine(reading: PricingDistance, stale = false): MeasuredRouteLine {
+  const [origin, destination] =
+    reading.run === "pin-to-ref" ? [reading.pinAt, reading.refAt] : [reading.refAt, reading.pinAt];
+  const shape = reading.by === "road" && reading.geometry ? decodePolyline(reading.geometry) : [];
+  const points: LatLon[] = [origin];
+  for (const point of shape) {
+    if (!samePoint(point, points[points.length - 1])) points.push(point);
+  }
+  if (!samePoint(destination, points[points.length - 1]) || points.length === 1) {
+    points.push(destination);
+  }
+  const text = pricingDistanceText(reading);
+  return {
+    points,
+    midpoint: pointAlong(points, 0.5),
+    lengthMetres: legsOf(points).reduce((sum, leg) => sum + leg, 0),
+    by: reading.by,
+    label: stale ? `${text} · pin moved` : text,
+    stale,
+  };
+}
+
+/** Each segment's length in metres, great-circle, in order. */
+const legsOf = (points: LatLon[]): number[] =>
+  points.slice(1).map((point, i) => straightLineMetres(points[i], point));
+
+/**
+ * The point some fraction of the way along a line, by length — 0.5 is its
+ * middle. Measured with the same great-circle metres the readings are, and
+ * interpolated straight across the one segment the fraction lands in, which
+ * over a few hundred metres of road is the road.
+ */
+export function pointAlong(points: LatLon[], fraction: number): LatLon {
+  if (points.length === 0) return { lat: 0, lon: 0 };
+  if (points.length === 1) return points[0];
+  const legs = legsOf(points);
+  const total = legs.reduce((sum, leg) => sum + leg, 0);
+  let remaining = Math.min(1, Math.max(0, fraction)) * total;
+  for (let i = 0; i < legs.length; i++) {
+    if (remaining <= legs[i] && legs[i] > 0) {
+      const t = remaining / legs[i];
+      const from = points[i];
+      const to = points[i + 1];
+      return { lat: from.lat + (to.lat - from.lat) * t, lon: from.lon + (to.lon - from.lon) * t };
+    }
+    remaining -= legs[i];
+  }
+  return points[points.length - 1];
 }
 
 /**
@@ -355,9 +515,9 @@ export async function fetchDrivingRoute(from: LatLon, to: LatLon): Promise<Drive
  *
  * Never throws — a measurement that failed still has an honest number to show,
  * and an analyst reaching for a mileage should not be handed an error where a
- * "straight line" label would do. A straight line carries no steps: it is not a
- * route anybody could drive, and listing one turn for it would be inventing the
- * very thing the label exists to admit we do not have.
+ * "straight line" label would do. A straight line carries no steps and no
+ * shape: it is not a route anybody could drive, and listing one turn for it
+ * would be inventing the very thing the label exists to admit we do not have.
  */
 export async function measurePricingDistance(
   pinAt: LatLon,
@@ -389,6 +549,10 @@ export async function measurePricingDistance(
     miles: driven === null ? straightLineMiles(pinAt, refAt) : driven.metres / METRES_PER_MILE,
     by: driven === null ? "line" : "road",
     steps: driven?.steps ?? [],
+    // The road's shape, from origin to destination, for the map to draw. Left
+    // off rather than written empty when there is none, so "is there a shape?"
+    // is one question — the same rule `refPinId` follows.
+    ...(driven?.geometry ? { geometry: driven.geometry } : {}),
     // The position asked about, not the pin's position when the answer lands:
     // a pin dragged while OSRM was thinking has left the place this measures.
     pinAt: { lat: pinAt.lat, lon: pinAt.lon },

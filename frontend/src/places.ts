@@ -30,33 +30,55 @@
  *                  a tab closed by a stray Ctrl+W is not the deliberate quit
  *                  Earth gets to ask a question during.
  *
- * ## Rows
+ * ## Rows: the tree the file will have
  *
- * Under each heading, each file and each folder the contents are grouped by
- * kind — Pins, Areas, Paths, Cameras, Icons, Routes — and every item is a row
- * of its own beneath its group, the way Earth's Places tree lists each
- * placemark under its folder. A row carries the item's kind and its current
- * name (the name Location details shows — a pin's export name, a route's
- * "Route 001"), a checkbox that hides that one item, and it can be picked: a
- * click on the name picks the item on the map and in Location details, and
- * "Go to" in its menu flies to it. The groups start rolled up, so a few
- * hundred pins are a row saying "Pins (300)" until somebody asks to see them.
+ * Under each heading, each file and each folder the rows are the export's
+ * own arrangement of what is filed there — see arrangement.ts, which is the
+ * export's rules ported — so what the analyst sees here is what the client
+ * gets in Google Earth. Pins made here sit in TMC, ATR and OTHER folders in
+ * that order; each pin row is followed, one level under it, by the rows the
+ * export files with it — the area enclosing it, the camera carrying its
+ * number, that camera's nearest path, one flat run in that order — from
+ * wherever those were filed: an area drawn with nothing picked lands at the
+ * top of Temporary Places, and still shows under the uploaded pin it
+ * encloses inside the file's row, because that is where the export writes
+ * it. Only what pairs with nothing stays where it was filed, and nothing
+ * pairs across the two headings. An uploaded file's row holds the
+ * folders the file arrived with, rebuilt as the export rebuilds them; and
+ * what pairs with nothing goes to Polygons, Paths, Cameras and Icons folders
+ * after the type folders. A route is listed too, under its container, but
+ * faded and marked "not exported": it is a working drawing, and the ATR pin
+ * standing at its middle is what the file gets, as an ordinary pin in ATR.
+ * The arrangement is live — a camera renamed CAM-003 moves under pin 003 as
+ * the name is typed — because the rows are derived from the document and
+ * nothing else.
+ *
+ * A row carries the item's kind and its current name (the name Location
+ * details shows — a pin's export name, a route's "Route 001"), a checkbox
+ * that hides that one item, and it can be picked: a click on the name picks
+ * the item on the map and in Location details, and "Go to" in its menu flies
+ * to it. The folders start rolled up, so a few hundred pins are a row saying
+ * "TMC (300)" until somebody asks to see them, and so does a pin with rows
+ * filed under it (with a triangle rather than a count). Hiding a pin hides what is filed under it; hiding never
+ * takes anything out of the file — an unticked row is written unticked, the
+ * way Earth writes one.
  *
  * Every row but the two headings can be deleted — from its right-click menu,
  * or with Delete while it is picked. An item goes the way its card's remove
- * button takes it; a group goes with everything in it, after a word of
- * confirmation; a file is *closed*, Earth's word for it, by the same road its
- * × takes. The rows only say what they are (`deletable`, `removable`); what
- * deleting does to the map is App's, and every one of them is one undo step.
+ * button takes it; a folder of the arrangement goes with everything in it,
+ * after a word of confirmation; a file is *closed*, Earth's word for it, by
+ * the same road its × takes. The rows only say what they are (`deletable`,
+ * `removable`); what deleting does to the map is App's, and every one of
+ * them is one undo step.
  *
- * Every row but the two headings can be renamed too, in place — from the same
- * menu, or with a double-click on the name. An item's name is the item's own: a pin's
- * export name, an area's, a route's, and renaming the row renames the thing
- * everywhere it is called that. A file's name is the row's label and nothing
- * more; the file on disk is never touched. A group's name is kept on whatever
- * the group is a folder *of* — the file or folder, for their groups, or the
- * document itself for the loose work under a heading — so it is saved
- * wherever that is saved, and comes back with it. See `FolderNames`.
+ * Every item, file and analyst's folder can be renamed in place — from the
+ * same menu, or with a double-click on the name. An item's name is the
+ * item's own: a pin's export name, an area's, a route's, and renaming the
+ * row renames the thing everywhere it is called that, the file included. A
+ * file's name is the row's label and the folder the export writes it as; the
+ * file on disk is never touched. The arrangement's own folders — TMC, a
+ * client's "North Points", Polygons — read the names the file gives them and
+ * cannot be renamed, since the file is what names them.
  *
  * ## Folders of the analyst's own
  *
@@ -77,12 +99,27 @@
  * items it brought; a folder holds the ids of the items filed in it, and the
  * files and folders inside it name it as their parent; a heading holds
  * whatever names it as home and sits in no folder. The loose work under My
- * Places is simply what nothing claims — a pin dropped on the map is nobody's
- * — while the loose work under Temporary Places, which only ever gets there by
- * being dragged onto the heading, is listed (`looseTemporary`), since nothing
- * else says which heading an unclaimed item is under. Everything that says
- * where a thing is filed is the `PlaceShelf`, the panel's own part of the
- * document.
+ * Places is simply what nothing claims, while the loose work under Temporary
+ * Places is listed (`looseTemporary`), since nothing else says which heading
+ * an unclaimed item is under. Everything that says where a thing is filed is
+ * the `PlaceShelf`, the panel's own part of the document.
+ *
+ * ## Where new work lands
+ *
+ * Earth's rule, and this panel's: what you make goes into the folder you have
+ * picked. A pin dropped, an area or path drawn, a camera or icon placed, a
+ * measurement saved, a file uploaded — each is filed, the moment it is made,
+ * inside the picked folder or file, or at the top of the picked heading; with
+ * nothing picked it lands at the top of Temporary Places, exactly as Earth
+ * Pro files a new placemark, and it is kept only once it is dragged onto My
+ * Places. A picked item or arrangement folder sends new work to the file,
+ * folder or heading it sits in. See `newItemDestination` for the rule and
+ * `fileItemsInto` for the filing; the sidebar's line about an upload names
+ * where it was filed (`describeDestination`), so nothing lands somewhere
+ * unexpected. Made with something picked, or dragged anywhere, an item is
+ * *placed*: the arrangement keeps it in its container instead of sending it
+ * after a pin elsewhere (see arrangement.ts) — the analyst's own filing is
+ * the one thing the rules never overrule.
  *
  * Dragging a row is Earth's gesture for moving it, and any row but the two
  * headings can be picked up: an item, a file, a folder with everything in it.
@@ -103,7 +140,9 @@
  * The tree, the checkbox arithmetic and the mixed state are all layers.ts's, so
  * a Places row and a Layers row are the same row obeying the same rules.
  */
-import { ancestorsOf, isLayerOn } from "./layers";
+import { arrange } from "./arrangement";
+import type { ArrangedFolderRole, ArrangedRow, Arrangement, ExportedKind } from "./arrangement";
+import { ancestorsOf, findNode, isLayerOn } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
 import { buildNames } from "./naming";
 import { orderedPins, panelEntries } from "./panelOrder";
@@ -135,28 +174,13 @@ export interface PlaceFile {
   /** Client ids of the document items this file brought — or were filed into
    *  it since, by a drag. */
   items: string[];
-  /** What the analyst has renamed this file's groups to. Absent, or absent
-   *  for a kind, means the group reads its default — "Pins", "Areas". */
-  folderNames?: FolderNames;
   /** The folder it has been dragged into, or none — absent or null — for a
    *  file at the top of its heading, which is where every file starts. */
   parentId?: string | null;
 }
 
-/** The six kinds a row can count. */
+/** The six kinds a row can be. */
 export type PlaceKind = keyof PlaceDoc;
-
-/**
- * The names given to the groups under one heading, file or folder, by the
- * kind each group holds — "Pins" renamed to "Study points".
- *
- * Keyed by kind rather than by row id because the group *is* the kind: there
- * is exactly one Pins group under a file and one under My Places, and it is
- * the same group however many pins come and go beneath it. An entry missing
- * is a group still wearing its default name; there is no entry for a group
- * that has never been renamed, so the empty object is the ordinary case.
- */
-export type FolderNames = Partial<Record<PlaceKind, string>>;
 
 /**
  * A folder the analyst made — Earth's Add ▸ Folder.
@@ -181,8 +205,6 @@ export interface PlaceFolder {
   /** Client ids of the items filed in it — dragged in from wherever they
    *  were. A folder over the document, exactly as a file is. */
   items: string[];
-  /** What its groups have been renamed to, as a file's. */
-  folderNames?: FolderNames;
 }
 
 /** What a folder is called until somebody names it — Earth's own words. */
@@ -222,24 +244,17 @@ export interface PlaceShelf {
   files: PlaceFile[];
   folders: PlaceFolder[];
   /** Items filed at the top of Temporary Places, in no file and no folder.
-   *  Under My Places, loose means claimed by nothing; Temporary Places has no
-   *  loose work of its own until something is dragged onto its heading, and
-   *  this is what was. */
+   *  Under My Places, loose means claimed by nothing; under Temporary Places
+   *  it has to be listed, and this is the list — what was dragged onto the
+   *  heading, and what was made with nothing picked, which is where new work
+   *  lands (see newItemDestination). */
   looseTemporary: string[];
-  /** What the loose groups under My Places have been renamed to. */
-  folderNames: FolderNames;
-  /** The same for the loose groups under Temporary Places. Kept apart because
-   *  the two are kept apart: the one goes to the server, the other stays in
-   *  this browser with everything else under that heading. */
-  temporaryFolderNames: FolderNames;
 }
 
 export const EMPTY_SHELF: PlaceShelf = {
   files: [],
   folders: [],
   looseTemporary: [],
-  folderNames: {},
-  temporaryFolderNames: {},
 };
 
 /** Anything in the document that a file can have brought. */
@@ -298,13 +313,12 @@ export const PLACE_ROOT = {
 } as const;
 
 /**
- * The loose groups under My Places — everything the analyst made here rather
- * than uploaded: a pin dropped on the map, an area drawn, a camera placed.
- *
- * One group per kind, with a row per item beneath it (see `placeItemId`). The
- * group is still the thing most clicks land on — getting a whole category out
- * of the way to see what is underneath it — but renaming, filing and deleting
- * are done to one pin at a time, and those need the pin to have a row.
+ * The per-kind rows an earlier build drew for My Places' loose work — "Pins",
+ * "Areas" — one group per kind. The panel draws the export's own folders now
+ * (TMC, ATR, Polygons…), so nothing is drawn under these ids; they are kept
+ * because a browser's cache may still hold checkbox entries against them, and
+ * `carryDownKindRows` has to know which entries those are to drop them. The
+ * routes group alone is still a per-kind row, by the same id scheme.
  */
 export const MINE_LAYER = {
   pins: "places.mine.pins",
@@ -328,18 +342,24 @@ export const newPlaceId = (): string =>
 
 // ── Row ids ──────────────────────────────────────────────────────────
 //
-//   places.mine[.<kind>[.<item id>]]          the heading, its groups, their items
+//   places.mine[.<kind>[.<item id>]]          the heading, its routes group, their items
 //   places.temporary[.<kind>[.<item id>]]
 //   places.file.<file id>[.<kind>[.<item id>]]
 //   places.folder.<folder id>[.<kind>[.<item id>]]
+//   places.<container>.@<role>.<path>         one of the arrangement's folders
 //
 // The kind is what splits the id: everything between the prefix and the first
 // segment that names a kind is the container's id, and everything after the
 // kind is the item's — either may carry dots of its own. A file's or folder's
 // id is a uuid in practice, but nothing here depends on it. An item's row id
-// carries the container it is filed in, which is what makes every checkbox
-// under a file share the file's prefix (`isPlaceKeyOf`) — and what makes an
-// item's row a different row once it has been moved.
+// carries the container it is filed in — not the folder of the arrangement
+// it happens to sit in, which the arrangement can change under it as the
+// analyst works — which is what makes every checkbox under a file share the
+// file's prefix (`isPlaceKeyOf`), keeps a pin's checkbox with the pin as it
+// moves from TMC to ATR, and makes an item's row a different row once it has
+// been dragged elsewhere. An arrangement folder's id names its role (type,
+// client, trailing) and its path in the arrangement, with every dot in the
+// path escaped so the id still splits cleanly.
 
 /** A file's own row id. */
 export const placeFileId = (fileId: string): string => `places.file.${fileId}`;
@@ -355,9 +375,27 @@ export const containerRowId = (container: PlaceContainer): string =>
       ? placeFileId(container.id)
       : placeFolderId(container.id);
 
-/** One kind's group within a container — `MINE_LAYER` for My Places' own. */
+/** One kind's group within a container — the routes group, the one kind
+ *  the arrangement does not file, and (in `MINE_LAYER`) the per-kind rows
+ *  older caches wrote their checkboxes against. */
 export const placeKindId = (container: PlaceContainer, kind: PlaceKind): string =>
   `${containerRowId(container)}.${kind}`;
+
+/** A segment of a row id that may carry dots of its own — a client's folder
+ *  name — with the dots (and the escape itself) put out of the way. */
+const escapeSegment = (part: string): string =>
+  part.replace(/%/g, "%25").replace(/\./g, "%2E");
+const unescapeSegment = (part: string): string =>
+  part.replace(/%2E/g, ".").replace(/%25/g, "%");
+
+/** A folder of the arrangement within a container: a type folder ("TMC"), a
+ *  client's own from their upload ("Points/North Points"), or a trailing one
+ *  ("Polygons"). See arrangement.ts for the roles. */
+export const placeArrangementId = (
+  container: PlaceContainer,
+  role: ArrangedFolderRole,
+  path: readonly string[],
+): string => `${containerRowId(container)}.@${role}.${escapeSegment(path.join("/"))}`;
 
 /**
  * One item's row: under its container's group of that kind.
@@ -383,6 +421,7 @@ export type ParsedNode =
   | { type: "file"; id: string }
   | { type: "folder"; id: string }
   | { type: "group"; kind: PlaceKind; owner: PlaceContainer }
+  | { type: "arrangement"; role: ArrangedFolderRole; path: string[]; owner: PlaceContainer }
   | { type: "item"; kind: PlaceKind; id: string; owner: PlaceContainer };
 
 /**
@@ -395,10 +434,11 @@ export type ParsedNode =
 export function parseNode(nodeId: string): ParsedNode | null {
   const parts = nodeId.split(".");
   if (parts[0] !== "places") return null;
-  // Where the kind sits, if one does — the boundary between the container's
-  // id and the item's.
+  // Where the kind sits, if one does — or the arrangement marker, which is
+  // looked for by the same scan — the boundary between the container's id
+  // and the row's own.
   const rest = parts.slice(2);
-  const at = rest.findIndex(isPlaceKind);
+  const at = rest.findIndex((part) => isPlaceKind(part) || part.startsWith("@"));
   const containerId = (at < 0 ? rest : rest.slice(0, at)).join(".");
   let owner: PlaceContainer;
   if (parts[1] === "mine" || parts[1] === "temporary") {
@@ -410,6 +450,12 @@ export function parseNode(nodeId: string): ParsedNode | null {
     return null;
   }
   if (at < 0) return owner;
+  if (rest[at].startsWith("@")) {
+    const role = rest[at].slice(1);
+    if (role !== "type" && role !== "client" && role !== "trailing") return null;
+    const path = unescapeSegment(rest.slice(at + 1).join(".")).split("/");
+    return { type: "arrangement", role, path, owner };
+  }
   const kind = rest[at] as PlaceKind;
   const after = rest.slice(at + 1);
   if (after.length === 0) return { type: "group", kind, owner };
@@ -429,6 +475,13 @@ export function placeGroupOfNode(
 ): { kind: PlaceKind; owner: PlaceContainer } | null {
   const node = parseNode(nodeId);
   return node?.type === "group" ? { kind: node.kind, owner: node.owner } : null;
+}
+
+/** Whether a row is one of the arrangement's folders or the routes group — a
+ *  row that holds items without being anywhere they could be filed. */
+export function isArrangedRow(nodeId: string): boolean {
+  const node = parseNode(nodeId);
+  return node?.type === "arrangement" || node?.type === "group";
 }
 
 /** The folder behind a folder's own row id, or null for any other row. */
@@ -456,7 +509,9 @@ export function fileIdFromNode(nodeId: string): string {
  */
 export function containerOfRow(nodeId: string): PlaceContainer | null {
   const node = parseNode(nodeId);
-  if (!node || node.type === "group" || node.type === "item") return null;
+  if (!node || node.type === "group" || node.type === "item" || node.type === "arrangement") {
+    return null;
+  }
   return node;
 }
 
@@ -528,6 +583,7 @@ export function rowHome(shelf: PlaceShelf, nodeId: string): PlaceHome | null {
     case "folder":
       return shelf.folders.find((folder) => folder.id === node.id)?.home ?? null;
     case "group":
+    case "arrangement":
       return containerHome(shelf, node.owner);
     case "item":
       return itemHome(shelf, node.id);
@@ -647,10 +703,11 @@ interface TreeIcons {
  * route's place in the list, everything else in its numbered order — and the
  * routes in the order their cards come. Taken from panelOrder rather than
  * re-derived here, so the two panels cannot disagree about which pin stands
- * above which. The other four kinds have no cards to answer to and keep the
- * order they were made in.
+ * above which; and the export sends its pins in this order too (see
+ * exportOrder), so the file cannot disagree with either. The other four kinds
+ * have no cards to answer to and keep the order they were made in.
  */
-function inPanelOrder(doc: PlaceDoc): PlaceDoc {
+export function inPanelOrder(doc: PlaceDoc): PlaceDoc {
   const entries = panelEntries(doc.pins, doc.routes);
   return {
     ...doc,
@@ -688,16 +745,63 @@ function describeItem(
   }
 }
 
-/** What a container's groups have been renamed to. */
-function folderNamesOf(shelf: PlaceShelf, container: PlaceContainer): FolderNames | undefined {
-  if (container.type === "heading") {
-    return container.home === "mine" ? shelf.folderNames : shelf.temporaryFolderNames;
-  }
-  if (container.type === "file") {
-    return shelf.files.find((file) => file.id === container.id)?.folderNames;
-  }
-  return shelf.folders.find((folder) => folder.id === container.id)?.folderNames;
+/** What the routes group and its rows say about themselves. */
+const NOT_EXPORTED = "not exported";
+
+/** A heading's exported items, in the order the panel lists them, and how
+ *  the export arranges them. */
+interface HeadingArrangement {
+  items: Record<ExportedKind, PlaceItem[]>;
+  arrangement: Arrangement;
 }
+
+/**
+ * Everything under one heading, arranged as the file arranges it.
+ *
+ * Over the heading rather than the whole map: My Places and Temporary Places
+ * are two documents — what is kept and what is not — and an area under
+ * Temporary Places drawn round a kept pin would otherwise be drawn under the
+ * pin as though it were kept too. Within a heading the pairing reaches
+ * everywhere, so an area at the top of Temporary Places follows the uploaded
+ * pin it encloses into the file's row.
+ */
+function arrangeHeading(
+  shelf: PlaceShelf,
+  doc: PlaceDoc,
+  home: PlaceHome,
+  ordered: PlaceDoc = inPanelOrder(doc),
+): HeadingArrangement {
+  const owner = itemOwners(shelf);
+  const containerOf = (id: string): PlaceContainer => owner.get(id) ?? HEADING.mine;
+  const under = <K extends ExportedKind>(kind: K): PlaceDoc[K] =>
+    (ordered[kind] as Identified[]).filter(
+      (item) => containerHome(shelf, containerOf(item.id)) === home,
+    ) as PlaceDoc[K];
+  const pinName = new Map(buildNames(doc.pins).map((name, index) => [doc.pins[index].id, name]));
+  const items = {
+    pins: under("pins"),
+    polygons: under("polygons"),
+    paths: under("paths"),
+    cameras: under("cameras"),
+    icons: under("icons"),
+  };
+  return {
+    items,
+    arrangement: arrange({
+      ...items,
+      names: items.pins.map((pin) => pinName.get(pin.id) ?? pin.origName),
+      containerOf: (id) => containerRowId(containerOf(id)),
+    }),
+  };
+}
+
+/** How many item rows a branch holds, at any depth — the number a folder's
+ *  label carries, so a rolled-up row still says how much is under it. */
+const itemRowCount = (nodes: LayerNode[]): number =>
+  nodes.reduce(
+    (n, node) => n + (placeItemOfNode(node.id) ? 1 : 0) + itemRowCount(node.children ?? []),
+    0,
+  );
 
 /**
  * The panel's rows.
@@ -712,30 +816,23 @@ function folderNamesOf(shelf: PlaceShelf, container: PlaceContainer): FolderName
  * into My Places to keep it, back out to Temporary to stop — and everything
  * else moves the same way, into folders and out again.
  *
- * Under a heading, a file or a folder the contents are grouped by kind, and
- * every item is a row beneath its group: its kind's glyph, its current name,
- * its own checkbox, and pickable — see `LayerNode.selectable`. The groups
- * start rolled up (`collapsedByDefault`) and carry a count, so a file of
- * three hundred pins is one row saying so until it is opened. A kind with
- * nothing in it gets no group. A checkbox governing zero pins is a control
- * with nothing on the other end of it.
+ * Under a heading, a file or a folder the rows are the export's arrangement
+ * of what is filed there — see arrangement.ts — the container's own
+ * arranged rows first, then the files and folders inside it in the order
+ * they arrived, then its routes: a rolled-up group, faded and marked "not
+ * exported". Every item is a row with its kind's glyph, its current name,
+ * its own checkbox, and pickable — see `LayerNode.selectable`. A pin with
+ * rows filed under it is a row that opens (`selfLeaf`), rolled up to start
+ * like the folders, with a count saying how much is under it. The rows come
+ * in Location details' order (see inPanelOrder), so an analyst looking from
+ * one panel to the other finds the same list — and the same order the file
+ * is written in.
  *
- * The rows come in Location details' order, and a pin's row reads the name
- * its card does — see inPanelOrder and describeItem — so an analyst looking
- * from one panel to the other finds the same list.
- *
- * Every item, group, file and folder can be renamed in place (`renamable`). A
- * group reads the name it was given, when it was given one, from whatever it
- * is a group of — see `FolderNames`.
- *
- * The analyst's own folders sit under their heading among the files, the two
- * interleaved by when each arrived, and a folder's contents sit under it the
- * same way — its groups, then its files and folders, as deep as they go. A
- * folder with nothing in it is a leaf as far as the checkboxes are concerned,
- * and grows its triangle the moment it holds something. The headings
- * themselves can be picked, since a picked heading is where a new folder goes
- * — Earth's rule, see `folderPlacement` — and their checkboxes still switch
- * the whole branch.
+ * Every item, file and analyst's folder can be renamed in place
+ * (`renamable`); the arrangement's own folders cannot, since the file names
+ * them. The headings themselves can be picked, since a picked heading is
+ * where a new folder goes — Earth's rule, see `folderPlacement` — and their
+ * checkboxes still switch the whole branch.
  */
 export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): LayerNode[] {
   const kindIcon = (kind: PlaceKind) => icons[kind]();
@@ -746,12 +843,24 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
   // Worked out once for the whole tree rather than once per group: a project
   // of a few hundred pins asks where each of them is a few dozen times.
   const owner = itemOwners(shelf);
-  const itemsIn = (container: PlaceContainer, kind: PlaceKind): PlaceItem[] =>
+  const itemsIn = <K extends PlaceKind>(container: PlaceContainer, kind: K): PlaceDoc[K] =>
     (ordered[kind] as Identified[]).filter((item) =>
       sameContainer(owner.get(item.id) ?? HEADING.mine, container),
-    ) as PlaceItem[];
+    ) as PlaceDoc[K];
+  // Each heading arranged once, over everything under it: what pairs with a
+  // pin is drawn under that pin wherever either was filed, and the two
+  // headings are two documents — what is kept and what is not — so nothing
+  // pairs across them. See arrangement.ts.
+  const arranged = new Map(
+    (["mine", "temporary"] as const).map((home) => [home, arrangeHeading(shelf, doc, home, ordered)]),
+  );
 
-  const itemRow = (container: PlaceContainer, kind: PlaceKind, item: PlaceItem): LayerNode => ({
+  const itemRow = (
+    container: PlaceContainer,
+    kind: PlaceKind,
+    item: PlaceItem,
+    children: LayerNode[] = [],
+  ): LayerNode => ({
     id: placeItemId(container, kind, item.id),
     ...describeItem(kind, item, pinName),
     icon: kindIcon(kind),
@@ -761,69 +870,110 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
     // Picked up and dropped into a folder, a file or a heading — the same pin,
     // filed somewhere else.
     draggable: true,
+    ...(kind === "pins" ? { dropTarget: true } : {}),
+    ...(kind === "routes" ? { muted: true } : { exportable: true }),
+    // The rows the export files under this one, one level down — see
+    // arrangement.ts. The row keeps a checkbox of its own beside theirs, and
+    // its triangle says there is something under it; no count, since "(1)"
+    // after every pin that has its study square would be noise.
+    ...(children.length > 0 ? { children, selfLeaf: true, collapsedByDefault: true } : {}),
   });
 
-  /** One container's groups: a row per kind with the items beneath. A group
-   *  can be picked and deleted like the items in it — deleting it is deleting
-   *  all of them, after a word of confirmation (see App). */
-  const groups = (container: PlaceContainer): LayerNode[] => {
-    const given = folderNamesOf(shelf, container);
-    return PLACE_KINDS.flatMap(({ kind, one, many }) => {
-      const items = itemsIn(container, kind);
-      if (items.length === 0) return [];
-      return [
-        {
-          id: placeKindId(container, kind),
-          // The name it was given, else the kind's own — singular for a group
-          // of one, so a row never says "1 pins".
-          label: given?.[kind] ?? (items.length === 1 ? one : many),
-          count: items.length,
-          icon: kindIcon(kind),
-          collapsedByDefault: true,
-          selectable: true,
-          deletable: true,
-          renamable: true,
-          hint:
-            container.type === "heading" && kind === "routes"
-              ? "Uploaded routes — working drawings, never exported"
-              : undefined,
-          children: items.map((item) => itemRow(container, kind, item)),
-        },
-      ];
-    });
+  /** One container's exported rows, arranged as the file arranges them —
+   *  its own pins with whatever paired with them, from wherever that was
+   *  filed, and the leftovers filed in it. */
+  const arrangedRows = (container: PlaceContainer): LayerNode[] => {
+    const { items, arrangement } = arranged.get(containerHome(shelf, container))!;
+    const toNode = (row: ArrangedRow): LayerNode => {
+      if (row.type === "item") {
+        const item = items[row.kind][row.index];
+        // Under its own container's id, not this one's: an area drawn round a
+        // pin inside a file is still filed where it was, and its checkbox
+        // and its pick go by that.
+        return itemRow(owner.get(item.id) ?? HEADING.mine, row.kind, item, row.children.map(toNode));
+      }
+      const children = row.children.map(toNode);
+      return {
+        id: placeArrangementId(container, row.role, row.path),
+        label: row.name,
+        count: itemRowCount(children),
+        icon: icons.folder(),
+        collapsedByDefault: true,
+        selectable: true,
+        deletable: true,
+        exportable: true,
+        draggable: true,
+        hint:
+          row.role === "type"
+            ? `${row.name} pins, as the file files them`
+            : row.role === "trailing"
+              ? `What paired with no pin — filed here, as the file files it`
+              : `The folder this arrived in, as the file rebuilds it`,
+        children,
+      };
+    };
+    return (arrangement.rows.get(containerRowId(container)) ?? []).map(toNode);
+  };
+
+  /** The routes filed in a container: listed, rolled up, and said not to be
+   *  in the file. A group can be picked and deleted like the items in it —
+   *  deleting it is deleting all of them, after a word of confirmation. */
+  const routesGroup = (container: PlaceContainer): LayerNode[] => {
+    const routes = itemsIn(container, "routes");
+    if (routes.length === 0) return [];
+    return [
+      {
+        id: placeKindId(container, "routes"),
+        label: routes.length === 1 ? "Route" : "Routes",
+        count: routes.length,
+        icon: kindIcon("routes"),
+        collapsedByDefault: true,
+        selectable: true,
+        deletable: true,
+        muted: true,
+        note: NOT_EXPORTED,
+        draggable: true,
+        hint: "Uploaded routes — working drawings, never exported. The ATR pin at each one's middle is in ATR.",
+        children: routes.map((route) => itemRow(container, "routes", route)),
+      },
+    ];
   };
 
   const fileRow = (file: PlaceFile): LayerNode => {
     const summary = describeFile(doc, file);
-    const children = groups({ type: "file", id: file.id });
+    const children = [...arrangedRows({ type: "file", id: file.id }), ...routesGroup({ type: "file", id: file.id })];
     return {
       id: placeFileId(file.id),
       label: file.name,
-      count: children.reduce((n, group) => n + (group.count ?? 0), 0),
+      count: itemRowCount(children),
       icon: icons.file(),
       // Closed rather than deleted — Earth's word, and the × that says it.
       // Picked like any other row, so Delete on a picked file closes it too.
       removable: true,
       selectable: true,
-      // The label only: the file on disk is never touched, and the export
-      // scope picker, which lists files by this name, follows the new one.
+      // The label, and the folder the file is written as: the file on disk is
+      // never touched, and the export scope picker, which lists files by
+      // this name, follows the new one.
       renamable: true,
       // Picked up and dropped on a heading, into a folder, or out of one.
       draggable: true,
       // And an item dropped on it is filed into it, as if it had brought it.
       dropTarget: true,
+      exportable: true,
       hint: summary === "" ? `${file.name} — nothing left on the map` : `${file.name} — ${summary}`,
       children,
     };
   };
 
-  /** What sits inside a heading or a folder: its groups, then its files and
-   *  folders in the order they arrived, each folder with its own inside it. */
+  /** What sits inside a heading or a folder: its arranged rows, then its
+   *  files and folders in the order they arrived, each folder with its own
+   *  inside it, then its routes. */
   const contentsOf = (container: PlaceContainer): LayerNode[] => [
-    ...groups(container),
+    ...arrangedRows(container),
     ...entriesUnder(shelf, container).map((entry) =>
       entry.type === "file" ? fileRow(entry.file) : folderRow(entry.folder),
     ),
+    ...routesGroup(container),
   ];
 
   const folderRow = (folder: PlaceFolder): LayerNode => ({
@@ -835,6 +985,7 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
     renamable: true,
     draggable: true,
     dropTarget: true,
+    exportable: true,
     children: contentsOf({ type: "folder", id: folder.id }),
   });
 
@@ -846,18 +997,29 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
       hint: "What you keep — saved against your login, and back on the map next time you sign in. Drag a row here to keep it.",
       dropTarget: true,
       selectable: true,
+      exportable: true,
       children: contentsOf(HEADING.mine),
     },
     {
       id: PLACE_ROOT.temporary,
       label: "Temporary Places",
       icon: icons.folder(),
-      hint: "Files you have opened but not kept. Still yours to edit and export — they simply will not be here next session.",
+      hint: "Files you have opened, and work made with nothing picked — not kept. Still yours to edit and export; it simply will not be here next session. Drag a row onto My Places to keep it.",
       dropTarget: true,
       selectable: true,
+      exportable: true,
       children: contentsOf(HEADING.temporary),
     },
   ];
+}
+
+/**
+ * The exported kinds of a document in the order the file is written in — the
+ * pins as Location details lists them, everything else as it was made — so
+ * the request the export sends and the tree the panel draws are one order.
+ */
+export function exportOrder(doc: PlaceDoc): PlaceDoc {
+  return inPanelOrder(doc);
 }
 
 // ── Folders: where a new one goes, and what goes with one ────────────
@@ -870,7 +1032,8 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
  * what Earth does with a picked placemark (the new folder lands beside it,
  * in its folder). Nothing picked — or a row the tree no longer has — puts it
  * at the top of Temporary Places: the heading a new file lands in, and so the
- * one a new thing is expected to turn up under.
+ * one a new thing is expected to turn up under. New items follow the same
+ * rule — see newItemDestination, which reads this as a container.
  */
 export function folderPlacement(
   tree: LayerNode[],
@@ -889,6 +1052,131 @@ export function folderPlacement(
     }
   }
   return { home: "temporary", parentId: null };
+}
+
+/**
+ * Where new work is filed — Earth's rule: into the folder you have picked.
+ *
+ * The container standing at or over the picked row: the picked folder or
+ * file, or the top of the picked heading; for a picked item or a folder of
+ * the arrangement, the file, folder or heading it sits in. Unlike a new
+ * folder (`folderPlacement`), an item can go into a file — a pin dropped
+ * with an uploaded file picked joins that file's rows. Nothing picked — or a
+ * row the tree no longer has — is the top of Temporary Places, where Earth
+ * Pro puts a new placemark: made, on the map, and not kept until it is
+ * dragged onto My Places.
+ */
+export function newItemDestination(
+  tree: LayerNode[],
+  shelf: PlaceShelf,
+  nodeId: string | null,
+): PlaceContainer {
+  if (nodeId) {
+    // The row itself first, then what stands over it, innermost first.
+    const chain = [nodeId, ...ancestorsOf(tree, nodeId).map((node) => node.id).reverse()];
+    for (const id of chain) {
+      const node = parseNode(id);
+      if (node?.type === "folder" && shelf.folders.some((folder) => folder.id === node.id)) {
+        return { type: "folder", id: node.id };
+      }
+      if (node?.type === "file" && shelf.files.some((file) => file.id === node.id)) {
+        return { type: "file", id: node.id };
+      }
+      if (node?.type === "heading") return HEADING[node.home];
+    }
+  }
+  return HEADING.temporary;
+}
+
+/**
+ * A destination as it stands now: itself while the shelf still has it, else
+ * the top of Temporary Places — where new work lands when nothing is picked.
+ *
+ * A folder picked when an upload began can be gone by the time its rows have
+ * been geocoded, and a file filed into a folder that no longer exists would
+ * surface at the top of My Places, kept, which nobody asked for.
+ */
+function standingDestination(shelf: PlaceShelf, container: PlaceContainer): PlaceContainer {
+  if (container.type === "folder" && !shelf.folders.some((folder) => folder.id === container.id)) {
+    return HEADING.temporary;
+  }
+  if (container.type === "file" && !shelf.files.some((file) => file.id === container.id)) {
+    return HEADING.temporary;
+  }
+  return container;
+}
+
+/**
+ * Where a new file or folder goes under a destination: the folder it sits in,
+ * or none at the top of its heading, and which heading that is — the two
+ * fields a `PlaceFile` or `PlaceFolder` carries for it. A file cannot hold
+ * another, so a file picked as the destination puts the new one beside it:
+ * in the folder the picked file is in, or at the top of its heading.
+ */
+export function placementIn(
+  shelf: PlaceShelf,
+  container: PlaceContainer,
+): { home: PlaceHome; parentId: string | null } {
+  const at = standingDestination(shelf, container);
+  if (at.type === "file") {
+    const beside = shelf.files.find((file) => file.id === at.id);
+    return { home: containerHome(shelf, at), parentId: beside?.parentId ?? null };
+  }
+  return { home: containerHome(shelf, at), parentId: at.type === "folder" ? at.id : null };
+}
+
+/**
+ * New items filed into a destination — the shelf with the ids listed where
+ * the destination keeps its contents.
+ *
+ * A folder or a file lists them with what it holds; the top of Temporary
+ * Places lists them as its loose work; the top of My Places lists nothing,
+ * since loose there is whatever nothing claims. Ids only: the items themselves
+ * go into the document beside this, in the same step, so one undo takes the
+ * item and its filing away together. Hands the very same shelf back when
+ * there is nothing to list, or nowhere to list it.
+ */
+export function fileItemsInto<S extends PlaceShelf>(
+  shelf: S,
+  container: PlaceContainer,
+  ids: readonly string[],
+): S {
+  if (ids.length === 0) return shelf;
+  const at = standingDestination(shelf, container);
+  switch (at.type) {
+    case "folder":
+      return {
+        ...shelf,
+        folders: shelf.folders.map((folder) =>
+          folder.id === at.id ? { ...folder, items: [...folder.items, ...ids] } : folder,
+        ),
+      };
+    case "file":
+      return {
+        ...shelf,
+        files: shelf.files.map((file) =>
+          file.id === at.id ? { ...file, items: [...file.items, ...ids] } : file,
+        ),
+      };
+    case "heading":
+      return at.home === "temporary"
+        ? { ...shelf, looseTemporary: [...shelf.looseTemporary, ...ids] }
+        : shelf;
+  }
+}
+
+/** What a destination is called — "Site A", "My Places" — for the sidebar's
+ *  line saying where an upload was filed. */
+export function describeDestination(shelf: PlaceShelf, container: PlaceContainer): string {
+  const at = standingDestination(shelf, container);
+  switch (at.type) {
+    case "folder":
+      return shelf.folders.find((folder) => folder.id === at.id)?.name ?? "";
+    case "file":
+      return shelf.files.find((file) => file.id === at.id)?.name ?? "";
+    case "heading":
+      return at.home === "mine" ? "My Places" : "Temporary Places";
+  }
 }
 
 /** A folder and every folder beneath it, by id — what deleting it takes. */
@@ -934,6 +1222,78 @@ export function folderContents(
 
 // ── Moving a row ─────────────────────────────────────────────────────
 
+/** Move the displayed branch, including children whose automatic arrangement
+ * puts them here even though their stored container is elsewhere. Individual
+ * item moves explicitly override pairing and the default type/source folders. */
+export function movePlaceRow<S extends PlaceShelf & PlaceDoc>(
+  doc: S,
+  tree: LayerNode[],
+  draggedId: string,
+  targetId: string,
+): S {
+  if (!canFileRow(doc, draggedId, targetId)) return doc;
+  const row = findNode(tree, draggedId);
+  const dragged = parseNode(draggedId);
+  const targetItem = placeItemOfNode(targetId);
+  const target = containerOfRow(targetId) ?? (targetItem?.kind === "pins" ? itemContainer(doc, targetItem.id) : null);
+  if (!row || !dragged || !target || !findNode(tree, targetId)) return doc;
+  const group = dragged.type === "arrangement" || dragged.type === "group";
+  if (group && sameContainer(dragged.owner, target)) return doc;
+  let next = doc;
+  if (dragged.type === "item" && dragged.kind === "cameras") {
+    // Paths are siblings of their camera in the displayed pin branch. Freeze
+    // their current displayed parent before moving just the camera, so the
+    // nearest-camera rule cannot take them along to the new destination.
+    const { follows } = arrangeHeading(doc, doc, itemHome(doc, dragged.id)).arrangement;
+    const staying = new Map<string, string | undefined>();
+    for (const path of doc.paths) {
+      if (follows.get(path.id) !== dragged.id) continue;
+      const rowId = placeItemNodeId(doc, "paths", path.id);
+      const ancestors = ancestorsOf(tree, rowId);
+      const parent = ancestors.map((node) => placeItemOfNode(node.id)).reverse()
+        .find((item) => item?.kind === "pins");
+      const container = parent ? itemContainer(doc, parent.id)
+        : ancestors.map((node) => containerOfRow(node.id)).reverse().find((at) => at !== null);
+      if (container) next = fileRowInto(next, rowId, containerRowId(container)) as S;
+      staying.set(path.id, parent?.id);
+    }
+    if (staying.size > 0) next = {
+      ...next,
+      paths: next.paths.map((path) => staying.has(path.id)
+        ? { ...path, placed: true, manualPlacement: true, manualParentPinId: staying.get(path.id) }
+        : path),
+    };
+  }
+  next = fileRowInto(next, draggedId, containerRowId(target)) as S;
+  if (!group && dragged.type !== "item" && next === doc) return doc;
+  const moving = new Set<string>();
+  const collect = (node: LayerNode, destination: PlaceContainer) => {
+    const container = containerOfRow(node.id) ?? destination;
+    const item = placeItemOfNode(node.id);
+    if (item) {
+      moving.add(item.id);
+      next = fileRowInto(next, node.id, containerRowId(container)) as S;
+    }
+    for (const child of node.children ?? []) collect(child, container);
+  };
+  collect(row, target);
+  for (const { kind } of PLACE_KINDS) {
+    if (kind === "routes") continue;
+    const items = next[kind] as Exclude<PlaceItem, MapRoute>[];
+    const updated = mapChanged(items, (item) => {
+      if (!moving.has(item.id)) return null;
+      // Only the row explicitly moved is detached; descendants keep their
+      // grouping, protected from following an item outside the moved branch.
+      const manualPlacement = dragged.type === "item" && dragged.id === item.id;
+      const manualParentPinId = targetItem?.kind === "pins" ? targetItem.id : undefined;
+      if (item.placed && (!manualPlacement || (item.manualPlacement && item.manualParentPinId === manualParentPinId))) return null;
+      return { ...item, placed: true, ...(manualPlacement ? { manualPlacement: true, manualParentPinId } : {}) };
+    });
+    if (updated !== items) next = { ...next, [kind]: updated };
+  }
+  return next;
+}
+
 /**
  * Whether a dragged row may be dropped on another — what lights a row up
  * under a drag, and what the drop is checked against.
@@ -942,18 +1302,24 @@ export function folderContents(
  * — a file holds items, and one dragged in is filed with what the file
  * brought. A file or a folder cannot land on a file. A folder cannot land on
  * itself or on anything inside it, which would fold the tree in on itself.
- * The headings and the groups cannot be picked up at all, so they never
- * arrive here as the dragged row; a group or an item is never a target.
+ * Generated groups can move as branches. Pins accept cameras, paths, areas
+ * and icons as explicit children; pins and containers cannot nest under pins.
  *
- * A drop on the container a row is already in is allowed, and does nothing —
- * see fileRowInto — rather than refused: a row let go of where it was is not
- * a mistake worth a no-drop cursor.
+ * A drop within the same container is allowed: movePlaceRow may still need
+ * to change the explicit parent even when fileRowInto leaves the shelf alone.
  */
 export function canFileRow(shelf: PlaceShelf, draggedId: string, targetId: string): boolean {
   const target = containerOfRow(targetId);
   const dragged = parseNode(draggedId);
+  const pin = placeItemOfNode(targetId);
+  if (pin?.kind === "pins") {
+    return dragged?.type === "item" &&
+      ["cameras", "paths", "polygons", "icons"].includes(dragged.kind);
+  }
   if (!target || !dragged) return false;
   switch (dragged.type) {
+    case "arrangement":
+    case "group":
     case "item":
       return true;
     case "file":
@@ -1001,7 +1367,7 @@ function mapChanged<T>(items: T[], change: (item: T) => T | null): T[] {
  */
 export function fileRowInto(shelf: PlaceShelf, draggedId: string, targetId: string): PlaceShelf {
   if (!canFileRow(shelf, draggedId, targetId)) return shelf;
-  const target = containerOfRow(targetId)!;
+  const target = containerOfRow(targetId) ?? itemContainer(shelf, placeItemOfNode(targetId)!.id);
   const dragged = parseNode(draggedId)!;
 
   if (dragged.type === "item") {
@@ -1100,13 +1466,17 @@ export interface ExportScope {
  */
 export function exportScopes(shelf: PlaceShelf, doc: PlaceDoc): ExportScope[] {
   const scopes: ExportScope[] = [];
+  // One arrangement per heading, shared by every scope under it.
+  const arranged = new Map(
+    (["mine", "temporary"] as const).map((home) => [home, arrangeHeading(shelf, doc, home)]),
+  );
   const describe = (contents: PlaceDoc) =>
     countsFor((kind) => contents[kind] as Identified[])
       .filter(({ kind }) => kind !== "routes")
       .map(({ n, label }) => `${n} ${label.toLowerCase()}`)
       .join(", ");
   const offer = (id: string, label: string) => {
-    const summary = describe(scopeContents(id, shelf, doc));
+    const summary = describe(scopeContents(id, shelf, doc, arranged));
     if (summary !== "") scopes.push({ id, label, summary });
   };
   const walk = (container: PlaceContainer) => {
@@ -1130,16 +1500,28 @@ export function exportScopes(shelf: PlaceShelf, doc: PlaceDoc): ExportScope[] {
 }
 
 /**
- * What one scope covers — the node, and everything beneath it.
+ * What one scope covers — the node, and everything beneath it, as the panel
+ * draws it.
  *
  * A heading takes everything under it, loose or filed, however deep; a file
  * takes what it holds; a folder takes what is filed in it, in its folders and
- * in the files inside any of them. Routes come along so callers can count
- * them, but the export drops them: they are working drawings for a pair of
- * uploaded lists, and the ATR pin standing at each one's middle is the part
- * that is exported, arriving in `pins` like any other.
+ * in the files inside any of them. And whatever the export writes under one
+ * of those pins comes with it, wherever it was filed — the area at the top
+ * of Temporary Places that encloses a pin in the file is part of the file's
+ * export, because it is drawn under that pin (see arrangement.ts) — while an
+ * area filed in the scope that pairs with a pin outside it is left to that
+ * pin. So a scope's contents are exactly its rows in the panel. Routes come
+ * along so callers can count them, but the export drops them: they are
+ * working drawings for a pair of uploaded lists, and the ATR pin standing at
+ * each one's middle is the part that is exported, arriving in `pins` like
+ * any other.
  */
-export function scopeContents(scopeId: string, shelf: PlaceShelf, doc: PlaceDoc): PlaceDoc {
+export function scopeContents(
+  scopeId: string,
+  shelf: PlaceShelf,
+  doc: PlaceDoc,
+  arranged?: ReadonlyMap<PlaceHome, HeadingArrangement>,
+): PlaceDoc {
   const take = (keep: (id: string) => boolean): PlaceDoc => ({
     pins: doc.pins.filter((item) => keep(item.id)),
     polygons: doc.polygons.filter((item) => keep(item.id)),
@@ -1150,20 +1532,35 @@ export function scopeContents(scopeId: string, shelf: PlaceShelf, doc: PlaceDoc)
   });
   const scope = containerOfRow(scopeId);
   if (!scope) return EMPTY_PLACE_DOC;
+  const owner = itemOwners(shelf);
 
+  let filedInScope: (id: string) => boolean;
   if (scope.type === "heading") {
-    const owner = itemOwners(shelf);
-    return take((id) => containerHome(shelf, owner.get(id) ?? HEADING.mine) === scope.home);
-  }
-  if (scope.type === "file") {
+    filedInScope = (id) => containerHome(shelf, owner.get(id) ?? HEADING.mine) === scope.home;
+  } else if (scope.type === "file") {
     const file = shelf.files.find((entry) => entry.id === scope.id);
     if (!file) return EMPTY_PLACE_DOC;
     const held = new Set(file.items);
-    return take((id) => held.has(id));
+    filedInScope = (id) => held.has(id);
+  } else {
+    if (!shelf.folders.some((folder) => folder.id === scope.id)) return EMPTY_PLACE_DOC;
+    const { items } = folderContents(shelf, scope.id);
+    filedInScope = (id) => items.has(id);
   }
-  if (!shelf.folders.some((folder) => folder.id === scope.id)) return EMPTY_PLACE_DOC;
-  const { items } = folderContents(shelf, scope.id);
-  return take((id) => items.has(id));
+  // Under a heading nothing pairs across, so its rows are its membership; a
+  // file or a folder follows each item to the pin it is written under.
+  if (scope.type === "heading") return take(filedInScope);
+  const home = containerHome(shelf, scope);
+  const { follows } = (arranged?.get(home) ?? arrangeHeading(shelf, doc, home)).arrangement;
+  const anchor = (id: string): string => {
+    let at = id;
+    for (const seen = new Set<string>(); follows.has(at) && !seen.has(at); ) {
+      seen.add(at);
+      at = follows.get(at)!;
+    }
+    return at;
+  };
+  return take((id) => filedInScope(anchor(id)));
 }
 
 // ── Storage: Temporary Places, in this browser ───────────────────────
@@ -1200,8 +1597,6 @@ export interface TemporaryStore {
   /** The ids of the loose work — see PlaceShelf.looseTemporary. Derived on
    *  the way in, never written. */
   looseTemporary: string[];
-  /** What the heading's own groups have been renamed to. */
-  folderNames: FolderNames;
 }
 
 export const NO_TEMPORARY: TemporaryStore = {
@@ -1210,7 +1605,6 @@ export const NO_TEMPORARY: TemporaryStore = {
   visibility: {},
   folders: [],
   looseTemporary: [],
-  folderNames: {},
 };
 
 interface StoredTemporary extends Omit<TemporaryStore, "looseTemporary"> {
@@ -1273,8 +1667,6 @@ export function loadTemporary(): TemporaryStore {
       ),
       folders,
       looseTemporary,
-      folderNames:
-        parsed.folderNames && typeof parsed.folderNames === "object" ? parsed.folderNames : {},
     };
   } catch {
     return NO_TEMPORARY;
@@ -1387,7 +1779,6 @@ export function saveTemporary(shelf: PlaceShelf, doc: PlaceDoc, visibility: Laye
       contents,
       visibility,
       folders: kept,
-      folderNames: shelf.temporaryFolderNames,
     };
     // Measuring the serialized form rather than guessing from item counts: a
     // path of two vertices and one of two thousand are both "a path", and only

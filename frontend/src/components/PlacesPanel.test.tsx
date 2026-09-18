@@ -7,7 +7,7 @@ import {
   canFileRow,
   EMPTY_PLACE_DOC,
   EMPTY_SHELF,
-  MINE_LAYER,
+  placeArrangementId,
   placeFileId,
   placeFolderId,
   placeItemId,
@@ -17,7 +17,7 @@ import {
 import type { PlaceContainer, PlaceDoc, PlaceFile, PlaceFolder, PlaceHome, PlaceShelf } from "../places";
 import { toggleLayer } from "../layers";
 import type { LayerNode, LayerState } from "../layers";
-import { newPath, newPin } from "../types";
+import { newPath, newPin, newRoute } from "../types";
 
 /**
  * A file and the one pin it brought.
@@ -38,6 +38,7 @@ function docOf(files: ReturnType<typeof opened>[], loose: PlaceDoc = EMPTY_PLACE
 
 /** A file, as somewhere an item can be filed — see places.PlaceContainer. */
 const inFile = (id: string): PlaceContainer => ({ type: "file", id });
+const MINE: PlaceContainer = { type: "heading", home: "mine" };
 
 const ICONS = {
   folder: () => undefined,
@@ -68,6 +69,7 @@ function Harness({
   onRename = () => {},
   onNewFolder = () => {},
   renameRequest = null,
+  onExport = () => {},
 }: {
   files?: ReturnType<typeof opened>[];
   doc?: PlaceDoc;
@@ -81,6 +83,7 @@ function Harness({
   onRename?: (node: LayerNode, name: string) => void;
   onNewFolder?: (node: LayerNode | null) => void;
   renameRequest?: { id: string; signal: number } | null;
+  onExport?: (node: LayerNode) => void;
 }) {
   const [state, setState] = useState<LayerState>({});
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
@@ -108,6 +111,7 @@ function Harness({
       onRename={onRename}
       onNewFolder={onNewFolder}
       renameRequest={renameRequest}
+      onExport={onExport}
     />
   );
 }
@@ -175,14 +179,16 @@ describe("the places panel", () => {
      header strip this panel no longer has — see PinPanel's tests for the note a
      tab puts there. */
 
-  it("says how much a file and each of its groups hold", () => {
+  it("says how much a file and each of the folders the export gives it hold", () => {
     const a = opened("a.kmz");
     const line = newPath([{ lat: 0, lon: 0 }], "Fence line");
     a.file.items.push(line.id);
     render(<Harness files={[a]} doc={{ ...docOf([a]), paths: [line] }} />);
     expect(box("a.kmz")).toHaveAccessibleName("a.kmz (2)");
-    expect(box("Pin")).toHaveAccessibleName("Pin (1)");
-    expect(box("Path")).toHaveAccessibleName("Path (1)");
+    // The pin made here goes in TMC; a path drawn where there is no camera
+    // goes to the trailing Paths folder — the file's own folders, by name.
+    expect(box("TMC")).toHaveAccessibleName("TMC (1)");
+    expect(box("Paths")).toHaveAccessibleName("Paths (1)");
   });
 });
 
@@ -198,7 +204,7 @@ describe("item rows", () => {
     expect(box("a.kmz")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "TMC-001" })).not.toBeInTheDocument();
 
-    await expand("Pin");
+    await expand("TMC");
     // The file's one pin — read by the name its card reads.
     expect(pick("TMC-001")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: "TMC-001" })).toBeChecked();
@@ -209,7 +215,7 @@ describe("item rows", () => {
     const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
     const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
     render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} />);
-    await expand("Pins");
+    await expand("TMC");
     expect(pick("TMC-001")).toHaveAttribute("title", "Source: First St");
     expect(pick("TMC-002")).toBeInTheDocument();
   });
@@ -219,7 +225,7 @@ describe("item rows", () => {
     const onSelect = vi.fn();
     const a = opened("a.kmz", "id-a");
     render(<Harness files={[a]} onSelect={onSelect} />);
-    await expand("Pin");
+    await expand("TMC");
     await user.click(pick("TMC-001"));
     expect(onSelect).toHaveBeenCalledWith(
       expect.objectContaining({ id: placeItemId(inFile(a.file.id), "pins", a.pin.id) }),
@@ -231,7 +237,7 @@ describe("item rows", () => {
     const onActivate = vi.fn();
     const a = opened("a.kmz", "id-a");
     render(<Harness files={[a]} onActivate={onActivate} />);
-    await expand("Pin");
+    await expand("TMC");
     fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
     await user.click(screen.getByRole("menuitem", { name: "Go to" }));
     expect(onActivate).toHaveBeenCalledWith(
@@ -244,7 +250,7 @@ describe("item rows", () => {
     const onActivate = vi.fn();
     const a = opened("a.kmz", "id-a");
     render(<Harness files={[a]} onActivate={onActivate} />);
-    await expand("Pin");
+    await expand("TMC");
     await user.dblClick(pick("TMC-001"));
     expect(screen.getByRole("textbox", { name: "Rename TMC-001" })).toHaveFocus();
     expect(onActivate).not.toHaveBeenCalled();
@@ -254,9 +260,9 @@ describe("item rows", () => {
     const a = opened("a.kmz", "id-a");
     const b = opened("b.kmz", "id-b");
     render(<Harness files={[a, b]} selectedId={placeItemId(inFile(b.file.id), "pins", b.pin.id)} />);
-    // Both files hold one pin, so both groups are called "Pin" — and the pins
+    // Both files hold one pin, so both folders are called "TMC" — and the pins
     // are numbered across the whole map, so the second file's is TMC-002.
-    for (const button of screen.getAllByRole("button", { name: "Expand Pin" })) {
+    for (const button of screen.getAllByRole("button", { name: "Expand TMC" })) {
       await userEvent.click(button);
     }
     expect(pick("TMC-002")).toHaveAttribute("aria-current", "true");
@@ -269,13 +275,13 @@ describe("item rows", () => {
     const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
     const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
     render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} />);
-    await expand("Pins");
+    await expand("TMC");
 
     await user.click(screen.getByRole("checkbox", { name: "TMC-001" }));
 
     expect(screen.getByRole("checkbox", { name: "TMC-001" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "TMC-002" })).toBeChecked();
-    expect(box("Pins")).toBePartiallyChecked();
+    expect(box("TMC")).toBePartiallyChecked();
     expect(box("My Places")).toBePartiallyChecked();
   });
 
@@ -284,13 +290,13 @@ describe("item rows", () => {
     const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
     const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
     render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} />);
-    await expand("Pins");
+    await expand("TMC");
 
-    await user.click(box("Pins"));
+    await user.click(box("TMC"));
     expect(screen.getByRole("checkbox", { name: "TMC-001" })).not.toBeChecked();
     expect(screen.getByRole("checkbox", { name: "TMC-002" })).not.toBeChecked();
 
-    await user.click(box("Pins"));
+    await user.click(box("TMC"));
     expect(screen.getByRole("checkbox", { name: "TMC-001" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "TMC-002" })).toBeChecked();
   });
@@ -300,7 +306,7 @@ describe("item rows", () => {
     const onSelect = vi.fn();
     const a = opened("a.kmz");
     render(<Harness files={[a]} onSelect={onSelect} />);
-    await expand("Pin");
+    await expand("TMC");
 
     await user.click(screen.getByRole("checkbox", { name: "TMC-001" }));
     expect(onSelect).not.toHaveBeenCalled();
@@ -353,10 +359,10 @@ describe("dragging a file between the headings", () => {
     expect(row("kept.kmz")).toHaveAttribute("draggable", "true");
   });
 
-  it("does not let the analyst's own loose rows be picked up", () => {
+  it("lets generated folders be picked up but keeps headings fixed", () => {
     const loose = newPin(1, 2, "Loose", "ylw");
     render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} />);
-    expect(row("Pin (1)")).not.toHaveAttribute("draggable");
+    expect(row("TMC (1)")).toHaveAttribute("draggable", "true");
     expect(row("My Places")).not.toHaveAttribute("draggable");
   });
 
@@ -438,10 +444,10 @@ describe("picking a folder or a file", () => {
     const onSelect = vi.fn();
     const loose = newPin(1, 2, "Loose", "ylw");
     render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} onSelect={onSelect} />);
-    await user.click(screen.getByRole("button", { name: "Pin (1)" }));
-    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: MINE_LAYER.pins }));
-    expect(box("Pin")).toBeChecked();
-    expect(box("Pin")).toHaveAccessibleName("Pin (1)");
+    await user.click(screen.getByRole("button", { name: "TMC (1)" }));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: placeArrangementId(MINE, "type", ["TMC"]) }));
+    expect(box("TMC")).toBeChecked();
+    expect(box("TMC")).toHaveAccessibleName("TMC (1)");
   });
 
   it("picks a file from its name", async () => {
@@ -454,8 +460,8 @@ describe("picking a folder or a file", () => {
 
   it("lights a picked folder", () => {
     const loose = newPin(1, 2, "Loose", "ylw");
-    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} selectedId={MINE_LAYER.pins} />);
-    expect(screen.getByRole("button", { name: "Pin (1)" })).toHaveAttribute("aria-current", "true");
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} selectedId={placeArrangementId(MINE, "type", ["TMC"])} />);
+    expect(screen.getByRole("button", { name: "TMC (1)" })).toHaveAttribute("aria-current", "true");
   });
 
   it("picks a heading from its name — a new folder goes in the picked one — and leaves its box to the branch", async () => {
@@ -469,6 +475,69 @@ describe("picking a folder or a file", () => {
     await user.click(box("Temporary Places"));
     expect(box("Temporary Places")).not.toBeChecked();
     expect(box("a.kmz")).not.toBeChecked();
+  });
+});
+
+/**
+ * The picked row is where new work lands — Earth's rule — so the panel says
+ * where that is, and the gestures around picking have to leave the app's
+ * "click the picked row again to let go of it" alone: a right-click on the
+ * picked row is for its menu, and the second click of a double-click is on
+ * its way to renaming. What letting go does is App's (see App.pickPlaceRow);
+ * these check the panel only reports the clicks that mean it.
+ */
+describe("where new work lands", () => {
+  const site: PlaceFolder = {
+    id: "a",
+    name: "Site A",
+    home: "temporary",
+    parentId: null,
+    createdAt: 1,
+    items: [],
+  };
+
+  it("reports a click on the picked row — that is how the app lets go of it", () => {
+    const onSelect = vi.fn();
+    render(<Harness folders={[site]} selectedId={placeFolderId("a")} onSelect={onSelect} />);
+    fireEvent.click(pick("Site A"));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: placeFolderId("a") }));
+  });
+
+  it("does not report the second click of a double-click — it is on its way to renaming", () => {
+    const onSelect = vi.fn();
+    render(<Harness folders={[site]} selectedId={placeFolderId("a")} onSelect={onSelect} />);
+    fireEvent.click(pick("Site A"), { detail: 2 });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("does not re-pick the picked row from a right-click — that click is for the menu", () => {
+    const onSelect = vi.fn();
+    render(<Harness folders={[site]} selectedId={placeFolderId("a")} onSelect={onSelect} />);
+    fireEvent.contextMenu(pick("Site A"), { clientX: 40, clientY: 40 });
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole("menu")).toHaveAccessibleName("Site A");
+  });
+
+  it("still picks an unpicked row from a right-click, as a file manager does", () => {
+    const onSelect = vi.fn();
+    render(<Harness folders={[site]} onSelect={onSelect} />);
+    fireEvent.contextMenu(pick("Site A"), { clientX: 40, clientY: 40 });
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: placeFolderId("a") }));
+  });
+
+  it("picks an unpicked row on the way to renaming it, and leaves a picked one as it is", () => {
+    const onSelect = vi.fn();
+    const { unmount } = render(<Harness folders={[site]} onSelect={onSelect} />);
+    fireEvent.doubleClick(pick("Site A"));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: placeFolderId("a") }));
+    expect(screen.getByRole("textbox", { name: "Rename Site A" })).toBeInTheDocument();
+    unmount();
+
+    onSelect.mockClear();
+    render(<Harness folders={[site]} selectedId={placeFolderId("a")} onSelect={onSelect} />);
+    fireEvent.doubleClick(pick("Site A"));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Rename Site A" })).toBeInTheDocument();
   });
 });
 
@@ -487,7 +556,7 @@ describe("a row's menu", () => {
     const onSelect = vi.fn();
     const a = opened("a.kmz", "id-a");
     render(<Harness files={[a]} onDelete={onDelete} onSelect={onSelect} />);
-    await expand("Pin");
+    await expand("TMC");
 
     fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
     expect(onSelect).toHaveBeenCalledWith(
@@ -510,10 +579,10 @@ describe("a row's menu", () => {
     const loose = newPin(1, 2, "Loose", "ylw");
     render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} onDelete={onDelete} />);
 
-    fireEvent.contextMenu(row("Pin"), { clientX: 40, clientY: 40 });
-    expect(menu()).toHaveAccessibleName("Pin (1)");
+    fireEvent.contextMenu(row("TMC"), { clientX: 40, clientY: 40 });
+    expect(menu()).toHaveAccessibleName("TMC (1)");
     await user.click(screen.getByRole("menuitem", { name: "Delete" }));
-    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: MINE_LAYER.pins }));
+    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: placeArrangementId(MINE, "type", ["TMC"]) }));
   });
 
   it("offers Close on a file, in the ×'s own words, and never Delete", async () => {
@@ -529,21 +598,49 @@ describe("a row's menu", () => {
     expect(onDelete).not.toHaveBeenCalled();
   });
 
-  it("offers a heading nothing that takes anything away — a folder to make, and Go to", () => {
+  it("offers a heading nothing that takes anything away — a folder to make, Go to, and a file of its own", () => {
     render(<Harness files={[opened("a.kmz")]} />);
     fireEvent.contextMenu(row("My Places"), { clientX: 40, clientY: 40 });
     expect(menu()).toHaveAccessibleName("My Places");
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Go to",
+      "Save place as…",
       "New folder",
     ]);
+  });
+
+  it("hands Save place as… to the export with the row it was picked on", async () => {
+    const onExport = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} onExport={onExport} />);
+    await expand("TMC");
+    fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Save place as…" }));
+    expect(onExport).toHaveBeenCalledWith(
+      expect.objectContaining({ id: placeItemId(inFile("id-a"), "pins", a.pin.id) }),
+    );
+  });
+
+  it("offers no Save place as… on a route, which the file leaves out — and says so on the row", () => {
+    const route = newRoute(
+      "Route 001",
+      { at: { lat: 0, lon: 0 }, label: "Main St", address: "1 Main St" },
+      { at: { lat: 1, lon: 1 }, label: "High St", address: "2 High St" },
+      [],
+      "",
+    );
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, routes: [route] }} />);
+    expect(box("Route")).toHaveAccessibleName("Route (1) — not exported");
+    expect(row("Route")).toHaveClass("is-muted");
+    fireEvent.contextMenu(row("Route"), { clientX: 40, clientY: 40 });
+    expect(screen.queryByRole("menuitem", { name: "Save place as…" })).not.toBeInTheDocument();
   });
 
   it("is put away by Esc, leaving the row picked", async () => {
     const onDelete = vi.fn();
     const loose = newPin(1, 2, "Loose", "ylw");
     render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} onDelete={onDelete} />);
-    fireEvent.contextMenu(row("Pin"), { clientX: 40, clientY: 40 });
+    fireEvent.contextMenu(row("TMC"), { clientX: 40, clientY: 40 });
     expect(menu()).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -563,7 +660,7 @@ describe("the × on a row", () => {
     const onDelete = vi.fn();
     const a = opened("a.kmz", "id-a");
     render(<Harness files={[a]} onDelete={onDelete} />);
-    await expand("Pin");
+    await expand("TMC");
     await user.click(screen.getByRole("button", { name: "Delete TMC-001" }));
     expect(onDelete).toHaveBeenCalledWith(
       expect.objectContaining({ id: placeItemId(inFile(a.file.id), "pins", a.pin.id) }),
@@ -575,8 +672,8 @@ describe("the × on a row", () => {
     const onDelete = vi.fn();
     const loose = newPin(1, 2, "Loose", "ylw");
     render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [loose] }} onDelete={onDelete} />);
-    await user.click(screen.getByRole("button", { name: "Delete Pin (1)" }));
-    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: MINE_LAYER.pins }));
+    await user.click(screen.getByRole("button", { name: "Delete TMC (1)" }));
+    expect(onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: placeArrangementId(MINE, "type", ["TMC"]) }));
   });
 
   it("closes a file rather than deleting it", () => {
@@ -613,13 +710,14 @@ describe("renaming a row", () => {
 
   it("offers Rename on an item, a folder and a file — after Go to, ahead of the entry that takes something away", async () => {
     render(<Harness files={[opened("a.kmz")]} />);
-    await expand("Pin");
+    await expand("TMC");
 
-    // A group cannot be picked up, so it alone gets no "Move to…".
+    // A generated folder can be moved; its generated name cannot be edited. Every row
+    // the file has a shape for offers "Save place as…", Earth's own entry.
     const expected: [HTMLElement, string[]][] = [
-      [pick("TMC-001"), ["Go to", "Rename", "New folder", "Move to…", "Delete"]],
-      [row("Pin"), ["Go to", "Rename", "New folder", "Delete"]],
-      [row("a.kmz"), ["Go to", "Rename", "New folder", "Move to…", "Close"]],
+      [pick("TMC-001"), ["Go to", "Save place as…", "Rename", "New folder", "Move to…", "Delete"]],
+      [row("TMC"), ["Go to", "Save place as…", "New folder", "Move to…", "Delete"]],
+      [row("a.kmz"), ["Go to", "Save place as…", "Rename", "New folder", "Move to…", "Close"]],
     ];
     for (const [target, items] of expected) {
       fireEvent.contextMenu(target, { clientX: 40, clientY: 40 });
@@ -631,7 +729,7 @@ describe("renaming a row", () => {
 
   it("turns the name into a field holding the current name, focused and selected whole", async () => {
     render(<Harness files={[opened("a.kmz")]} />);
-    await expand("Pin");
+    await expand("TMC");
     await beginRename(pick("TMC-001"));
 
     const box = field("TMC-001");
@@ -649,7 +747,7 @@ describe("renaming a row", () => {
     const onRename = vi.fn();
     const a = opened("a.kmz", "id-a");
     render(<Harness files={[a]} onRename={onRename} />);
-    await expand("Pin");
+    await expand("TMC");
     await beginRename(pick("TMC-001"));
 
     // Typed straight over the selection, the way a renamed file's name is.
@@ -672,7 +770,7 @@ describe("renaming a row", () => {
     window.addEventListener("keydown", onWindowKey);
     try {
       render(<Harness files={[opened("a.kmz")]} onRename={onRename} />);
-      await expand("Pin");
+      await expand("TMC");
       await beginRename(pick("TMC-001"));
 
       await user.keyboard("Something else{Escape}");
@@ -692,7 +790,7 @@ describe("renaming a row", () => {
   it("keeps what was typed when the focus goes elsewhere", async () => {
     const onRename = vi.fn();
     render(<Harness files={[opened("a.kmz")]} onRename={onRename} />);
-    await expand("Pin");
+    await expand("TMC");
     await beginRename(pick("TMC-001"));
 
     fireEvent.change(field("TMC-001"), { target: { value: "Creek Rd" } });
@@ -705,7 +803,7 @@ describe("renaming a row", () => {
   it("rejects a name that is nothing but blanks, and puts the old one back", async () => {
     const onRename = vi.fn();
     render(<Harness files={[opened("a.kmz")]} onRename={onRename} />);
-    await expand("Pin");
+    await expand("TMC");
     await beginRename(pick("TMC-001"));
 
     fireEvent.change(field("TMC-001"), { target: { value: "   " } });
@@ -719,7 +817,7 @@ describe("renaming a row", () => {
     const user = userEvent.setup();
     const onRename = vi.fn();
     render(<Harness files={[opened("a.kmz")]} onRename={onRename} />);
-    await expand("Pin");
+    await expand("TMC");
     await beginRename(pick("TMC-001"));
 
     await user.keyboard("{Enter}");
@@ -728,23 +826,14 @@ describe("renaming a row", () => {
     noField();
   });
 
-  it("renames a folder by its word alone — the count is not part of the name", async () => {
-    const user = userEvent.setup();
-    const onRename = vi.fn();
+  it("offers no Rename on a folder of the arrangement — the file names it", async () => {
     const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
     const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
-    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} onRename={onRename} />);
-    await beginRename(row("Pins"));
-
-    expect(field("Pins")).toHaveValue("Pins");
-    // The count stays on the row, after the field.
-    expect(row("Pins").textContent).toContain("(2)");
-    await user.keyboard("Study points{Enter}");
-
-    expect(onRename).toHaveBeenCalledWith(
-      expect.objectContaining({ id: MINE_LAYER.pins }),
-      "Study points",
-    );
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} />);
+    fireEvent.contextMenu(row("TMC"), { clientX: 40, clientY: 40 });
+    expect(screen.queryByRole("menuitem", { name: "Rename" })).not.toBeInTheDocument();
+    // The count stays on the row, as on any folder.
+    expect(row("TMC").textContent).toContain("(2)");
   });
 
   it("renames a file", async () => {
@@ -771,13 +860,6 @@ describe("renaming a row", () => {
     expect(row("a.kmz")).not.toHaveAttribute("draggable");
   });
 
-  it("draws a renamed folder under its new name, count and all", () => {
-    const a = opened("a.kmz", "id-a");
-    a.file.folderNames = { pins: "Study points" };
-    render(<Harness files={[a]} />);
-    expect(box("Study points")).toHaveAccessibleName("Study points (1)");
-    expect(screen.queryByRole("checkbox", { name: /^Pin \(/ })).not.toBeInTheDocument();
-  });
 });
 
 /**
@@ -878,6 +960,7 @@ describe("folders of the analyst's own", () => {
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: placeFolderId("a") }));
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "Go to",
+      "Save place as…",
       "Rename",
       "New folder",
       "Move to…",
@@ -931,18 +1014,18 @@ describe("dragging a row into a folder", () => {
     fireEvent.drop(to, { dataTransfer: data });
   };
 
-  it("lets an item row be picked up, and never a group's", async () => {
+  it("lets both item rows and generated folders be picked up", async () => {
     render(<Harness files={[opened("a.kmz")]} />);
-    await expand("Pin");
+    await expand("TMC");
     expect(pick("TMC-001").closest(".layer-row")).toHaveAttribute("draggable", "true");
-    expect(row("Pin")).not.toHaveAttribute("draggable");
+    expect(row("TMC")).toHaveAttribute("draggable", "true");
   });
 
   it("lights a folder up under an item, and hands back both ends of the drop", async () => {
     const onDropNode = vi.fn();
     const a = opened("a.kmz", "id-a");
     render(<Harness files={[a]} folders={[folder("Site A", "f")]} onDropNode={onDropNode} />);
-    await expand("Pin");
+    await expand("TMC");
     const item = pick("TMC-001").closest(".layer-row") as HTMLElement;
 
     dragOver(item, row("Site A"));
@@ -959,7 +1042,7 @@ describe("dragging a row into a folder", () => {
     const a = opened("a.kmz", "id-a");
     const b = opened("b.kmz", "id-b");
     render(<Harness files={[a, b]} folders={[folder("Site A", "f")]} onDropNode={onDropNode} />);
-    for (const button of screen.getAllByRole("button", { name: "Expand Pin" })) {
+    for (const button of screen.getAllByRole("button", { name: "Expand TMC" })) {
       await userEvent.click(button);
     }
     drop(pick("TMC-001").closest(".layer-row") as HTMLElement, row("b.kmz"));
@@ -977,7 +1060,7 @@ describe("dragging a row into a folder", () => {
     const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
     const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
     render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} onDropNode={onDropNode} />);
-    await expand("Pins");
+    await expand("TMC");
     const from = pick("TMC-001").closest(".layer-row") as HTMLElement;
     const to = pick("TMC-002").closest(".layer-row") as HTMLElement;
 
@@ -1014,7 +1097,7 @@ describe("dragging a row into a folder", () => {
         onDropNode={onDropNode}
       />,
     );
-    await expand("Pin");
+    await expand("TMC");
 
     fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
     await user.click(screen.getByRole("menuitem", { name: "Move to…" }));
