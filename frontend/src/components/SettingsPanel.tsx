@@ -166,11 +166,6 @@ export function SettingsPanel({
             </option>
           ))}
         </select>
-        <p className="hint">
-          The whole of a heading, or one uploaded file on its own. Hidden rows
-          are still exported — a checkbox changes what you can see, never what
-          the file holds.
-        </p>
       </div>
 
       <div className="field-group">

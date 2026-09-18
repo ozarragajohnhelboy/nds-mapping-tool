@@ -342,11 +342,27 @@ def test_a_ring_that_already_closes_is_not_closed_again():
     assert corners[0] == corners[-1] == "-74,40,0"
 
 
-def test_every_exported_area_is_named_untitled_polygon():
-    """The app's own "Area N" labels are for its list, not for Google Earth."""
-    kml = build_kml([Pin(lat=40.6, lon=-73.9)], [drawn("Area 1"), drawn("Area 2")])
+def test_an_area_exports_under_its_own_name_and_an_unnamed_one_as_untitled_polygon():
+    """What the Places panel calls an area is what Google Earth calls it: the
+    name it was given, or Earth's own default for one nobody has named."""
+    kml = build_kml(
+        [Pin(lat=40.6, lon=-73.9)],
+        [drawn("Site A boundary"), drawn(""), drawn("   ")],
+    )
+    assert "<name>Site A boundary</name>" in kml
     assert kml.count("<name>Untitled Polygon</name>") == 2
-    assert "Area 1" not in kml and "Area 2" not in kml
+
+
+def test_a_path_exports_under_its_own_name_too():
+    kml = build_kml(
+        [],
+        paths=[
+            MapPath(name="Kerb line", points=[LatLon(lat=40, lon=-74), LatLon(lat=40.1, lon=-74)]),
+            MapPath(name="", points=[LatLon(lat=40, lon=-74), LatLon(lat=40.1, lon=-74)]),
+        ],
+    )
+    assert "<name>Kerb line</name>" in kml
+    assert kml.count("<name>Untitled Path</name>") == 1
 
 
 def test_polygon_around_a_pin_is_filed_directly_under_that_pin():
@@ -402,9 +418,9 @@ def test_nested_and_loose_polygons_both_survive_a_round_trip():
     _pins, restored, _paths, _cameras, _icons, skipped = parse_kml_text(kml)
     assert skipped == 0
     # Rings survive intact, plus the closing corner the export writes to make
-    # Google Earth draw the last side. The names do not survive: both come back
-    # as exported.
-    assert [p.name for p in restored] == ["Untitled Polygon"] * 2
+    # Google Earth draw the last side — and so do the names, now that the file
+    # calls an area what the panel calls it.
+    assert [p.name for p in restored] == ["Area 1", "Area 2"]
     assert [(p.lat, p.lon) for p in restored[0].ring] == [
         (p.lat, p.lon) for p in [*SQUARE, SQUARE[0]]
     ]
@@ -427,7 +443,8 @@ def test_paths_export_as_an_open_linestring():
     assert "<coordinates>-73.5,40.5,0 -73.4,40.6,0</coordinates>" in kml
     # Never closed back to the start — that would be a ring, not a path.
     assert "<LinearRing>" not in kml
-    assert "<name>Untitled Path</name>" in kml
+    # Under the name the panel gives it.
+    assert "<name>Path 1</name>" in kml
 
 
 def test_a_path_left_alone_draws_green_the_way_it_always_has():
@@ -670,7 +687,7 @@ def test_a_camera_and_the_path_beside_it_are_filed_under_their_pin():
         "ATR",
         "ATR-001",
         "CAM-001",
-        "Untitled Path",
+        "Path 1",
     ]
 
 
@@ -712,7 +729,7 @@ def test_a_path_follows_the_camera_it_was_drawn_nearest_to():
         "CAM-001",
         "ATR-002",
         "CAM-002",
-        "Untitled Path",
+        "Path 1",
     ]
 
 
@@ -729,7 +746,7 @@ def test_a_path_drawn_where_there_is_no_camera_falls_back_to_the_paths_folder():
         "ATR",
         "ATR-001",
         "Paths",
-        "Untitled Path",
+        "Path 1",
     ]
 
 
@@ -764,7 +781,7 @@ def test_a_route_is_left_whole_by_the_arrangement():
         "Routes",
         "Route 001",
         "Main St-001",
-        "Untitled Path",
+        "Route 001",
         "Cameras",
         "CAM-001",
     ]
