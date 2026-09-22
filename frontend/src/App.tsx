@@ -31,7 +31,9 @@ import {
   buildAppNames,
   buildNames,
   countByType,
+  exportFileName,
   pad,
+  safeFileStem,
   seqInName,
   visibleSeq,
   withCustomId,
@@ -2023,14 +2025,6 @@ export default function App() {
     if (!pathMode) armMode("path");
   };
 
-  const knownTemplates = useMemo(() => {
-    if (!config) return new Set<string>();
-    return new Set([
-      config.defaultFilenameTemplate,
-      ...config.regions.map((r) => r.filenameTemplate),
-    ]);
-  }, [config]);
-
   const getMap = useCallback(() => mapInstanceRef.current, []);
   const handleMapReady = useCallback((map: google.maps.Map) => {
     mapInstanceRef.current = map;
@@ -3678,19 +3672,21 @@ export default function App() {
   // ── Region / filename ───────────────────────────────────────────────
   const changeRegion = (key: string) => {
     const next = config.regions.find((r) => r.key === key);
-    // v3 parity: switching region resets every pin's count-type selection,
-    // and swaps the filename template only if the user hasn't customized it.
-    // The reset is why the region travels with the pins in the undo document:
+    // v3 parity: switching region resets every pin's count-type selection.
+    // That reset is why the region travels with the pins in the undo document:
     // walking the count types back without it would leave the list holding one
     // region's settings while the panel names another.
+    //
+    // The output filename is deliberately left alone. Regions used to swap in a
+    // template of their own here, which meant a half-typed name could vanish on
+    // a change of region and an analyst met a different convention in each one.
+    // There is one template now (DEV-354), so there is nothing to swap: what is
+    // in the field is the analyst's, and it stays.
     commit(`switching to ${next?.label ?? key}`, (d) => ({
       ...d,
       pins: d.pins.map((p) => ({ ...p, atrSubtypeSelect: "" })),
       region: key,
     }));
-    setFileName((prev) =>
-      knownTemplates.has(prev) && next ? next.filenameTemplate : prev,
-    );
   };
 
   // ── Places: uploading, keeping, and letting go ──────────────────────
@@ -4849,8 +4845,12 @@ export default function App() {
     setGenerating(true);
     try {
       const blob = await generateKmz(request);
-      downloadBlob(blob, `${request.fileName}.${request.format}`);
-      setSuccessMessage(`✓ Saved as ${request.fileName}.${request.format} — ${describeExport(items)}`);
+      // The typed name with the chosen extension on it once, and nothing in it
+      // a filesystem would refuse — the same rule the backend names the
+      // attachment by, so the toast can promise the name the file actually has.
+      const saved = exportFileName(request.fileName, request.format);
+      downloadBlob(blob, saved);
+      setSuccessMessage(`✓ Saved as ${saved} — ${describeExport(items)}`);
       toast("success", `${request.format.toUpperCase()} generated and downloaded.`);
     } catch (err) {
       toast("error", `Generate failed: ${errText(err)}`);
@@ -4892,7 +4892,7 @@ export default function App() {
       toast("info", "Pick a region in the export step first — it decides how the pins are named.");
       return;
     }
-    const outName = node.label.replace(/[\\/:*?"<>|]+/g, " ").trim() || "Place";
+    const outName = safeFileStem(node.label, "Place");
     const scope = containerOfRow(node.id);
     if (scope) {
       const scoped = scopeContents(node.id, doc, placeDoc);
@@ -5221,9 +5221,7 @@ export default function App() {
                   successMessage={successMessage}
                   onRegionChange={changeRegion}
                   onFileNameChange={setFileName}
-                  onResetFileName={() =>
-                    regionInfo && setFileName(regionInfo.filenameTemplate)
-                  }
+                  onResetFileName={() => setFileName(config.defaultFilenameTemplate)}
                   onBulkApply={bulkApply}
                   onGenerate={() => void handleGenerate()}
                   scopes={scopeChoices}

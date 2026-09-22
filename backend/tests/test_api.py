@@ -109,7 +109,11 @@ def test_config_exposes_domain_constants(client):
     ]
     south = body["regions"][-1]
     assert south["allowSpeedToggle"] is True
-    assert south["filenameTemplate"].startswith("MAP_(Firm)")
+    # One filename convention, served once for the whole app. A region that
+    # carried a template of its own would be a second convention waiting to
+    # happen, so none of them has the field at all (DEV-354).
+    assert body["defaultFilenameTemplate"] == "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#"
+    assert all("filenameTemplate" not in r for r in body["regions"])
     assert len(body["otherPinPresets"]) == 8
     # The size of the square round a TMC pin, metres a side: the browser
     # builds the square from this number and nothing else.
@@ -293,6 +297,38 @@ def test_generate_endpoint_returns_plain_kml_when_asked(client):
     kml = response.content.decode("utf-8")
     assert kml.startswith("<?xml")
     assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
+
+
+@pytest.mark.parametrize("export_format", ["kmz", "kml"])
+def test_generate_names_the_download_after_the_output_filename(client, export_format):
+    """The name the analyst typed, filename-safe, with the extension once.
+
+    The template's (City/State) placeholder carries a slash, and so does a
+    location typed as "Austin/TX" — left in, the attachment names a folder that
+    isn't there. And a name already ending in an extension must not pick up a
+    second one, whichever format is being written.
+    """
+    payload = {
+        "pins": [{"lat": 40.6, "lon": -73.9, "origName": "A", "type": "TMC"}],
+        "region": "SOUTH_CENTRAL",
+        "fileName": f"MAP_Kimley_Acme_Austin/TX_2026-09-22_v2.{export_format}",
+        "exportFormat": export_format,
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    disposition = response.headers["content-disposition"]
+    assert disposition.endswith(f"MAP_Kimley_Acme_Austin-TX_2026-09-22_v2.{export_format}")
+    assert "%2F" not in disposition and "/" not in disposition.split("''")[-1]
+
+
+def test_generate_falls_back_when_the_output_filename_is_blank(client):
+    payload = {
+        "pins": [{"lat": 40.6, "lon": -73.9, "origName": "A", "type": "TMC"}],
+        "region": "SOUTH_CENTRAL",
+        "fileName": "   ",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.headers["content-disposition"].endswith("Output.kmz")
 
 
 def test_generate_kml_and_kmz_carry_the_same_document(client):

@@ -80,7 +80,6 @@ const CONFIG: AppConfig = {
       key: "ne",
       label: "Northeast",
       atrSubtypes: ["Class"],
-      filenameTemplate: "NE_Locations",
       hideAtrDuration: false,
       allowSpeedToggle: true,
     },
@@ -1873,8 +1872,10 @@ describe("places", () => {
       const sent = exportRequest();
       // The file is the document, so its pins sit at the top of it.
       expect(sent.pins.map((pin) => pin.container)).toEqual(["", ""]);
-      expect(sent.fileName).toBe("study.kmz");
-      await screen.findByText(/Saved as study\.kmz\.kmz — 2 TMC, 0 ATR/);
+      // Named after the row, and the row is a .kmz — so the extension the
+      // export puts on is the only one it ends up with (DEV-354).
+      expect(sent.fileName).toBe("study");
+      await screen.findByText(/Saved as study\.kmz — 2 TMC, 0 ATR/);
     });
 
     it("asks for a region before a row can be saved on its own", async () => {

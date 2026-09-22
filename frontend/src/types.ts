@@ -548,11 +548,14 @@ export interface MapIcon {
 /** Icon as returned by POST /api/parse (no client id yet). */
 export type ServerIcon = Omit<MapIcon, "id">;
 
+/** A region decides how pins are named and which count types they offer. It
+ *  deliberately carries no output filename template: that convention is one
+ *  and the same everywhere (AppConfig.defaultFilenameTemplate), so switching
+ *  region cannot introduce a second one. */
 export interface RegionInfo {
   key: string;
   label: string;
   atrSubtypes: string[];
-  filenameTemplate: string;
   hideAtrDuration: boolean;
   allowSpeedToggle: boolean;
 }
@@ -577,6 +580,9 @@ export interface AppConfig {
   version: string;
   googleMapsApiKey: string;
   defaultRegion: string;
+  /** The output filename every region starts from and resets to —
+   *  "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#". One template for the
+   *  whole app, which is why it hangs here and not off a region. */
   defaultFilenameTemplate: string;
   defaultOtherKey: string;
   otherPinPresets: OtherPreset[];

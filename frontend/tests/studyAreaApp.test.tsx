@@ -54,7 +54,6 @@ const CONFIG: AppConfig = {
       key: "ne",
       label: "Northeast",
       atrSubtypes: ["Class"],
-      filenameTemplate: "NE_Locations",
       hideAtrDuration: false,
       allowSpeedToggle: true,
     },
