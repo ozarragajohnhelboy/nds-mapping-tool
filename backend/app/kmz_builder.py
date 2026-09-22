@@ -29,9 +29,12 @@ export whose squares arrived as plain polygons — exports as a point alone.
 Standard KML ExtendedData is added to every point for complete editor
 recovery:
 - Fixed style block (TMC yellow pin, ATR red/green pins, and one style per
-  stock OTHER pushpin color) — always emitted in full, plus one style per
-  pushpin color carried in from an upload. The polygon style is added only
-  when there is a polygon to wear it.
+  stock OTHER pushpin color) — always emitted in full, plus the purple ATR pin
+  when an ATR pin wears it and one style per pushpin color carried in from an
+  upload. The polygon style is added only when there is a polygon to wear it.
+- An ATR pin wears the pushpin color it was given in the app — red, green or
+  purple (DEV-357), set from its study options or picked by hand — and the
+  export only writes it.
 - Every style hides its balloon, so Google Earth never surfaces the metadata
   as a clickable attribute table on the placemark.
 - Pins that came from an uploaded file stay in the folder that file had them
@@ -90,6 +93,7 @@ import zipfile
 from typing import Callable
 
 from .constants import (
+    ATR_PIN_STYLES,
     CAMERA_ICON_HOTSPOT,
     CAMERA_ICON_SCALE,
     CAMERA_ICON_URL,
@@ -145,6 +149,12 @@ PATH_STYLE_IDS = {color: f"mapPath-{color}" for color in KML_PATH_COLORS}
 # Placemark ids by pin type: tmc-pin-001, atr-pin-001, … numbered per type in
 # document order, whatever folder each pin ends up in.
 PIN_ID_PREFIX = {"TMC": "tmc-pin", "ATR": "atr-pin", "OTHER": "other-pin", "SOURCE": "source-pin"}
+
+# The ATR pin styles every file carries, whether it has ATR pins or not: the two
+# there were before an ATR pin could be purple (DEV-357). Purple is written only
+# when a pin wears it, so a document without one keeps exactly the style block
+# it has always had.
+ALWAYS_WRITTEN_ATR_COLORS = ("red", "grn")
 
 # What the export writes for the panel's checkbox. Only the unticked state is
 # written: visible is KML's default, and a file that said so on every placemark
@@ -574,10 +584,14 @@ def build_kml(
     # whatever its folder says for all of them, so a file whose folder had
     # been left plain "ATR" would have lost those words altogether.
     study_folders = study_folders or study_folder_names(pins)
+    atr_colors = {pin.atr_color_key for pin in pins if pin.type == "ATR"}
     styles = [
         _icon_style("tmcPin", "ylw"),
-        _icon_style("atrPinRed", "red"),
-        _icon_style("atrPinGreen", "grn"),
+        *(
+            _icon_style(style_id, color)
+            for color, style_id in ATR_PIN_STYLES.items()
+            if color in ALWAYS_WRITTEN_ATR_COLORS or color in atr_colors
+        ),
         *(_icon_style(f"otherPin-{p['key']}", p["key"]) for p in OTHER_PIN_PRESETS),
         # Only the colors actually carried in from an upload, so a project with
         # no unclassified pins produces exactly the style block it always has.
@@ -691,7 +705,7 @@ def build_kml(
                 pin_ids[index], name, f"#sourcePin-{_source_key(pin)}", pin
             )
         else:  # ATR
-            style = "#atrPinGreen" if pin.speed_request else "#atrPinRed"
+            style = f"#{ATR_PIN_STYLES[pin.atr_color_key]}"
             placemark = _point_placemark(pin_ids[index], name, style, pin)
         # This pin's study area, then any area drawn around it, follow it
         # immediately, so Google Earth lists them against the pin they belong

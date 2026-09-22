@@ -178,14 +178,17 @@ def test_study_options_are_appended_to_a_kept_client_name():
     assert atr_name(pin) == "Bon Air St Volume (Large)"
 
 
-def test_study_options_say_nothing_about_the_pin_s_color():
-    """speed_request turns the pin green; atr_speed writes a word in the name.
+def test_the_pin_s_color_says_nothing_about_its_name():
+    """atr_color_key picks the pushpin; the study options write the words.
 
-    Two different questions that happen to share a word, so neither may leak
-    into the other's answer.
+    Ticking Speed turns a pin green in the browser (DEV-357), but the two are
+    still different questions: a color picked by hand renames nothing, and a
+    green pin with nothing ticked is still plain ATR-001.
     """
-    assert atr_name(make("ATR", speed_request=True)) == "ATR-001"
+    assert atr_name(make("ATR", atr_color_key="grn")) == "ATR-001"
+    assert atr_name(make("ATR", atr_color_key="purple")) == "ATR-001"
     assert atr_name(make("ATR", atr_speed=True)) == "ATR-001 Speed"
+    assert atr_name(make("ATR", atr_speed=True, atr_color_key="purple")) == "ATR-001 Speed"
 
 
 # ── The ATR folder speaks for its pins (DEV-356) ────────────────────────────

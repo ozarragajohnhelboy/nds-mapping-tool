@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { PinPanel } from "./PinPanel";
 import { newPin, newRoute } from "../types";
-import type { AppConfig, LatLon, MapRoute, Pin, RegionInfo } from "../types";
+import type { AppConfig, LatLon, MapRoute, Pin } from "../types";
 
 const config: AppConfig = {
   version: "test",
@@ -21,13 +21,7 @@ const config: AppConfig = {
   regions: [],
 };
 
-const region: RegionInfo = {
-  key: "FL_SE",
-  label: "FL & SE",
-  allowSpeedToggle: false,
-};
-
-const at = (lat: number): LatLon => ({ lat, lon: -81.9 });
+const at =(lat: number): LatLon => ({ lat, lon: -81.9 });
 
 let counter = 0;
 const nextId = () => `pin-${counter++}`;
@@ -69,7 +63,6 @@ function panel(overrides: (map: Fixture) => Partial<PanelProps> = () => ({})) {
     icons: [],
     iconShapes: [],
     routes: [map.route],
-    region,
     config,
     highlightId: null,
     draggingId: null,
@@ -159,9 +152,13 @@ describe("PinPanel — a route's pins live in the route's card", () => {
     const details = within(document.getElementById(`route-stop-details-${first.id}`)!);
 
     // One click: the box is controlled by the pin, and these props never come
-    // back around with the patch applied.
+    // back around with the patch applied. A study option repaints the pin in
+    // the same patch (DEV-357) — Class alone is purple.
     await userEvent.click(details.getByRole("checkbox", { name: "Class" }));
-    expect(props.onPatchPin).toHaveBeenLastCalledWith(first.id, { atrClass: true });
+    expect(props.onPatchPin).toHaveBeenLastCalledWith(first.id, {
+      atrClass: true,
+      atrColorKey: "purple",
+    });
 
     await userEvent.click(details.getByRole("checkbox", { name: "More than 2 lanes" }));
     expect(props.onPatchPin).toHaveBeenLastCalledWith(first.id, { atrLarge: true });

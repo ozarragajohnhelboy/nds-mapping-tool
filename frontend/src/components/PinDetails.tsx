@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { ATR_STUDY_OPTIONS, withAtrOptions } from "../naming";
 import type { AtrOptionField } from "../naming";
-import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
+import { ATR_COLORS, atrColorForStudy, atrPinColor } from "../types";
+import type { OtherPreset, Pin, PinType } from "../types";
 import { IconPin } from "./icons";
 
 interface Props {
@@ -11,7 +12,6 @@ interface Props {
   /** The name it would carry under the app's own naming, offered as a one-click
    *  alternative to the name it was uploaded with. */
   appName: string;
-  region: RegionInfo | null;
   presets: OtherPreset[];
   defaultOtherKey: string;
   onPatch: (patch: Partial<Pin>) => void;
@@ -36,7 +36,6 @@ export function PinDetails({
   pin,
   name,
   appName,
-  region,
   presets,
   defaultOtherKey,
   onPatch,
@@ -58,13 +57,24 @@ export function PinDetails({
   // Tick or untick one of the ATR boxes. A pin wearing a typed name has that
   // name's option words rewritten in the same patch, so the box still shows up
   // in what the pin is called — renaming a counter must not be the thing that
-  // stops you correcting the study you named it for. One patch, so it is one
-  // undo press. See withAtrOptions for what is swapped and what is kept.
+  // stops you correcting the study you named it for. See withAtrOptions for
+  // what is swapped and what is kept.
+  //
+  // A study option also repaints the pin in the color its options now call
+  // for — Speed green, Volume red, Class purple (see atrColorForStudy) — over
+  // any color picked by hand before, since the box just clicked is the latest
+  // word on what the pin is. The lane count describes the road, not the count,
+  // and leaves the color alone. One patch either way, so it is one undo press.
   const patchAtrOption = (field: AtrOptionField, checked: boolean) => {
     const patch: Partial<Pin> = { [field]: checked };
     if (renamed) patch.nameOverride = withAtrOptions(pin, { [field]: checked });
+    if (field !== "atrLarge") {
+      patch.atrColorKey = atrColorForStudy({ ...pin, [field]: checked });
+    }
     onPatch(patch);
   };
+
+  const atrColor = atrPinColor(pin);
 
   return (
     <>
@@ -152,18 +162,36 @@ export function PinDetails({
             />
             <span>More than 2 lanes</span>
           </label>
-          {region && region.allowSpeedToggle && (
-            <label className={`speed-toggle ${pin.speedRequest ? "checked" : ""}`}>
-              <input
-                type="checkbox"
-                checked={pin.speedRequest}
-                onChange={(event) => onPatch({ speedRequest: event.target.checked })}
-              />
-              <span>
-                {pin.speedRequest ? "🟢 Green pin (speed requested)" : "🔴 Red pin (standard)"}
-              </span>
-            </label>
-          )}
+          {/* Every ATR pin, in every region (DEV-357), laid out like an OTHER
+              pin's. Ticking a study above picks the color for it; these are
+              for choosing another by hand, and change nothing but the pushpin
+              — not the name, not the study options. */}
+          <div className="extra-field atr-color-field">
+            <label>Pin color</label>
+            <div className="swatch-row" role="radiogroup" aria-label="Pin color">
+              {ATR_COLORS.map((color) => {
+                const study = ATR_STUDY_OPTIONS.find(({ field }) => field === color.study);
+                const selected = atrColor === color.key;
+                return (
+                  <button
+                    key={color.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    aria-label={color.label}
+                    className={`swatch ${selected ? "selected" : ""}`}
+                    style={{ background: color.hex }}
+                    title={study ? `${color.label} — the ${study.label} pin` : color.label}
+                    // Picking the color it already wears is not an edit, and
+                    // must not cost an undo press that changes nothing.
+                    onClick={() => {
+                      if (!selected) onPatch({ atrColorKey: color.key });
+                    }}
+                  />
+                );
+              })}
+            </div>
+          </div>
         </>
       )}
 

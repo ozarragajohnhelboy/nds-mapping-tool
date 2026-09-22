@@ -171,11 +171,15 @@ describe("buildNames — ATR study options", () => {
   });
 
   it("says nothing about the pin's color", () => {
-    // speedRequest turns the pin green; atrSpeed writes a word in the name.
-    // Two different questions that share a word, so neither may leak into the
-    // other's answer.
-    expect(atrName(pin({ type: "ATR", speedRequest: true }))).toBe("ATR-001");
+    // atrColorKey picks the pushpin; atrSpeed writes a word in the name. Ticking
+    // Speed turns a pin green (DEV-357), but a color picked by hand renames
+    // nothing, and a green pin with nothing ticked is still plain ATR-001.
+    expect(atrName(pin({ type: "ATR", atrColorKey: "grn" }))).toBe("ATR-001");
+    expect(atrName(pin({ type: "ATR", atrColorKey: "purple" }))).toBe("ATR-001");
     expect(atrName(pin({ type: "ATR", atrSpeed: true }))).toBe("ATR-001 Speed");
+    expect(atrName(pin({ type: "ATR", atrSpeed: true, atrColorKey: "purple" }))).toBe(
+      "ATR-001 Speed",
+    );
   });
 
   it("leaves the -NNN readable behind a '(Large)' tag", () => {

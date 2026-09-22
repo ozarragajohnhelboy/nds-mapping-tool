@@ -299,9 +299,9 @@ Everything the macro did, same rules, same output:
 - KMZ/KML upload (Point placemarks → pins; a file's own polygons, paths and cameras are kept and re-exported as they arrived — no study-area square is added to an uploaded pin; names kept as reference)
 - CSV bulk import (Street, City, State) with header detection, quoted commas, 200 ms geocode pacing, failure list
 - Google Maps view: search + autocomplete, add pin, draggable markers, click marker → jump to its card, auto-fit bounds, zoom cap for single pins
-- Pin types: **TMC** (yellow pin + 30 m × 30 m study-area square, duration, persons), **ATR** (red pin / green when "speed requested", region subtypes, custom duration), **OTHER** (8 stock pushpin colors)
+- Pin types: **TMC** (yellow pin + 30 m × 30 m study-area square, duration, persons), **ATR** (red, green or purple pin — see below — region subtypes, custom duration), **OTHER** (8 stock pushpin colors)
 - Custom label per pin (replaces the TMC/ATR/OTHER prefix; `-001` numbering per type always appended)
-- Regions: NoCal, SoCal, FL & SE, NE & Mid Atlantic, South Central — controlling ATR subtype presets, duration-field visibility, the speed toggle (South Central only) and the filename template (auto-swapped only if you haven't edited it)
+- Regions: NoCal, SoCal, FL & SE, NE & Mid Atlantic, South Central — controlling ATR subtype presets, duration-field visibility and the filename template (auto-swapped only if you haven't edited it)
 - Bulk "set all pins to one study" with color/label for OTHER
 - Clear pins, live name previews, generate & download `<name>.kmz`
 - First-visit name prompt + per-session usage log (Firebase → simple backend JSONL)
@@ -332,6 +332,14 @@ Everything the macro did, same rules, same output:
   Rows missing either cross street are skipped, as are the trailing blank rows
   a spreadsheet export leaves behind. The columns may sit in any order, but the
   file must name them: nothing here is read positionally.
+- **ATR pin colors in every region (DEV-357):** v3 had a red/green "speed
+  requested" toggle in South Central only. Every ATR pin now has a Pin color
+  of its own — red, green or purple — in every region. Ticking a study option
+  picks it (Speed → green, Volume → red, Class → purple; Speed wins over the
+  other two and Volume over Class, and nothing ticked is red), and the Pin
+  color swatches choose another by hand without touching the name or the
+  study options. The export writes the same pushpin; pins saved before this
+  keep the red or green they had.
 - **Per-pin delete** (v3 could only clear everything).
 - **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
 - Styled confirm dialogs and toasts instead of `window.confirm`; step-guided

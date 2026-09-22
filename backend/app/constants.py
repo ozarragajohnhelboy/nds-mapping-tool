@@ -88,15 +88,15 @@ DEFAULT_FILENAME_TEMPLATE = "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#"
 # naming.ATR_STUDY_OPTIONS), which is why nothing about ATR naming is stored
 # here any more.
 #
-# allow_speed_toggle: the red/green "speed requested" toggle is South Central
-# only. It is a convention about the pin's color, not its name, so it survives
-# as the one genuinely regional thing left on a region.
+# Nor its color. South Central used to be the one region with a red/green
+# "speed requested" toggle; DEV-357 gave every ATR pin in every region a color
+# of its own instead (ATR_PIN_STYLES below), so a region is now just a name.
 REGIONS = [
-    {"key": "NOCAL", "label": "NoCal", "allow_speed_toggle": False},
-    {"key": "SOCAL", "label": "SoCal", "allow_speed_toggle": False},
-    {"key": "FL_SE", "label": "FL & SE", "allow_speed_toggle": False},
-    {"key": "NE_MIDATL", "label": "NE & Mid Atlantic", "allow_speed_toggle": False},
-    {"key": "SOUTH_CENTRAL", "label": "South Central", "allow_speed_toggle": True},
+    {"key": "NOCAL", "label": "NoCal"},
+    {"key": "SOCAL", "label": "SoCal"},
+    {"key": "FL_SE", "label": "FL & SE"},
+    {"key": "NE_MIDATL", "label": "NE & Mid Atlantic"},
+    {"key": "SOUTH_CENTRAL", "label": "South Central"},
 ]
 
 REGION_KEYS = [r["key"] for r in REGIONS]
@@ -117,6 +117,23 @@ OTHER_PIN_PRESETS = [
 
 OTHER_PIN_KEYS = [p["key"] for p in OTHER_PIN_PRESETS]
 DEFAULT_OTHER_KEY = "purple"
+
+# ATR pins wear one of three stock pushpins, chosen per pin (DEV-357): green for
+# a count that collects Speed, red for Volume, purple for Classification. The
+# browser sets it from the study options as they are ticked — Speed wins over
+# the other two, because a speed count is set up differently in the field, and
+# Volume wins over Class — and the analyst can pick another by hand. Either way
+# the pin carries the key it ended up with, and this is the style each key is
+# exported under. The red and green ids are the ones every export has always
+# written, and the ones an older export's placemarks are read back by.
+ATR_PIN_STYLES = {
+    "red": "atrPinRed",
+    "grn": "atrPinGreen",
+    "purple": "atrPinPurple",
+}
+# What an ATR pin wears until somebody says otherwise: red, which is what every
+# ATR pin was before there was a choice.
+DEFAULT_ATR_COLOR = "red"
 
 # What an unclassified (SOURCE) pin draws with when its uploaded file used an
 # icon we can't place — Google Earth's own default pushpin.

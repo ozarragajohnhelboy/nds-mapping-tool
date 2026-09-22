@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
-import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
+import type { OtherPreset, Pin, PinType } from "../types";
 import { pinAccentHex } from "../types";
 import { PinDetails } from "./PinDetails";
 import { PricingDistanceRow } from "./PricingDistanceRow";
@@ -12,7 +12,6 @@ interface Props {
   /** The name this pin would carry under the app's own naming, offered as a
    *  one-click alternative to the name it was uploaded with. */
   appName: string;
-  region: RegionInfo | null;
   presets: OtherPreset[];
   defaultOtherKey: string;
   highlighted: boolean;
@@ -42,7 +41,6 @@ export function PinCard({
   pin,
   name,
   appName,
-  region,
   presets,
   defaultOtherKey,
   highlighted,
@@ -187,7 +185,6 @@ export function PinCard({
             pin={pin}
             name={name}
             appName={appName}
-            region={region}
             presets={presets}
             defaultOtherKey={defaultOtherKey}
             onPatch={onPatch}

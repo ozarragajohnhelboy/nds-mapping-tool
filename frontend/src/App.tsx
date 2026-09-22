@@ -118,6 +118,7 @@ import {
   preferAppNameForClassifiedImport,
   retypePin,
   TYPE_LABELS,
+  withAtrColor,
   withCameraClientId,
   withIconClientId,
   withClientId,
@@ -1476,7 +1477,9 @@ export default function App() {
             ...d,
             // Ids are stored, but a row written before they were will have
             // none — and a marker with no id can be neither keyed nor picked.
-            pins: [...d.pins, ...restored.pins.map(withRestoredId)],
+            // The server settles an ATR color a row written before colors
+            // existed lacks; settled here too, for an older server mid-deploy.
+            pins: [...d.pins, ...restored.pins.map((pin) => withAtrColor(withRestoredId(pin)))],
             polygons: [...d.polygons, ...restored.polygons.map(withRestoredId)],
             paths: [...d.paths, ...restored.paths.map(withRestoredId)],
             cameras: [...d.cameras, ...restored.cameras.map(withRestoredId)],
@@ -2821,7 +2824,7 @@ export default function App() {
     );
   };
 
-  // Parity with v3 updatePinType(): switching type resets the speed flag, and
+  // Parity with v3 updatePinType(): switching type resets the ATR color, and
   // the label / duration fields follow the new study instead of lingering. The
   // pin also joins the end of its new type's numbering and the list re-sorts.
   //
@@ -6031,7 +6034,6 @@ export default function App() {
           icons={icons}
           iconShapes={config.iconShapes}
           routes={routes}
-          region={regionInfo}
           config={config}
           highlightId={highlightId}
           draggingId={draggingPinId}

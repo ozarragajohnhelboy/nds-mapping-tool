@@ -31,7 +31,7 @@ def test_parse_sample_kmz_yields_11_source_pins_and_2_cameras(sample_input_kmz):
     assert len(pins) == 11
     assert skipped == 0
     assert all(p.type == "SOURCE" for p in pins)
-    assert all(p.persons == 1 and not p.speed_request for p in pins)
+    assert all(p.persons == 1 and p.atr_color_key == "red" for p in pins)
     assert pins[0].orig_name == "TMC-001"
     # The file's own folders, kept level for level — for the cameras too.
     assert pins[0].source_folder[-1] == "TMC"
@@ -143,10 +143,69 @@ def test_older_app_export_recovers_types_names_fields_and_color():
     assert pins[0].label == "RED"
     assert pins[0].tmc_duration == "21"
     assert pins[0].persons == 3
-    assert pins[1].speed_request is False
+    assert pins[1].atr_color_key == "red"
     assert pins[2].label == "DWY"
     assert pins[2].other_suffix == "212"
     assert pins[2].other_color_key == "purple"
+
+
+# ── ATR pin colors (DEV-357) ────────────────────────────────────────────────
+# An ATR pin is red, green or purple, and the color is the pin's own. Files and
+# rows written before that was a choice say only whether speed was requested —
+# the old South Central toggle, which turned the pin green — and each has to
+# open showing the color it was exported in.
+
+
+def atr_placemark(style: str, payload: dict | None = None) -> str:
+    """An app ATR placemark in the given style, with our metadata if given."""
+    metadata = (
+        f'<ExtendedData><Data name="ndsMappingToolPin"><value>{escape(json.dumps(payload))}'
+        "</value></Data></ExtendedData>"
+        if payload is not None
+        else ""
+    )
+    return (
+        f'<Placemark id="atr-pin-001"><name>ATR-001</name><styleUrl>#{style}</styleUrl>'
+        f"{metadata}<Point><coordinates>-73.2,40.2,0</coordinates></Point></Placemark>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("style", "color"),
+    [("atrPinRed", "red"), ("atrPinGreen", "grn"), ("atrPinPurple", "purple")],
+)
+def test_an_export_without_metadata_is_read_by_its_atr_style(style, color):
+    pins, *_ = parse_kml_text(KML_TEMPLATE.format(body=atr_placemark(style)))
+    assert pins[0].type == "ATR"
+    assert pins[0].atr_color_key == color
+
+
+@pytest.mark.parametrize("color", ["red", "grn", "purple"])
+def test_our_metadata_brings_back_the_color_the_pin_was_given(color):
+    """The metadata wins over the style, which is only how it was drawn."""
+    payload = {"type": "ATR", "origName": "ATR-001", "atrColorKey": color}
+    pins, *_ = parse_kml_text(KML_TEMPLATE.format(body=atr_placemark("atrPinRed", payload)))
+    assert pins[0].atr_color_key == color
+
+
+@pytest.mark.parametrize(("speed_request", "color"), [(True, "grn"), (False, "red")])
+def test_an_export_from_before_atr_colors_keeps_the_color_it_showed(speed_request, color):
+    """Its metadata says speedRequest, and nothing about a color."""
+    payload = {"type": "ATR", "origName": "ATR-001", "speedRequest": speed_request}
+    style = "atrPinGreen" if speed_request else "atrPinRed"
+    pins, *_ = parse_kml_text(KML_TEMPLATE.format(body=atr_placemark(style, payload)))
+    assert pins[0].atr_color_key == color
+    # Read once, on the way in: the pin carries a color from here on, and the
+    # old flag is not written back out.
+    assert "speedRequest" not in pins[0].model_dump(by_alias=True)
+
+
+def test_a_color_this_build_does_not_know_does_not_lose_the_pin():
+    """Settled like a missing one, rather than turning the whole pin away."""
+    payload = {"type": "ATR", "origName": "ATR-001", "atrColorKey": "teal", "atrVolume": True}
+    pins, *_ = parse_kml_text(KML_TEMPLATE.format(body=atr_placemark("atrPinRed", payload)))
+    assert pins[0].atr_color_key == "red"
+    assert pins[0].atr_volume is True
 
 
 # ── ATR names written before the study checkboxes (DEV-355) ─────────────────
