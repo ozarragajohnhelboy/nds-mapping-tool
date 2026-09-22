@@ -121,9 +121,21 @@ const ATR_COMBINATIONS: [Partial<Pin>, string][] = [
   ],
 ];
 
+/**
+ * This pin's name, with the ATR folder speaking for none of its options.
+ *
+ * The table above is the rule for what one pin's *own* name carries. A pin
+ * alone in the ATR folder has every option it is ticked for hoisted into the
+ * folder's name instead (DEV-356), so a second counter with nothing ticked
+ * stands beside it here: the two share nothing, the folder has nothing to say,
+ * and each pin carries its own words. The hoisting is tested in
+ * tests/studyFolders.test.ts.
+ */
+const atrName = (p: Pin) => buildNames([p, pin({ type: "ATR" })])[0];
+
 describe("buildNames — ATR study options", () => {
   it.each(ATR_COMBINATIONS)("names %o as '%s'", (ticked, expected) => {
-    expect(nameOf(pin({ type: "ATR", ...ticked }))).toBe(expected);
+    expect(atrName(pin({ type: "ATR", ...ticked }))).toBe(expected);
   });
 
   it("starts with nothing ticked, so a new pin is simply 'ATR-001'", () => {
@@ -141,12 +153,12 @@ describe("buildNames — ATR study options", () => {
     // The order is the rule's, not the analyst's — two counters doing the same
     // study have to produce the same name.
     expect(
-      nameOf(pin({ type: "ATR", atrSpeed: true, atrClass: true, atrVolume: true })),
+      atrName(pin({ type: "ATR", atrSpeed: true, atrClass: true, atrVolume: true })),
     ).toBe("ATR-001 Volume Class Speed");
   });
 
   it("brackets only '(Large)', and always puts it last", () => {
-    const name = nameOf(pin({ type: "ATR", atrClass: true, atrSpeed: true, atrLarge: true }));
+    const name = atrName(pin({ type: "ATR", atrClass: true, atrSpeed: true, atrLarge: true }));
     expect(name).toBe("ATR-001 Class Speed (Large)");
     expect(name.match(/\(/g)).toHaveLength(1);
     expect(name.endsWith("(Large)")).toBe(true);
@@ -154,7 +166,7 @@ describe("buildNames — ATR study options", () => {
 
   it("appends the options to a kept client name", () => {
     expect(
-      nameOf(pin({ type: "ATR", sourceName: "Bon Air St", atrVolume: true, atrLarge: true })),
+      atrName(pin({ type: "ATR", sourceName: "Bon Air St", atrVolume: true, atrLarge: true })),
     ).toBe("Bon Air St Volume (Large)");
   });
 
@@ -162,16 +174,16 @@ describe("buildNames — ATR study options", () => {
     // speedRequest turns the pin green; atrSpeed writes a word in the name.
     // Two different questions that share a word, so neither may leak into the
     // other's answer.
-    expect(nameOf(pin({ type: "ATR", speedRequest: true }))).toBe("ATR-001");
-    expect(nameOf(pin({ type: "ATR", atrSpeed: true }))).toBe("ATR-001 Speed");
+    expect(atrName(pin({ type: "ATR", speedRequest: true }))).toBe("ATR-001");
+    expect(atrName(pin({ type: "ATR", atrSpeed: true }))).toBe("ATR-001 Speed");
   });
 
   it("leaves the -NNN readable behind a '(Large)' tag", () => {
     // seqInName steps over bracketed tags, which is what moves a pin when its
     // number is retyped. "(Large)" has to be stepped over like "(2 PERSON)".
     const p = pin({ type: "ATR", atrVolume: true, atrLarge: true, seq: 12 });
-    expect(nameOf(p)).toBe("ATR-012 Volume (Large)");
-    expect(visibleSeq(p, nameOf(p))).toBe(12);
+    expect(atrName(p)).toBe("ATR-012 Volume (Large)");
+    expect(visibleSeq(p, atrName(p))).toBe(12);
   });
 });
 
@@ -360,7 +372,7 @@ describe("pins uploaded from a client's file", () => {
     expect(nameOf(client({ type: "TMC", tmcDuration: "6HR", persons: 2 }))).toBe(
       "W 9th St 6HR (2 PERSON)",
     );
-    expect(nameOf(client({ type: "ATR", atrVolume: true, atrClass: true }))).toBe(
+    expect(atrName(client({ type: "ATR", atrVolume: true, atrClass: true }))).toBe(
       "W 9th St Volume Class",
     );
     expect(nameOf(client({ type: "OTHER", otherSuffix: "212" }))).toBe("W 9th St-212");
@@ -476,7 +488,7 @@ describe("buildNames — a client's Custom ID", () => {
       atrClass: true,
       atrLarge: true,
     });
-    expect(nameOf(p)).toBe("ATR-001 821007 Volume Class (Large)");
+    expect(atrName(p)).toBe("ATR-001 821007 Volume Class (Large)");
   });
 
   it("comes before a TMC's duration and person count", () => {
@@ -595,8 +607,8 @@ describe("visibleSeq — a client's id is never the pin's position", () => {
 describe("a bare Custom ID is never read as the pin's number", () => {
   it("reads past a hyphenated id sitting after the app's number", () => {
     const p = pin({ type: "ATR", customId: "ABC-12345", atrVolume: true, atrLarge: true });
-    expect(nameOf(p)).toBe("ATR-001 ABC-12345 Volume (Large)");
-    expect(visibleSeq(p, nameOf(p))).toBe(1);
+    expect(atrName(p)).toBe("ATR-001 ABC-12345 Volume (Large)");
+    expect(visibleSeq(p, atrName(p))).toBe(1);
   });
 
   it("declines a client-named pin whose id is the only number in the name", () => {

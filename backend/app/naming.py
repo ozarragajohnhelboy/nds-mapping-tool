@@ -22,7 +22,10 @@ Rules (unchanged from v3, plus the v4 name override):
   list rewrites the "-001" and leaves the id where it is.
 - TMC: optional free-text duration, then "(N PERSON)" when persons > 1.
 - ATR: the ticked study options, always written "Volume Class Speed" in that
-  order, then "(Large)" when the site has more than 2 lanes.
+  order, then "(Large)" when the site has more than 2 lanes — minus whatever
+  the ATR folder already says for every pin in it (DEV-356). Four counters all
+  doing Volume and Class sit in a folder called "ATR (Volume Class)" and are
+  named ATR-001 to ATR-004; the one also doing Speed is "ATR-004 Speed".
 - OTHER: prefix + an optional suffix override (automatic counter when blank).
 
 DEV-355 replaced the v3 ATR rule — a free-text duration substituted into a
@@ -35,6 +38,7 @@ NOTE: frontend/src/naming.ts mirrors this logic for the live preview.
 Keep both in sync.
 """
 import re
+from collections.abc import Mapping, Sequence
 
 from .models import Pin
 
@@ -93,27 +97,31 @@ def visible_seq(p: Pin, name: str) -> int | None:
     return seq_in_name(name)
 
 
-def atr_study_options(p: Pin) -> list[str]:
+def atr_study_options(p: Pin, hoisted: Sequence[str] = ()) -> list[str]:
     """The words an ATR pin's ticked study options contribute, in fixed order.
 
     Empty for a pin with nothing ticked, which is what leaves its name as the
-    bare "ATR-001". Mirrors atrStudyOptions() in frontend/src/naming.ts.
+    bare "ATR-001". `hoisted` are the option fields the pin's *folder* has
+    already said (see shared_atr_options) and which the pin therefore does not
+    repeat. Mirrors atrStudyOptions() in frontend/src/naming.ts.
     """
-    return [word for field, word in ATR_STUDY_OPTIONS if getattr(p, field)]
+    return [word for field, word in ATR_STUDY_OPTIONS if getattr(p, field) and field not in hoisted]
 
 
-def atr_option_words(p: Pin) -> list[str]:
+def atr_option_words(p: Pin, hoisted: Sequence[str] = ()) -> list[str]:
     """Every word the four checkboxes contribute, in the order a name writes them.
 
     "(Large)" is one of them and always the last: it is written differently — in
-    brackets — but it is put on and taken off exactly as the other three are.
-    Mirrors atrOptionWords() in frontend/src/naming.ts.
+    brackets — but it is put on and taken off exactly as the other three are. It
+    is never hoisted into a folder name: it describes the road rather than the
+    count, so it stays on the one location it is true of. Mirrors
+    atrOptionWords() in frontend/src/naming.ts.
     """
-    words = atr_study_options(p)
+    words = atr_study_options(p, hoisted)
     return [*words, ATR_LARGE_SUFFIX] if p.atr_large else words
 
 
-def atr_options_tail(p: Pin) -> str:
+def atr_options_tail(p: Pin, hoisted: Sequence[str] = ()) -> str:
     """Everything the four checkboxes add to a name, leading space and all.
 
     " Volume Class Speed (Large)", down to "" when nothing is ticked. Its
@@ -121,13 +129,88 @@ def atr_options_tail(p: Pin) -> str:
     automatic name and to bring a typed one up to date when a box is ticked —
     so it lives here as one function too, and the two stay comparable.
     """
-    words = atr_option_words(p)
+    words = atr_option_words(p, hoisted)
     return f" {' '.join(words)}" if words else ""
+
+
+# ── Study folders ───────────────────────────────────────────────────────────
+# The three folders the export files the app's own pins into. Their names are
+# the analyst's — see study_folder_name — and the ATR folder's says what every
+# counter in it is measuring, so the pins inside only have to say how they
+# differ. NOTE: frontend/src/naming.ts mirrors this section; keep both in sync.
+
+#: The folders the app files its own pins into, in the order the export writes
+#: them. A folder's place in the arrangement is this key whatever it is called,
+#: so renaming one does not make it a different folder.
+STUDY_FOLDER_TYPES: tuple[str, ...] = ("TMC", "ATR", "OTHER")
+
+
+def in_study_folder(p: Pin) -> bool:
+    """Whether the export files this pin into its type's folder.
+
+    False for an unclassified pin, one that came up inside a folder of the
+    client's own, and one the analyst dragged to the top of a container — none
+    of which are under a study folder, so none can have their options spoken
+    for by one. The same test _folder_path makes in kmz_builder, from the pin
+    alone. Mirrors inStudyFolder() in frontend/src/naming.ts.
+    """
+    if p.type == "SOURCE" or p.manual_placement:
+        return False
+    return all(not part.strip() for part in p.source_folder)
+
+
+def shared_atr_options(pins: list[Pin]) -> list[str]:
+    """The study option fields every ATR pin in the ATR folder is ticked for.
+
+    What the folder can say once instead of every pin saying it: four counters
+    all doing Volume and Class sit in "ATR (Volume Class)" as ATR-001 to
+    ATR-004, and the one also doing Speed is "ATR-004 Speed". An intersection,
+    so it empties the moment one counter differs and that word goes back onto
+    the pins. Mirrors sharedAtrOptions() in frontend/src/naming.ts.
+    """
+    filed = [p for p in pins if p.type == "ATR" and in_study_folder(p)]
+    if not filed:
+        return []
+    return [field for field, _ in ATR_STUDY_OPTIONS if all(getattr(p, field) for p in filed)]
+
+
+def study_folder_name(
+    pins: list[Pin], folder_type: str, names: Mapping[str, str] | None = None
+) -> str:
+    """What one study folder is called: the analyst's name for it, or the app's.
+
+    The app's is the bare type name, except for ATR, which adds what its pins
+    have in common — "ATR (Volume Class)" — so a client opening the file reads
+    what the counts collect without opening a placemark. A name the analyst
+    typed replaces it outright and stops it moving. Mirrors studyFolderName()
+    in frontend/src/naming.ts.
+    """
+    typed = ((names or {}).get(folder_type) or "").strip()
+    if typed:
+        return typed
+    if folder_type != "ATR":
+        return folder_type
+    shared = shared_atr_options(pins)
+    if not shared:
+        return folder_type
+    words = [word for field, word in ATR_STUDY_OPTIONS if field in shared]
+    return f"{folder_type} ({' '.join(words)})"
+
+
+def study_folder_names(
+    pins: list[Pin], names: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """All three folder names at once — what the export writes and what the
+    Places panel draws, from one rule so they cannot disagree."""
+    return {kind: study_folder_name(pins, kind, names) for kind in STUDY_FOLDER_TYPES}
 
 
 def build_names(pins: list[Pin]) -> list[str]:
     """Final KML names for every pin, numbered within each type group."""
     counters = {"TMC": 0, "ATR": 0, "OTHER": 0, "SOURCE": 0}
+    # Over the whole list, once: what the ATR folder says for all of them is
+    # what none of them has to repeat.
+    hoisted = shared_atr_options(pins)
     names: list[str] = []
     for pin in pins:
         # Every pin takes its place in the run, the ones carrying a client's own
@@ -135,7 +218,7 @@ def build_names(pins: list[Pin]) -> list[str]:
         # the number, so three imported as 821007, 821014, 821017 are still
         # ATR-001, ATR-002, ATR-003.
         counters[pin.type] += 1
-        names.append(_name_for(pin, counters[pin.type]))
+        names.append(_name_for(pin, counters[pin.type], hoisted))
     return names
 
 
@@ -183,7 +266,7 @@ def _tagged_override(name: str, p: Pin) -> str:
     return f"{name} {custom_id}"
 
 
-def _name_for(p: Pin, n: int) -> str:
+def _name_for(p: Pin, n: int, hoisted: Sequence[str] = ()) -> str:
     # A full-name override, when set, is the exact exported name — but the
     # client's own id is not part of the name being chosen, so it rides along.
     override = p.name_override.strip()
@@ -222,7 +305,11 @@ def _name_for(p: Pin, n: int) -> str:
     # ATR: the ticked study options in their fixed order, then "(Large)" for a
     # site of more than 2 lanes. Nothing ticked leaves the stem as it stands, so
     # a pin nobody has said anything about exports as plain "ATR-001".
-    return name + atr_options_tail(p)
+    #
+    # Minus whatever the ATR folder already says, for a pin filed in it — the
+    # difference is the only part worth reading twice. A pin in a client's own
+    # folder is under no such heading and keeps every word.
+    return name + atr_options_tail(p, hoisted if in_study_folder(p) else ())
 
 
 # ── Output filename ─────────────────────────────────────────────────────────

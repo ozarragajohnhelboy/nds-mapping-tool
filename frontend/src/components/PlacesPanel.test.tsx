@@ -712,11 +712,12 @@ describe("renaming a row", () => {
     render(<Harness files={[opened("a.kmz")]} />);
     await expand("TMC");
 
-    // A generated folder can be moved; its generated name cannot be edited. Every row
-    // the file has a shape for offers "Save place as…", Earth's own entry.
+    // A study folder is renamed like any other row — the analyst's name for
+    // the work in it (DEV-356). Every row the file has a shape for offers
+    // "Save place as…", Earth's own entry.
     const expected: [HTMLElement, string[]][] = [
       [pick("TMC-001"), ["Go to", "Save place as…", "Rename", "New folder", "Move to…", "Delete"]],
-      [row("TMC"), ["Go to", "Save place as…", "New folder", "Move to…", "Delete"]],
+      [row("TMC"), ["Go to", "Save place as…", "Rename", "New folder", "Move to…", "Delete"]],
       [row("a.kmz"), ["Go to", "Save place as…", "Rename", "New folder", "Move to…", "Close"]],
     ];
     for (const [target, items] of expected) {
@@ -826,11 +827,25 @@ describe("renaming a row", () => {
     noField();
   });
 
-  it("offers no Rename on a folder of the arrangement — the file names it", async () => {
+  it("offers Rename on a study folder, and none on a client's own — the file names that one", async () => {
     const first = { ...newPin(1, 2, "First St", "ylw"), seq: 1 };
     const second = { ...newPin(1, 2, "Second St", "ylw"), seq: 2 };
-    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second] }} />);
+    // A pin that came up inside a folder of the client's own, which the
+    // export rebuilds under their name and nobody here gets to retype.
+    const theirs = {
+      ...newPin(1, 2, "North Rd", "ylw"),
+      type: "SOURCE" as const,
+      sourceName: "North Rd",
+      sourceFolder: ["Points"],
+    };
+    render(<Harness doc={{ ...EMPTY_PLACE_DOC, pins: [first, second, theirs] }} />);
+
     fireEvent.contextMenu(row("TMC"), { clientX: 40, clientY: 40 });
+    expect(screen.getByRole("menuitem", { name: "Rename" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+
+    fireEvent.contextMenu(row("Points"), { clientX: 40, clientY: 40 });
     expect(screen.queryByRole("menuitem", { name: "Rename" })).not.toBeInTheDocument();
     // The count stays on the row, as on any folder.
     expect(row("TMC").textContent).toContain("(2)");

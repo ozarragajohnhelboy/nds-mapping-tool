@@ -273,8 +273,33 @@ def test_generate_endpoint_returns_kmz(client):
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         kml = archive.read("doc.kml").decode("utf-8")
     assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
-    assert "<name>ATR-001 Volume Class</name>" in kml
+    # The one counter in the file is doing Volume and Class, so its folder says
+    # so and the pin does not have to (DEV-356). A caller that sends no folder
+    # names — as this payload does — gets them worked out here, so the words
+    # are never lost between the two.
+    assert "<name>ATR (Volume Class)</name>" in kml
+    assert "<name>ATR-001</name>" in kml
     assert "#atrPinGreen" in kml
+
+
+def test_generate_endpoint_carries_the_study_folder_names_through(client):
+    """What the analyst called the ATR folder in Places is what the file says
+    — resolved in the browser over the whole document, since this request may
+    be one folder of it (DEV-356)."""
+    payload = {
+        "pins": [
+            {"lat": 40.6, "lon": -73.9, "origName": "A", "type": "ATR",
+             "nameOverride": "ATR-001", "atrVolume": True, "atrClass": True},
+        ],
+        "studyFolders": {"ATR": "ATR (48 Hr Volume Class)"},
+        "region": "SOUTH_CENTRAL",
+        "fileName": "My Map",
+        "exportFormat": "kml",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    assert "<Folder><name>ATR (48 Hr Volume Class)</name>" in response.text
+    assert "<Folder><name>ATR</name>" not in response.text
 
 
 def test_generate_endpoint_returns_plain_kml_when_asked(client):

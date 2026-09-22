@@ -144,7 +144,8 @@ import { arrange } from "./arrangement";
 import type { ArrangedFolderRole, ArrangedRow, Arrangement, ExportedKind } from "./arrangement";
 import { ancestorsOf, findNode, isLayerOn } from "./layers";
 import type { LayerNode, LayerState } from "./layers";
-import { buildNames } from "./naming";
+import { STUDY_FOLDER_TYPES, buildNames, studyFolderNames } from "./naming";
+import type { StudyFolderNames, StudyFolderType } from "./naming";
 import { orderedPins, panelEntries } from "./panelOrder";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
@@ -249,12 +250,19 @@ export interface PlaceShelf {
    *  heading, and what was made with nothing picked, which is where new work
    *  lands (see newItemDestination). */
   looseTemporary: string[];
+  /** The analyst's own names for the TMC, ATR and OTHER folders. Here rather
+   *  than on a folder row because those folders are not rows of the shelf at
+   *  all — the arrangement makes one wherever a type's pins are filed — so the
+   *  name belongs to the document, and every ATR folder in it reads the same.
+   *  Absent, or empty for a type, is the folder the app names itself. */
+  studyFolders?: StudyFolderNames;
 }
 
 export const EMPTY_SHELF: PlaceShelf = {
   files: [],
   folders: [],
   looseTemporary: [],
+  studyFolders: {},
 };
 
 /** Anything in the document that a file can have brought. */
@@ -482,6 +490,23 @@ export function placeGroupOfNode(
 export function isArrangedRow(nodeId: string): boolean {
   const node = parseNode(nodeId);
   return node?.type === "arrangement" || node?.type === "group";
+}
+
+/**
+ * The study type behind a row id, for one of the app's own TMC, ATR and OTHER
+ * folders — null for every other row, a client's folder of the same name
+ * included.
+ *
+ * Read off the row's path rather than its label, which is the whole point of
+ * keeping the path the type: a folder renamed "ATR (48 Hr Volume Class Speed)"
+ * is still the row the ATR pins are filed in, and renaming it again has to
+ * reach the same name.
+ */
+export function studyFolderOfNode(nodeId: string): StudyFolderType | null {
+  const node = parseNode(nodeId);
+  if (node?.type !== "arrangement" || node.role !== "type" || node.path.length !== 1) return null;
+  const type = node.path[0] as StudyFolderType;
+  return STUDY_FOLDER_TYPES.includes(type) ? type : null;
 }
 
 /** The folder behind a folder's own row id, or null for any other row. */
@@ -791,6 +816,11 @@ function arrangeHeading(
       ...items,
       names: items.pins.map((pin) => pinName.get(pin.id) ?? pin.origName),
       containerOf: (id) => containerRowId(containerOf(id)),
+      // From the whole document, not this heading's share of it: the ATR
+      // folder's name says what the document's counters have in common, and
+      // it is the same name under both headings for the same reason the pin
+      // numbers are one run across the map.
+      studyFolders: studyFolderNames(doc.pins, shelf.studyFolders),
     }),
   };
 }
@@ -829,8 +859,11 @@ const itemRowCount = (nodes: LayerNode[]): number =>
  * is written in.
  *
  * Every item, file and analyst's folder can be renamed in place
- * (`renamable`); the arrangement's own folders cannot, since the file names
- * them. The headings themselves can be picked, since a picked heading is
+ * (`renamable`), and so can the three study folders — TMC, ATR and OTHER —
+ * whose names are the analyst's to choose and are carried into the file (see
+ * naming.studyFolderName). The rest of the arrangement's folders cannot: a
+ * client's own is named by their file, and a trailing one by what it holds.
+ * The headings themselves can be picked, since a picked heading is
  * where a new folder goes — Earth's rule, see `folderPlacement` — and their
  * checkboxes still switch the whole branch.
  */
@@ -893,6 +926,10 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
         return itemRow(owner.get(item.id) ?? HEADING.mine, row.kind, item, row.children.map(toNode));
       }
       const children = row.children.map(toNode);
+      // The study type a type folder stands for — its place in the
+      // arrangement, which a rename leaves alone, so the row keeps its id and
+      // with it its checkbox and whether it is rolled up.
+      const study = row.role === "type" ? (row.path[0] as StudyFolderType) : null;
       return {
         id: placeArrangementId(container, row.role, row.path),
         label: row.name,
@@ -903,12 +940,15 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
         deletable: true,
         exportable: true,
         draggable: true,
-        hint:
-          row.role === "type"
-            ? `${row.name} pins, as the file files them`
-            : row.role === "trailing"
-              ? `What paired with no pin — filed here, as the file files it`
-              : `The folder this arrived in, as the file rebuilds it`,
+        // The three study folders can be typed over — the analyst's name for
+        // the work in them, carried into the file. The client's own folders
+        // and the trailing ones cannot: the file names those.
+        ...(study ? { renamable: true } : {}),
+        hint: study
+          ? `${study} pins, as the file files them. Rename it to say what they collect — "${study}" alone goes back to the name the app keeps up to date.`
+          : row.role === "trailing"
+            ? `What paired with no pin — filed here, as the file files it`
+            : `The folder this arrived in, as the file rebuilds it`,
         children,
       };
     };

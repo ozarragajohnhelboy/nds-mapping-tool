@@ -31,8 +31,11 @@
  *   1. Uploaded pins go back into the folder they arrived in, nested as it
  *      was, in the order the folders were first met; an uploaded pin with no
  *      folder sits at the top of its container, ahead of every folder. Pins
- *      made here go into TMC, ATR and OTHER folders, in that order, after any
- *      uploaded folders. A type with no pins gets no folder.
+ *      made here go into the TMC, ATR and OTHER folders, in that order, after
+ *      any uploaded folders. A type with no pins gets no folder. Those three
+ *      are named by `studyFolders` — the analyst's name for one, or the app's
+ *      (see naming.studyFolderName) — while their place in the arrangement
+ *      stays the study type, so a rename is a new label and not a new folder.
  *   2. Each pin is followed by its study area (the square linked to it by
  *      `pinId`, paired by that link however it has been resized), then the
  *      areas that enclose it (an area goes to the first pin, in list order,
@@ -52,7 +55,8 @@
  *      Icons (every icon placed here).
  */
 import { flatDistance, pointInRing } from "./geometry";
-import { seqInName, visibleSeq } from "./naming";
+import { STUDY_FOLDER_TYPES, seqInName, visibleSeq } from "./naming";
+import type { StudyFolderType } from "./naming";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, Pin } from "./types";
 
 /** The kinds of thing the export writes. Routes are not among them. */
@@ -71,12 +75,16 @@ export type ArrangedFolderRole = "client" | "type" | "trailing";
 export type ArrangedRow =
   | {
       type: "folder";
+      /** What the folder is called in the file and in the panel. For a type
+       *  folder this is the analyst's name for it when they have given one,
+       *  so it is not always the last of `path`. */
       name: string;
       role: ArrangedFolderRole;
       /** The folder's place in the arrangement: its name under those of the
        *  folders over it, for a client's nested folders — what tells one
        *  "North" from another in a row id. A type or trailing folder's is
-       *  its name alone. */
+       *  its type key alone ("ATR"), which a rename leaves alone: the row
+       *  keeps its id, and with it its checkbox and whether it is rolled up. */
       path: string[];
       children: ArrangedRow[];
     }
@@ -96,6 +104,11 @@ export interface ArrangementInput {
   /** Which container each item is filed in, by item id — any key the caller
    *  likes, so long as items in one container share it. */
   containerOf: (id: string) => string;
+  /** What each of the app's own type folders is called — see
+   *  naming.studyFolderNames, which resolves the analyst's name for one
+   *  against the app's. Left out, each is called after its type, which is
+   *  what a document nobody has renamed anything in gets. */
+  studyFolders?: Partial<Record<StudyFolderType, string>>;
 }
 
 /** The arrangement of a document: each container's rows, and who follows
@@ -254,6 +267,13 @@ function folderPath(pin: Pin): string[] | null {
 const keyOf = (parts: readonly string[]): string => JSON.stringify(parts);
 const partsOf = (key: string): string[] => JSON.parse(key) as string[];
 
+/** A key's path and every path above it, outermost last — the levels a folder
+ *  brings into being by existing. */
+const prefixesOf = (key: string): string[][] => {
+  const parts = partsOf(key);
+  return parts.map((_, depth) => parts.slice(0, depth + 1));
+};
+
 /**
  * Render an ordered {folder path → rows} map as nested folders.
  *
@@ -262,10 +282,15 @@ const partsOf = (key: string): string[] => JSON.parse(key) as string[];
  * what makes one ordered pass enough to emit the tree. Rows filed at the
  * container's own level come first, above the folders — the order Google
  * Earth reads a file in.
+ *
+ * `folderOf` answers for a level: what it is called and whose it is. A folder
+ * is normally called the last part of its path, but a renamed type folder is
+ * not — which is exactly why the name is asked for rather than read off the
+ * key, and why renaming one cannot move it.
  */
 function renderFolders(
   chunks: Map<string, ArrangedRow[]>,
-  roleOf: (key: string) => ArrangedFolderRole,
+  folderOf: (key: string, parts: string[]) => { name: string; role: ArrangedFolderRole },
 ): ArrangedRow[] {
   const tree = new Map<string, ArrangedRow[]>();
   for (const [key, body] of chunks) {
@@ -284,8 +309,7 @@ function renderFolders(
       if (parts.slice(0, -1).some((part, i) => part !== parent[i])) continue;
       out.push({
         type: "folder",
-        name: parts[parts.length - 1],
-        role: roleOf(key),
+        ...folderOf(key, parts),
         path: parts,
         children: [...body, ...render(parts)],
       });
@@ -295,7 +319,10 @@ function renderFolders(
   return [...(tree.get(keyOf([])) ?? []), ...render([])];
 }
 
-const TYPE_FOLDERS = ["TMC", "ATR", "OTHER"] as const;
+/** The app's own folders, in the order the export writes them. Their keys are
+ *  the study types, and stay the study types however they are renamed — see
+ *  naming.STUDY_FOLDER_TYPES. */
+const TYPE_FOLDERS = STUDY_FOLDER_TYPES;
 
 /**
  * One container's rows: the pins filed in it, each already carrying whatever
@@ -323,7 +350,10 @@ function fileContainer(
   const uploaded = new Map<string, ArrangedRow[]>();
   const clientKeys = new Set<string>();
   const file = (key: string, rows: ArrangedRow[], client: boolean) => {
-    if (client) clientKeys.add(key);
+    // Every level of a client's path, not just its last: a file with a
+    // "ATR/North" folder in it brings an "ATR" of its own, and that folder is
+    // theirs — it must not take the name the analyst gave the app's.
+    if (client) for (const parts of prefixesOf(key)) clientKeys.add(keyOf(parts));
     uploaded.set(key, [...(uploaded.get(key) ?? []), ...rows]);
   };
   const folders: Record<(typeof TYPE_FOLDERS)[number], ArrangedRow[]> = {
@@ -385,9 +415,17 @@ function fileContainer(
   for (const index of polygonIndexes) {
     if (polygons[index].manualPlacement) file(keyOf([]), [item("polygons", index)], true);
   }
-  const rows = renderFolders(uploaded, (key) =>
-    !clientKeys.has(key) && TYPE_FOLDERS.some((name) => keyOf([name]) === key) ? "type" : "client",
-  );
+  // A type folder is the app's unless a client's own folder claimed the same
+  // name, in which case the two are one folder and it is theirs — which is
+  // also what keeps the analyst's name for the app's folder off it.
+  const typeOf = (key: string): (typeof TYPE_FOLDERS)[number] | null =>
+    clientKeys.has(key) ? null : (TYPE_FOLDERS.find((name) => keyOf([name]) === key) ?? null);
+  const rows = renderFolders(uploaded, (key, parts) => {
+    const type = typeOf(key);
+    return type === null
+      ? { name: parts[parts.length - 1], role: "client" as const }
+      : { name: input.studyFolders?.[type] ?? type, role: "type" as const };
+  });
   const trailing = (name: string, children: ArrangedRow[]): ArrangedRow[] =>
     children.length > 0 ? [{ type: "folder", name, role: "trailing", path: [name], children }] : [];
   return [

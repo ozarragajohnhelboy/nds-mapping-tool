@@ -318,6 +318,31 @@ def test_a_document_saved_when_groups_could_be_renamed_still_loads(client, store
     assert document["folders"] == []
 
 
+def test_the_study_folder_names_are_kept_with_the_document(client):
+    """The one field here that is not scoped to My Places: those folders belong
+    to the document, and this row is the only place their names are kept
+    (DEV-356)."""
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [a_pin(id="p1")],
+            "studyFolders": {"ATR": "ATR (48 Hr Volume Class Speed)"},
+        },
+    )
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["studyFolders"] == {"ATR": "ATR (48 Hr Volume Class Speed)"}
+
+
+def test_a_document_saved_before_study_folders_could_be_renamed_still_loads(client, store):
+    """No names kept means every study folder is called after its type, which
+    is exactly what an empty map means."""
+    store.rows["nds-26013"] = {"pins": [a_pin(id="p1")]}
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["studyFolders"] == {}
+
+
 def test_routes_are_kept_now(client):
     """A route list is a file in the panel like any other. Keeping its row while
     losing the routes under it would leave a folder over nothing."""

@@ -82,6 +82,7 @@ def test_the_fixture_document_is_arranged_as_the_panel_draws_it():
         request.paths,
         request.icons,
         request.nodes,
+        request.study_folders,
     )
     expected = json.loads((DATA / "arrangement_expected.json").read_text(encoding="utf-8"))
     assert kml_tree(kml) == expected
@@ -98,6 +99,7 @@ def test_placemark_ids_are_numbered_over_the_whole_document_not_per_folder():
         request.paths,
         request.icons,
         request.nodes,
+        request.study_folders,
     )
     assert '<Placemark id="tmc-pin-001"><name>TMC-001</name>' in kml
     assert '<Placemark id="tmc-pin-002"><name>TMC-002</name>' in kml

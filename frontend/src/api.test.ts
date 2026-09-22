@@ -154,6 +154,10 @@ describe("fetchReferenceLayer", () => {
 });
 
 describe("generateKmz", () => {
+  /** The study folders as a document nobody has renamed anything in has them
+   *  — what App works out from the pins (see naming.studyFolderNames). */
+  const STUDY_FOLDERS = { TMC: "TMC", ATR: "ATR", OTHER: "OTHER" } as const;
+
   it("sends explicit placement for every kind of exported item", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
     const moved = <T,>(item: T) => ({ ...item, manualPlacement: true, manualParentPinId: "chosen-pin", container: "file", visible: true });
@@ -164,6 +168,7 @@ describe("generateKmz", () => {
       cameras: [moved(newCamera(1, 2, "CAM-001"))],
       icons: [moved(newIcon(1, 2, "Car", "car", "blue"))],
       nodes: [{ key: "file", name: "File", parent: "" }],
+      studyFolders: STUDY_FOLDERS,
       region: "NOCAL", fileName: "test", format: "kml",
     });
     const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
@@ -194,6 +199,7 @@ describe("generateKmz", () => {
       cameras: [],
       icons: [],
       nodes: [],
+      studyFolders: STUDY_FOLDERS,
       region: "NOCAL",
       fileName: "test",
       format: "kmz",
@@ -230,6 +236,7 @@ describe("generateKmz", () => {
     cameras: [],
     icons: [],
     nodes: [],
+    studyFolders: STUDY_FOLDERS,
     region: "OHIO",
     fileName: "study.kmz",
     format: "kmz",
@@ -334,6 +341,7 @@ describe("generateKmz", () => {
         },
       ],
       nodes,
+      studyFolders: STUDY_FOLDERS,
       region: "OHIO",
       fileName: "study.kmz",
       exportFormat: "kmz",

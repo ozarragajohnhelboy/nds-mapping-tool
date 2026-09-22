@@ -79,9 +79,17 @@ const pinNames = () =>
     (el) => el.textContent,
   );
 
-/** Place two pins from a prepped location list and turn the first into an ATR,
- *  with its details open. The one route into the app that needs no map. */
-async function anAtrPinWithItsDetailsOpen(): Promise<HTMLElement> {
+/**
+ * Place two pins from a prepped location list and turn the first into an ATR,
+ * with its details open. The one route into the app that needs no map.
+ *
+ * `withCompany` makes the second pin an ATR too, with nothing ticked. The two
+ * counters then share no study option, so the ATR folder has nothing to say
+ * for them (DEV-356) and the first pin's name carries every word its own boxes
+ * ask for — which is what the naming tests below are about. What the folder
+ * takes on when the counters *do* agree is tests/studyFolders.test.ts's.
+ */
+async function anAtrPinWithItsDetailsOpen(withCompany = false): Promise<HTMLElement> {
   const user = userEvent.setup();
   vi.mocked(parseCsvFile).mockResolvedValue({
     rows: [prepped("Main St & Broad St", 40.6, -73.9), prepped("Elm St & Oak Ave", 40.61, -73.91)],
@@ -93,6 +101,9 @@ async function anAtrPinWithItsDetailsOpen(): Promise<HTMLElement> {
   await screen.findAllByText(/2 locations added/);
 
   await user.selectOptions(within(card(1)).getByLabelText("Pin study type"), "ATR");
+  if (withCompany) {
+    await user.selectOptions(within(card(2)).getByLabelText("Pin study type"), "ATR");
+  }
   await user.click(screen.getByRole("button", { name: "Show details for ATR-001" }));
   return card(1);
 }
@@ -198,7 +209,7 @@ describe("the ATR panel's controls", () => {
 
 describe("what the ATR checkboxes name a pin", () => {
   it("adds each option as it is ticked, and takes it away again", async () => {
-    const details = await anAtrPinWithItsDetailsOpen();
+    const details = await anAtrPinWithItsDetailsOpen(true);
 
     await tick(details, "Class");
     expect(pinNames()[0]).toBe("ATR-001 Class");
@@ -215,13 +226,13 @@ describe("what the ATR checkboxes name a pin", () => {
   });
 
   it("writes them in order however they were ticked", async () => {
-    const details = await anAtrPinWithItsDetailsOpen();
+    const details = await anAtrPinWithItsDetailsOpen(true);
     await tick(details, "Speed", "Volume", "Class");
     expect(pinNames()[0]).toBe("ATR-001 Volume Class Speed");
   });
 
   it("puts (Large) last, and alone when nothing else is ticked", async () => {
-    const details = await anAtrPinWithItsDetailsOpen();
+    const details = await anAtrPinWithItsDetailsOpen(true);
 
     await tick(details, "More than 2 lanes");
     expect(pinNames()[0]).toBe("ATR-001 (Large)");
@@ -231,7 +242,7 @@ describe("what the ATR checkboxes name a pin", () => {
   });
 
   it("renames the pin everywhere the app shows it", async () => {
-    const details = await anAtrPinWithItsDetailsOpen();
+    const details = await anAtrPinWithItsDetailsOpen(true);
     await tick(details, "Volume", "More than 2 lanes");
 
     // The card's own header, the details' Name field, and the Places row.
@@ -315,7 +326,7 @@ describe("what the ATR checkboxes name a pin", () => {
     // The backend composes the exported name from these four fields with the
     // same rule the panel just previewed (backend/app/naming.py), so what
     // reaches the file is what the card is showing.
-    const details = await anAtrPinWithItsDetailsOpen();
+    const details = await anAtrPinWithItsDetailsOpen(true);
     await tick(details, "Volume", "Speed", "More than 2 lanes");
     expect(pinNames()[0]).toBe("ATR-001 Volume Speed (Large)");
 
@@ -331,7 +342,7 @@ describe("what the ATR checkboxes name a pin", () => {
 
   it("keeps what was ticked when the region changes", async () => {
     const user = userEvent.setup();
-    const details = await anAtrPinWithItsDetailsOpen();
+    const details = await anAtrPinWithItsDetailsOpen(true);
     await tick(details, "Volume", "Class");
 
     await user.selectOptions(screen.getByLabelText("Region"), "sc");

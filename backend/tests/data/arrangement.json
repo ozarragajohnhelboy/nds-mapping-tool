@@ -20,8 +20,15 @@
     "and drawn round ATR-002 instead (resized and dragged off), and it is",
     "still written directly after TMC-002, ahead of the area that encloses",
     "that pin; the other names a pin that is not in the document, and goes to",
-    "the Polygons folder although it encloses TMC-001 — linked, not guessed."
+    "the Polygons folder although it encloses TMC-001 — linked, not guessed.",
+    "The ATR and OTHER folders carry names the analyst typed (DEV-356): both",
+    "ATR folders read the one name wherever they fall, TMC is left with the",
+    "name the app gives it, and every folder keeps its place in the order."
   ],
+  "studyFolders": {
+    "ATR": "ATR (48 Hr Volume Class)",
+    "OTHER": "Everything else"
+  },
   "nodes": [
     { "key": "site-a", "name": "Site A", "parent": "" },
     { "key": "north", "name": "North", "parent": "site-a" },

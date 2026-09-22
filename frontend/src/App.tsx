@@ -22,6 +22,7 @@ import {
   withPins,
   withPolygons,
   withRoutes,
+  withStudyFolders,
   type CommitOptions,
   type DocMutation,
   type MapDoc,
@@ -35,8 +36,10 @@ import {
   pad,
   safeFileStem,
   seqInName,
+  studyFolderNames,
   visibleSeq,
   withCustomId,
+  withStudyFolderName,
 } from "./naming";
 import {
   isPricingDistanceStale,
@@ -176,6 +179,7 @@ import {
   PLACE_ROOT,
   saveTemporary,
   scopeContents,
+  studyFolderOfNode,
 } from "./places";
 import type { PlaceContainer, PlaceDoc, PlaceFile, PlaceFolder, PlaceKind } from "./places";
 import { flatDistance } from "./geometry";
@@ -1495,6 +1499,12 @@ export default function App() {
               })),
             ],
             region: restored.region || d.region,
+            // The names the analyst gave the study folders. A document-level
+            // setting, so the kept one wins over whatever this browser's
+            // Temporary cache started the session with — there is only one
+            // ATR folder to name, and this is the copy that followed them
+            // from the last machine they sat at.
+            studyFolders: { ...d.studyFolders, ...(restored.studyFolders ?? {}) },
           }));
           setPanelOpen(restored.pins.length > 0);
         }
@@ -1534,6 +1544,10 @@ export default function App() {
         region,
         files: doc.files.filter((file) => file.home === "mine"),
         folders: doc.folders.filter((folder) => folder.home === "mine"),
+        // Not scoped to My Places, unlike everything above it: the study
+        // folder names belong to the document rather than to either heading,
+        // and this is the only place they are kept.
+        studyFolders: doc.studyFolders,
       }).catch((err) => {
         // Said, not swallowed: an analyst who thinks their work is saved and is
         // wrong finds out at the next sign-in, which is far too late.
@@ -4278,7 +4292,10 @@ export default function App() {
    * *of* — its file, or the document for the loose work under My Places — so
    * the name is saved wherever that is (see places.FolderNames). A file is
    * relabelled and nothing more: the file on disk is untouched, and the export
-   * scope picker, which lists files by name, follows. Each is one undo step.
+   * scope picker, which lists files by name, follows. One of the three study
+   * folders keeps its name on the document, where every ATR folder in the
+   * panel and the one in the file all read it (see naming.studyFolderName).
+   * Each is one undo step.
    *
    * The name arrives already trimmed, non-empty and different from the row's
    * — the panel sees to that — so nothing here has to check it again.
@@ -4306,6 +4323,19 @@ export default function App() {
           renameRoute(item.id, name);
           return;
       }
+    }
+    // One of the app's own TMC, ATR and OTHER folders. Kept on the document
+    // rather than on a row, because the arrangement makes one of these
+    // wherever a type's pins are filed and all of them are the same folder —
+    // which is what stops a second ATR pin arriving under a second "ATR".
+    // Typing the bare type name back in clears the override and lets the
+    // automatic name (see naming.studyFolderName) take over again.
+    const studyType = studyFolderOfNode(node.id);
+    if (studyType) {
+      commit(`renaming ${node.label}`, (d) =>
+        withStudyFolders(d, withStudyFolderName(d.pins, d.studyFolders, studyType, name)),
+      );
+      return;
     }
     const folderId = placeFolderOfNode(node.id);
     if (folderId) {
@@ -4807,6 +4837,12 @@ export default function App() {
       cameras: filed(ordered.cameras),
       icons: filed(ordered.icons),
       nodes,
+      // Named from the whole document for the same reason the pins are: the
+      // ATR folder's name says what the document's counters have in common,
+      // and the names frozen above were written against that answer. Working
+      // it out from the subset instead would put "Speed" in the folder name
+      // and on the one pin in it at the same time.
+      studyFolders: studyFolderNames(pins, doc.studyFolders),
       region,
       fileName: outName,
       format: outFormat,

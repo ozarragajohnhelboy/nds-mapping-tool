@@ -38,6 +38,9 @@ recovery:
   in — rebuilt nesting and all — whatever an analyst has since done to them, so
   a client gets their own document back. Pins created in the app are filed by
   study type instead: one <Folder> per used type, in TMC → ATR → OTHER order.
+  Those three are named by `study_folders` — what the analyst called them in
+  the Places panel, which for ATR says what its counters have in common
+  ("ATR (Volume Class)"); left out, each is called after its type.
   Every folder is <open>1</open>.
 - Every placemark carries the panel's checkbox as its <visibility>: a row
   switched off in Places opens unticked in Google Earth, exactly as it would
@@ -107,7 +110,14 @@ from .constants import (
 )
 from .geometry import flat_distance, js_num, point_in_ring
 from .models import ExportNode, LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
-from .naming import build_names, pad, seq_in_name, visible_seq
+from .naming import (
+    STUDY_FOLDER_TYPES,
+    build_names,
+    pad,
+    seq_in_name,
+    study_folder_names,
+    visible_seq,
+)
 
 
 def esc_xml(s: str) -> str:
@@ -492,12 +502,20 @@ def _folder_path(pin: Pin) -> tuple[str, ...] | None:
     return () if pin.type == "SOURCE" else None
 
 
-def _render_folders(chunks: dict[tuple[str, ...], str]) -> str:
+def _render_folders(
+    chunks: dict[tuple[str, ...], str],
+    name_of: Callable[[tuple[str, ...]], str] | None = None,
+) -> str:
     """Render an ordered {folder path: placemarks} map as nested <Folder>s.
 
     Paths arrive flat ("Project/North"), so every missing intermediate level is
     filled in first — an inserted parent lands ahead of its children, which is
     what makes one ordered pass enough to emit the tree.
+
+    A folder is normally called the last part of its path. `name_of` is asked
+    instead when given, because a renamed study folder is not: its path stays
+    the study type so that renaming it does not move it, and only its <name>
+    changes. Mirrors renderFolders() in frontend/src/arrangement.ts.
     """
     tree: dict[tuple[str, ...], str] = {}
     for path, body in chunks.items():
@@ -509,8 +527,9 @@ def _render_folders(chunks: dict[tuple[str, ...], str]) -> str:
         out = ""
         for path, body in tree.items():
             if len(path) == len(parent) + 1 and path[:-1] == parent:
+                name = name_of(path) if name_of else path[-1]
                 out += (
-                    f"<Folder><name>{esc_xml(path[-1])}</name><open>1</open>"
+                    f"<Folder><name>{esc_xml(name)}</name><open>1</open>"
                     f"{body}{render(path)}</Folder>"
                 )
         return out
@@ -527,6 +546,7 @@ def build_kml(
     paths: list[MapPath] | None = None,
     icons: list[MapIcon] | None = None,
     nodes: list[ExportNode] | None = None,
+    study_folders: dict[str, str] | None = None,
 ) -> str:
     """The document: the analyst's tree, each node's contents arranged.
 
@@ -536,12 +556,24 @@ def build_kml(
     export from before the tree was written looked like. Names and placemark
     ids are given out over the whole document first, in list order, so a pin
     is TMC-004 and tmc-pin-004 wherever its folder happens to fall.
+
+    `study_folders` is what to call the TMC, ATR and OTHER folders — see
+    naming.study_folder_names, which the browser resolves over the *whole*
+    document before sending, since an export of one folder would otherwise
+    name it from the handful of pins inside it. Left out, each is called after
+    its type, which is a document nobody has renamed anything in.
     """
     polygons = polygons or []
     cameras = cameras or []
     paths = paths or []
     icons = icons or []
     nodes = list(nodes or [])
+    # A caller that sent none — an older browser, or anything posting straight
+    # to the endpoint — gets the names worked out here instead. It has to be
+    # one or the other: build_names below leaves out of each ATR pin's name
+    # whatever its folder says for all of them, so a file whose folder had
+    # been left plain "ATR" would have lost those words altogether.
+    study_folders = study_folders or study_folder_names(pins)
     styles = [
         _icon_style("tmcPin", "ylw"),
         _icon_style("atrPinRed", "red"),
@@ -699,6 +731,7 @@ def build_kml(
             filed(icons, loose_icons),
             icons,
             icon_ids,
+            study_folders,
         )
         for node in nodes:
             if node.parent == key:
@@ -726,6 +759,7 @@ def _file(
     icon_indexes: list[int],
     icons: list[MapIcon],
     icon_ids: list[str],
+    study_folders: dict[str, str] | None = None,
 ) -> str:
     """One folder's worth of items, filed as the module docstring says.
 
@@ -741,12 +775,23 @@ def _file(
     # document in their fixed TMC → ATR → OTHER order.
     uploaded: dict[tuple[str, ...], str] = {}
     folders = {"TMC": "", "ATR": "", "OTHER": ""}
+    # Which paths a client's own items claimed — every level of them, since a
+    # file with an "ATR/North" folder in it brings an "ATR" of its own, and
+    # that folder is theirs. A type folder the client also named is one folder
+    # and it is theirs, so the analyst's name for the app's does not land on
+    # it. Mirrors clientKeys in frontend/src/arrangement.ts.
+    client_paths: set[tuple[str, ...]] = set()
+
+    def claim(path: tuple[str, ...]) -> None:
+        for depth in range(1, len(path) + 1):
+            client_paths.add(path[:depth])
 
     for index in pin_indexes:
         path = () if pins[index].manual_placement else _folder_path(pins[index])
         if path is None:
             folders[pins[index].type] += pin_blocks[index]
         else:
+            claim(path)
             uploaded[path] = uploaded.get(path, "") + pin_blocks[index]
 
     # Whatever the pairing did not place. A path or camera that arrived in a
@@ -761,6 +806,7 @@ def _file(
             continue
         folder = _source_folder(paths[index].source_folder)
         if folder:
+            claim(folder)
             uploaded[folder] = uploaded.get(folder, "") + path_placemarks[index]
         else:
             app_paths.append(path_placemarks[index])
@@ -772,6 +818,7 @@ def _file(
             continue
         folder = _source_folder(cameras[index].source_folder)
         if folder:
+            claim(folder)
             uploaded[folder] = uploaded.get(folder, "") + camera_blocks[index]
         else:
             app_cameras.append(camera_blocks[index])
@@ -787,11 +834,12 @@ def _file(
             continue
         folder = _source_folder(icons[index].source_folder)
         if folder:
+            claim(folder)
             uploaded[folder] = uploaded.get(folder, "") + placemark
         else:
             app_icons.append(placemark)
 
-    for folder_name in ("TMC", "ATR", "OTHER"):
+    for folder_name in STUDY_FOLDER_TYPES:
         if folders[folder_name]:
             key = (folder_name,)
             uploaded[key] = uploaded.get(key, "") + folders[folder_name]
@@ -800,7 +848,17 @@ def _file(
         if polygons[index].manual_placement:
             uploaded[()] = uploaded.get((), "") + _polygon_placemark(polygons[index])
     polygon_indexes = [i for i in polygon_indexes if not polygons[i].manual_placement]
-    kml = _render_folders(uploaded)
+
+    # A study folder wears the name the analyst gave it; everything else is
+    # called after the last level of its path. A path a client's own folder
+    # claimed is theirs even when it shares a study type's name, which is what
+    # keeps an uploaded "ATR" folder reading as the client wrote it.
+    def name_of(path: tuple[str, ...]) -> str:
+        if len(path) == 1 and path[0] in STUDY_FOLDER_TYPES and path not in client_paths:
+            return (study_folders or {}).get(path[0]) or path[0]
+        return path[-1]
+
+    kml = _render_folders(uploaded, name_of)
 
     if polygon_indexes:
         placemarks = "".join(_polygon_placemark(polygons[i]) for i in polygon_indexes)
@@ -836,9 +894,10 @@ def build_kmz(
     paths: list[MapPath] | None = None,
     icons: list[MapIcon] | None = None,
     nodes: list[ExportNode] | None = None,
+    study_folders: dict[str, str] | None = None,
 ) -> bytes:
     """Zip the KML as doc.kml (stored, like JSZip's default in the macro)."""
-    kml = build_kml(pins, polygons, cameras, paths, icons, nodes)
+    kml = build_kml(pins, polygons, cameras, paths, icons, nodes, study_folders)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
         archive.writestr("doc.kml", kml)
