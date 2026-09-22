@@ -302,6 +302,30 @@ def _marked_icon(placemark: Any) -> tuple[IconShape, IconColor] | None:
     return None
 
 
+# What an ATR pin's study settings were called before DEV-355 replaced them with
+# checkboxes: a free-text duration and a region-specific count type, composed
+# into a tail the new fields cannot express ("48-HR VOLUME CLASS (2 MACHINES)").
+_LEGACY_ATR_FIELDS = ("atrSubtypeSelect", "atrDurationCustom")
+
+
+def _keep_legacy_atr_name(payload: dict, exported_name: str) -> None:
+    """Hold an old export's ATR name in place, since its settings are gone.
+
+    A file exported before DEV-355 carries settings this app no longer has a
+    field for, so re-reading it would silently rename "ATR-001 48-HR VOLUME
+    CLASS" down to a bare "ATR-001". The name is what the client has in hand, so
+    it is kept the way any other name somebody chose is kept — as a name
+    override, which the analyst can clear to move the pin onto the new
+    checkboxes. Nothing to do for a pin that already carries one.
+    """
+    if payload.get("type") != "ATR" or str(payload.get("nameOverride") or "").strip():
+        return
+    if not any(str(payload.get(field) or "").strip() for field in _LEGACY_ATR_FIELDS):
+        return
+    if exported_name.strip():
+        payload["nameOverride"] = exported_name
+
+
 def _metadata_pin(
     placemark: Any,
     *,
@@ -326,6 +350,7 @@ def _metadata_pin(
             # promise that classifying a client's pin never renames it.
             if payload.get("type") == "SOURCE" and "sourceName" not in payload:
                 payload["sourceName"] = fallback_name
+            _keep_legacy_atr_name(payload, fallback_name)
             return Pin.model_validate(payload)
         except (json.JSONDecodeError, ValidationError, TypeError):
             return None
@@ -374,9 +399,15 @@ def _legacy_app_pin(
                 duration = duration[:persons_match.start()].rstrip()
             values["tmc_duration"] = duration
         elif pin_type == "ATR":
-            # Old exports do not identify preset vs custom duration. Keeping
-            # the final tail as a subtype reproduces the same exported name.
-            values["atr_subtype_select"] = tail or ""
+            # An export this old was named under the duration/count-type rule
+            # DEV-355 retired, and its tail cannot be expressed as study
+            # checkboxes. Keep the name the client already has by holding it as
+            # an override, the same way _keep_legacy_atr_name does for the
+            # metadata path; clearing it moves the pin onto the new checkboxes.
+            # A bare "ATR-001" needs none of that — it is already what the new
+            # rule would build.
+            if tail:
+                values["name_override"] = name
         else:
             values["other_suffix"] = automatic_number
 

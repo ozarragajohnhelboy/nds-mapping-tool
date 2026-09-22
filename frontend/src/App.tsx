@@ -3672,21 +3672,18 @@ export default function App() {
   // ── Region / filename ───────────────────────────────────────────────
   const changeRegion = (key: string) => {
     const next = config.regions.find((r) => r.key === key);
-    // v3 parity: switching region resets every pin's count-type selection.
-    // That reset is why the region travels with the pins in the undo document:
-    // walking the count types back without it would leave the list holding one
-    // region's settings while the panel names another.
+    // Nothing about the pins is touched. Switching region used to wipe every
+    // ATR pin's count type, because each region offered a list of its own and a
+    // selection made under one was not a selection the next one had. The study
+    // options are the same four everywhere now (DEV-355), so a change of region
+    // has nothing to invalidate: what an analyst ticked stays ticked.
     //
-    // The output filename is deliberately left alone. Regions used to swap in a
-    // template of their own here, which meant a half-typed name could vanish on
-    // a change of region and an analyst met a different convention in each one.
-    // There is one template now (DEV-354), so there is nothing to swap: what is
-    // in the field is the analyst's, and it stays.
-    commit(`switching to ${next?.label ?? key}`, (d) => ({
-      ...d,
-      pins: d.pins.map((p) => ({ ...p, atrSubtypeSelect: "" })),
-      region: key,
-    }));
+    // The output filename is left alone for the same reason. Regions used to
+    // swap in a template of their own here, which meant a half-typed name could
+    // vanish on a change of region and an analyst met a different convention in
+    // each one. There is one template now (DEV-354), so there is nothing to
+    // swap: what is in the field is the analyst's, and it stays.
+    commit(`switching to ${next?.label ?? key}`, (d) => ({ ...d, region: key }));
   };
 
   // ── Places: uploading, keeping, and letting go ──────────────────────

@@ -3,8 +3,8 @@ import {
   buildAppNames,
   buildNames,
   countByType,
-  normalizeAtrDuration,
   visibleSeq,
+  withAtrOptions,
   withCustomId,
   withSeqInName,
 } from "./naming";
@@ -17,24 +17,6 @@ function pin(overrides: Partial<Pin> & { type: PinType }): Pin {
 }
 
 const nameOf = (p: Pin) => buildNames([p])[0];
-
-describe("normalizeAtrDuration", () => {
-  it("normalizes every spelling of a duration to '<n>-HR'", () => {
-    for (const raw of ["48", "48-", "48HR", "48 HR", "48-HR", "48hr", "48 hrs", "  48  "]) {
-      expect(normalizeAtrDuration(raw)).toBe("48-HR");
-    }
-  });
-
-  it("leaves empty input empty", () => {
-    expect(normalizeAtrDuration("")).toBe("");
-    expect(normalizeAtrDuration("   ")).toBe("");
-    expect(normalizeAtrDuration("HR")).toBe("");
-  });
-
-  it("strips several trailing dashes", () => {
-    expect(normalizeAtrDuration("72---")).toBe("72-HR");
-  });
-});
 
 describe("buildNames — numbering", () => {
   it("zero-pads the counter to three digits", () => {
@@ -83,7 +65,7 @@ describe("buildNames — TMC", () => {
 
   it("ignores the ATR fields entirely", () => {
     expect(
-      nameOf(pin({ type: "TMC", atrDurationCustom: "48", atrSubtypeSelect: "24-HR VOLUME" })),
+      nameOf(pin({ type: "TMC", atrVolume: true, atrClass: true, atrLarge: true })),
     ).toBe("TMC-001");
   });
 });
@@ -111,60 +93,214 @@ describe("buildNames — OTHER", () => {
   });
 });
 
-describe("buildNames — ATR", () => {
-  it("is bare when neither duration nor subtype is set", () => {
-    expect(nameOf(pin({ type: "ATR" }))).toBe("ATR-001");
+// ── ATR study options (DEV-355) ─────────────────────────────────────────────
+// Four checkboxes in place of the old duration and region-specific count type:
+// Volume, Class and Speed, plus "more than 2 lanes". Every combination of them
+// is enumerated below — that is the whole naming rule, and the backend's
+// ATR_COMBINATIONS table in test_naming.py asserts the identical list.
+
+const ATR_COMBINATIONS: [Partial<Pin>, string][] = [
+  [{}, "ATR-001"],
+  [{ atrVolume: true }, "ATR-001 Volume"],
+  [{ atrClass: true }, "ATR-001 Class"],
+  [{ atrSpeed: true }, "ATR-001 Speed"],
+  [{ atrVolume: true, atrClass: true }, "ATR-001 Volume Class"],
+  [{ atrVolume: true, atrSpeed: true }, "ATR-001 Volume Speed"],
+  [{ atrClass: true, atrSpeed: true }, "ATR-001 Class Speed"],
+  [{ atrVolume: true, atrClass: true, atrSpeed: true }, "ATR-001 Volume Class Speed"],
+  [{ atrLarge: true }, "ATR-001 (Large)"],
+  [{ atrVolume: true, atrLarge: true }, "ATR-001 Volume (Large)"],
+  [{ atrClass: true, atrLarge: true }, "ATR-001 Class (Large)"],
+  [{ atrSpeed: true, atrLarge: true }, "ATR-001 Speed (Large)"],
+  [{ atrVolume: true, atrClass: true, atrLarge: true }, "ATR-001 Volume Class (Large)"],
+  [{ atrVolume: true, atrSpeed: true, atrLarge: true }, "ATR-001 Volume Speed (Large)"],
+  [{ atrClass: true, atrSpeed: true, atrLarge: true }, "ATR-001 Class Speed (Large)"],
+  [
+    { atrVolume: true, atrClass: true, atrSpeed: true, atrLarge: true },
+    "ATR-001 Volume Class Speed (Large)",
+  ],
+];
+
+describe("buildNames — ATR study options", () => {
+  it.each(ATR_COMBINATIONS)("names %o as '%s'", (ticked, expected) => {
+    expect(nameOf(pin({ type: "ATR", ...ticked }))).toBe(expected);
   });
 
-  it("appends the subtype alone", () => {
-    expect(nameOf(pin({ type: "ATR", atrSubtypeSelect: "24-HR VOLUME CLASS SPEED" }))).toBe(
-      "ATR-001 24-HR VOLUME CLASS SPEED",
-    );
+  it("starts with nothing ticked, so a new pin is simply 'ATR-001'", () => {
+    const fresh = pin({ type: "ATR" });
+    expect([fresh.atrVolume, fresh.atrClass, fresh.atrSpeed, fresh.atrLarge]).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+    expect(nameOf(fresh)).toBe("ATR-001");
   });
 
-  it("builds '<duration> VOLUME' from a duration alone", () => {
-    expect(nameOf(pin({ type: "ATR", atrDurationCustom: "48" }))).toBe("ATR-001 48-HR VOLUME");
-  });
-
-  it("replaces the subtype's leading duration with the custom one", () => {
+  it("keeps the options in order however they were ticked", () => {
+    // The order is the rule's, not the analyst's — two counters doing the same
+    // study have to produce the same name.
     expect(
-      nameOf(
-        pin({
-          type: "ATR",
-          atrDurationCustom: "48",
-          atrSubtypeSelect: "24-HR VOLUME CLASS SPEED",
-        }),
-      ),
-    ).toBe("ATR-001 48-HR VOLUME CLASS SPEED");
+      nameOf(pin({ type: "ATR", atrSpeed: true, atrClass: true, atrVolume: true })),
+    ).toBe("ATR-001 Volume Class Speed");
   });
 
-  it("does not produce '48-HR-HR' when the user types the duration with its unit", () => {
-    // The v3 bug this normalization exists to fix.
-    expect(
-      nameOf(pin({ type: "ATR", atrDurationCustom: "48-HR", atrSubtypeSelect: "24-HR VOLUME" })),
-    ).toBe("ATR-001 48-HR VOLUME");
+  it("brackets only '(Large)', and always puts it last", () => {
+    const name = nameOf(pin({ type: "ATR", atrClass: true, atrSpeed: true, atrLarge: true }));
+    expect(name).toBe("ATR-001 Class Speed (Large)");
+    expect(name.match(/\(/g)).toHaveLength(1);
+    expect(name.endsWith("(Large)")).toBe(true);
   });
 
-  it("replaces only the first leading duration in the subtype", () => {
+  it("appends the options to a kept client name", () => {
     expect(
-      nameOf(pin({ type: "ATR", atrDurationCustom: "72", atrSubtypeSelect: "24-HR vs 24-HR" })),
-    ).toBe("ATR-001 72-HR vs 24-HR");
+      nameOf(pin({ type: "ATR", sourceName: "Bon Air St", atrVolume: true, atrLarge: true })),
+    ).toBe("Bon Air St Volume (Large)");
   });
 
-  it("drops the duration when the subtype has no leading duration to replace", () => {
-    // The duration only ever substitutes into the subtype — it is never also
-    // prepended, so a subtype like this silently loses it. Backend
-    // naming.py:_name_for behaves the same way; the two must not diverge.
-    expect(
-      nameOf(pin({ type: "ATR", atrDurationCustom: "48", atrSubtypeSelect: "VOLUME ONLY" })),
-    ).toBe("ATR-001 VOLUME ONLY");
+  it("says nothing about the pin's color", () => {
+    // speedRequest turns the pin green; atrSpeed writes a word in the name.
+    // Two different questions that share a word, so neither may leak into the
+    // other's answer.
+    expect(nameOf(pin({ type: "ATR", speedRequest: true }))).toBe("ATR-001");
+    expect(nameOf(pin({ type: "ATR", atrSpeed: true }))).toBe("ATR-001 Speed");
   });
 
-  it("treats user input as literal text, not a regex replacement pattern", () => {
-    // "$&" would re-insert the match if the replacement were a plain string.
-    expect(
-      nameOf(pin({ type: "ATR", atrDurationCustom: "$&", atrSubtypeSelect: "24-HR VOLUME" })),
-    ).toBe("ATR-001 $&-HR VOLUME");
+  it("leaves the -NNN readable behind a '(Large)' tag", () => {
+    // seqInName steps over bracketed tags, which is what moves a pin when its
+    // number is retyped. "(Large)" has to be stepped over like "(2 PERSON)".
+    const p = pin({ type: "ATR", atrVolume: true, atrLarge: true, seq: 12 });
+    expect(nameOf(p)).toBe("ATR-012 Volume (Large)");
+    expect(visibleSeq(p, nameOf(p))).toBe(12);
+  });
+});
+
+// A typed name is the pin's name and a tick does not take that away — but the
+// option words in it are the app's, so they are swapped for the ones the new
+// ticks ask for. Without this, renaming a counter is the act that stops you
+// correcting the study you named it for.
+describe("withAtrOptions — a typed name keeps up with the checkboxes", () => {
+  it("adds the newly ticked option to the end of the typed name", () => {
+    const p = pin({ type: "ATR", nameOverride: "Creek Rd count", atrVolume: false });
+    expect(withAtrOptions(p, { atrVolume: true })).toBe("Creek Rd count Volume");
+  });
+
+  it("swaps the words it wrote last time rather than piling them up", () => {
+    const p = pin({ type: "ATR", nameOverride: "Creek Rd count Volume", atrVolume: true });
+    expect(withAtrOptions(p, { atrClass: true })).toBe("Creek Rd count Volume Class");
+  });
+
+  it("puts the options back in order, whichever box was ticked last", () => {
+    const p = pin({ type: "ATR", nameOverride: "Creek Rd count Speed", atrSpeed: true });
+    expect(withAtrOptions(p, { atrVolume: true })).toBe("Creek Rd count Volume Speed");
+  });
+
+  it("moves '(Large)' along to stay last", () => {
+    const p = pin({
+      type: "ATR",
+      nameOverride: "Creek Rd count Volume (Large)",
+      atrVolume: true,
+      atrLarge: true,
+    });
+    expect(withAtrOptions(p, { atrSpeed: true })).toBe("Creek Rd count Volume Speed (Large)");
+  });
+
+  it("takes an option away again when its box is unticked", () => {
+    const p = pin({
+      type: "ATR",
+      nameOverride: "Creek Rd count Volume Class",
+      atrVolume: true,
+      atrClass: true,
+    });
+    expect(withAtrOptions(p, { atrClass: false })).toBe("Creek Rd count Volume");
+  });
+
+  it("gives the typed name back untouched when the last box is unticked", () => {
+    const p = pin({
+      type: "ATR",
+      nameOverride: "Creek Rd count Volume (Large)",
+      atrVolume: true,
+      atrLarge: true,
+    });
+    expect(withAtrOptions(p, { atrVolume: false, atrLarge: false })).toBe("Creek Rd count");
+  });
+
+  it("keeps the client's id on the end, with the options in front of it", () => {
+    // commitPinNumbers settles the id onto a typed name, so it is sitting past
+    // the option words — the study describes the count, the id names the place.
+    const p = pin({
+      type: "ATR",
+      customId: "821007",
+      nameOverride: "Creek Rd count Volume 821007",
+      atrVolume: true,
+    });
+    expect(withAtrOptions(p, { atrClass: true })).toBe("Creek Rd count Volume Class 821007");
+  });
+
+  it("only ever removes option words trailing the name, never ones inside it", () => {
+    // "Volume Rd" is the road's name — it is not a tail, so it stays put.
+    const p = pin({ type: "ATR", nameOverride: "Volume Rd at 5th" });
+    expect(withAtrOptions(p, { atrClass: true })).toBe("Volume Rd at 5th Class");
+  });
+
+  it("never writes a word the name is already carrying", () => {
+    // The bug this guards: a name typed with "Volume" in it, and the box for
+    // Volume ticked, used to come back reading "… Volume Volume Class".
+    const p = pin({ type: "ATR", nameOverride: "Volume Rd at 5th", atrVolume: true });
+    expect(withAtrOptions(p, { atrClass: true })).toBe("Volume Rd at 5th Class");
+  });
+
+  it("is stable however many times the same box is ticked and unticked", () => {
+    // Every pass over the same name has to produce the same name, or a box
+    // clicked twice leaves the pin named something it was never called.
+    let p = pin({ type: "ATR", nameOverride: "Volume Rd at 5th", atrVolume: true });
+    for (let i = 0; i < 4; i += 1) {
+      p = { ...p, nameOverride: withAtrOptions(p, { atrVolume: !p.atrVolume }), atrVolume: !p.atrVolume };
+      expect(p.nameOverride).toBe("Volume Rd at 5th");
+    }
+  });
+
+  it("reads a word only as a whole word", () => {
+    // "Vol" is not "Volume", so the name is not treated as carrying it.
+    const p = pin({ type: "ATR", nameOverride: "Creek Rd count Vol", atrVolume: true });
+    expect(withAtrOptions(p, { atrClass: true })).toBe("Creek Rd count Vol Volume Class");
+  });
+
+  it("counts a word the analyst typed in their own case", () => {
+    const p = pin({ type: "ATR", nameOverride: "Creek Rd speed check", atrSpeed: true });
+    expect(withAtrOptions(p, { atrClass: true })).toBe("Creek Rd speed check Class");
+  });
+
+  it("takes off a whole run of trailing option words, in any order", () => {
+    // The name no longer matches what the boxes say — an edit, an undo, a pin
+    // retyped — so the end is rebuilt rather than matched against one spelling.
+    const p = pin({ type: "ATR", nameOverride: "Creek Rd count Speed Class", atrVolume: true });
+    expect(withAtrOptions(p, { atrLarge: true })).toBe("Creek Rd count Volume (Large)");
+  });
+
+  it("hands a pin with nothing but options back to automatic naming", () => {
+    // Everything typed was the app's own words, so there is no chosen name
+    // here to keep — clearing the override is what puts "ATR-001 …" back.
+    const p = pin({ type: "ATR", nameOverride: "Volume Class", atrVolume: true, atrClass: true });
+    expect(withAtrOptions(p, { atrSpeed: true })).toBe("");
+  });
+
+  it("leaves a pin that was never renamed to the automatic name", () => {
+    const p = pin({ type: "ATR", atrVolume: true });
+    expect(withAtrOptions(p, { atrClass: true })).toBe("");
+  });
+
+  it("round-trips: ticking and unticking returns the name typed", () => {
+    let p = pin({ type: "ATR", nameOverride: "Creek Rd count" });
+    for (const field of ["atrVolume", "atrClass", "atrSpeed", "atrLarge"] as const) {
+      p = { ...p, nameOverride: withAtrOptions(p, { [field]: true }), [field]: true };
+    }
+    expect(p.nameOverride).toBe("Creek Rd count Volume Class Speed (Large)");
+
+    for (const field of ["atrLarge", "atrSpeed", "atrClass", "atrVolume"] as const) {
+      p = { ...p, nameOverride: withAtrOptions(p, { [field]: false }), [field]: false };
+    }
+    expect(p.nameOverride).toBe("Creek Rd count");
   });
 });
 
@@ -185,7 +321,7 @@ describe("buildNames — name override", () => {
       ),
     ).toBe("Main & 5th");
     expect(
-      nameOf(pin({ type: "ATR", nameOverride: "Count point 7", atrDurationCustom: "72" })),
+      nameOf(pin({ type: "ATR", nameOverride: "Count point 7", atrVolume: true, atrLarge: true })),
     ).toBe("Count point 7");
     expect(
       nameOf(pin({ type: "OTHER", nameOverride: "Gate B", otherSuffix: "Z", label: "X" })),
@@ -224,8 +360,8 @@ describe("pins uploaded from a client's file", () => {
     expect(nameOf(client({ type: "TMC", tmcDuration: "6HR", persons: 2 }))).toBe(
       "W 9th St 6HR (2 PERSON)",
     );
-    expect(nameOf(client({ type: "ATR", atrDurationCustom: "48" }))).toBe(
-      "W 9th St 48-HR VOLUME",
+    expect(nameOf(client({ type: "ATR", atrVolume: true, atrClass: true }))).toBe(
+      "W 9th St Volume Class",
     );
     expect(nameOf(client({ type: "OTHER", otherSuffix: "212" }))).toBe("W 9th St-212");
   });
@@ -336,10 +472,11 @@ describe("buildNames — a client's Custom ID", () => {
     const p = pin({
       type: "ATR",
       customId: "821007",
-      atrDurationCustom: "48",
-      atrSubtypeSelect: "24-HR VOLUME CLASS",
+      atrVolume: true,
+      atrClass: true,
+      atrLarge: true,
     });
-    expect(nameOf(p)).toBe("ATR-001 821007 48-HR VOLUME CLASS");
+    expect(nameOf(p)).toBe("ATR-001 821007 Volume Class (Large)");
   });
 
   it("comes before a TMC's duration and person count", () => {
@@ -396,9 +533,9 @@ describe("buildNames — a client's Custom ID", () => {
     const mid = pin({
       type: "ATR",
       customId: "821007",
-      nameOverride: "ATR-004 821007 48-HR VOLUME",
+      nameOverride: "ATR-004 821007 Volume Class",
     });
-    expect(nameOf(mid)).toBe("ATR-004 821007 48-HR VOLUME");
+    expect(nameOf(mid)).toBe("ATR-004 821007 Volume Class");
     // And a hyphen is an edge as much as a space is.
     const hyphenated = pin({ type: "ATR", customId: "821007", nameOverride: "ATR-821007" });
     expect(nameOf(hyphenated)).toBe("ATR-821007");
@@ -443,7 +580,7 @@ describe("visibleSeq — a client's id is never the pin's position", () => {
     const p = pin({
       type: "ATR",
       customId: "ABC-12345",
-      nameOverride: "ATR-003 ABC-12345 48-HR VOLUME",
+      nameOverride: "ATR-003 ABC-12345 Volume Class",
     });
     expect(visibleSeq(p, nameOf(p))).toBe(3);
   });
@@ -457,8 +594,8 @@ describe("visibleSeq — a client's id is never the pin's position", () => {
  */
 describe("a bare Custom ID is never read as the pin's number", () => {
   it("reads past a hyphenated id sitting after the app's number", () => {
-    const p = pin({ type: "ATR", customId: "ABC-12345", atrSubtypeSelect: "24-HR VOLUME" });
-    expect(nameOf(p)).toBe("ATR-001 ABC-12345 24-HR VOLUME");
+    const p = pin({ type: "ATR", customId: "ABC-12345", atrVolume: true, atrLarge: true });
+    expect(nameOf(p)).toBe("ATR-001 ABC-12345 Volume (Large)");
     expect(visibleSeq(p, nameOf(p))).toBe(1);
   });
 
@@ -508,8 +645,8 @@ describe("withSeqInName — renumbering past a client's id", () => {
     // The app's own "-NNN" is always ahead of the id in the stem, and the first
     // group found is the one rewritten, so the id's own digits are never it.
     expect(withSeqInName("TMC-001 ABC-12345", 2)).toBe("TMC-002 ABC-12345");
-    expect(withSeqInName("ATR-001 821007 48-HR VOLUME", 12)).toBe(
-      "ATR-012 821007 48-HR VOLUME",
+    expect(withSeqInName("ATR-001 821007 Volume Class", 12)).toBe(
+      "ATR-012 821007 Volume Class",
     );
   });
 

@@ -1,9 +1,11 @@
 import io
+import json
 import zipfile
 from xml.sax.saxutils import escape
 
 import pytest
 
+from app.naming import build_names
 from app.kml_io import (
     ParseError,
     parse_csv_bytes,
@@ -145,6 +147,76 @@ def test_older_app_export_recovers_types_names_fields_and_color():
     assert pins[2].label == "DWY"
     assert pins[2].other_suffix == "212"
     assert pins[2].other_color_key == "purple"
+
+
+# ── ATR names written before the study checkboxes (DEV-355) ─────────────────
+# The duration and count-type fields those names were composed from are gone,
+# and "48-HR VOLUME CLASS (2 MACHINES)" cannot be spelled with Volume/Class/
+# Speed/Large. Reopening such a file must not quietly shorten the name the
+# client already has, so it is kept the way any chosen name is kept — as an
+# override, which an analyst can clear to move the pin onto the new checkboxes.
+
+
+def test_an_old_atr_export_keeps_the_name_its_count_type_built():
+    body = (
+        '<Placemark id="atr-pin-001">'
+        '<name>ATR-001 48-HR VOLUME CLASS (2 MACHINES)</name>'
+        '<styleUrl>#atrPinRed</styleUrl><Point><coordinates>-73.2,40.2,0</coordinates>'
+        '</Point></Placemark>'
+        '<Placemark id="atr-pin-002"><name>ATR-002</name>'
+        '<styleUrl>#atrPinRed</styleUrl><Point><coordinates>-73.3,40.3,0</coordinates>'
+        '</Point></Placemark>'
+    )
+
+    pins, _polygons, _paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+
+    assert build_names(pins) == ["ATR-001 48-HR VOLUME CLASS (2 MACHINES)", "ATR-002"]
+    # Nothing is ticked: the old settings have no equivalent among the new ones.
+    assert not any(p.atr_volume or p.atr_class or p.atr_speed or p.atr_large for p in pins)
+    # A bare name is already what the new rule builds, so it is left to it.
+    assert pins[1].name_override == ""
+
+
+def test_a_saved_atr_from_before_the_checkboxes_keeps_its_name():
+    """The same promise on the metadata path, where the old fields are stored."""
+    payload = json.dumps({
+        "type": "ATR",
+        "origName": "ATR-001",
+        "atrSubtypeSelect": "24-HR VOLUME CLASS",
+        "atrDurationCustom": "48",
+    })
+    body = (
+        '<Placemark><name>ATR-001 48-HR VOLUME CLASS</name>'
+        f'<ExtendedData><Data name="ndsMappingToolPin"><value>{escape(payload)}</value>'
+        "</Data></ExtendedData>"
+        "<Point><coordinates>-73.2,40.2,0</coordinates></Point></Placemark>"
+    )
+
+    pins, _polygons, _paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+
+    assert pins[0].name_override == "ATR-001 48-HR VOLUME CLASS"
+    assert build_names(pins) == ["ATR-001 48-HR VOLUME CLASS"]
+
+
+def test_a_saved_atr_with_nothing_set_is_left_to_the_new_rule():
+    """An untouched ATR pin from an old save has no name to preserve."""
+    payload = json.dumps({
+        "type": "ATR",
+        "origName": "ATR-001",
+        "atrSubtypeSelect": "",
+        "atrDurationCustom": "",
+    })
+    body = (
+        '<Placemark><name>ATR-001</name>'
+        f'<ExtendedData><Data name="ndsMappingToolPin"><value>{escape(payload)}</value>'
+        "</Data></ExtendedData>"
+        "<Point><coordinates>-73.2,40.2,0</coordinates></Point></Placemark>"
+    )
+
+    pins, _polygons, _paths, _cameras, _icons, _ = parse_kml_text(KML_TEMPLATE.format(body=body))
+
+    assert pins[0].name_override == ""
+    assert build_names(pins) == ["ATR-001"]
 
 
 def test_unrecognized_external_kml_arrives_unclassified():

@@ -35,14 +35,16 @@ describe("newPin", () => {
     });
   });
 
-  it("defaults to a one-person TMC with no label or subtype", () => {
+  it("defaults to a one-person TMC with no label and no study options", () => {
     expect(newPin(0, 0, "", "blue")).toMatchObject({
       type: "TMC",
       label: "",
       persons: 1,
       tmcDuration: "",
-      atrSubtypeSelect: "",
-      atrDurationCustom: "",
+      atrVolume: false,
+      atrClass: false,
+      atrSpeed: false,
+      atrLarge: false,
       speedRequest: false,
       otherSuffix: "",
     });
@@ -78,8 +80,10 @@ describe("withClientId", () => {
     nameOverride: "",
     persons: 1,
     tmcDuration: "",
-    atrSubtypeSelect: "",
-    atrDurationCustom: "",
+    atrVolume: true,
+    atrClass: false,
+    atrSpeed: true,
+    atrLarge: true,
     speedRequest: true,
     otherColorKey: "red",
     otherSuffix: "",
@@ -119,14 +123,18 @@ describe("retypePin", () => {
   it("drops the settings that belonged to the old study", () => {
     const atr = base({
       type: "ATR",
-      atrSubtypeSelect: "24-HR VOLUME",
-      atrDurationCustom: "72-HR",
+      atrVolume: true,
+      atrClass: true,
+      atrSpeed: true,
+      atrLarge: true,
       speedRequest: true,
     });
     expect(retypePin(atr, "TMC", "blue")).toMatchObject({
       type: "TMC",
-      atrSubtypeSelect: "",
-      atrDurationCustom: "",
+      atrVolume: false,
+      atrClass: false,
+      atrSpeed: false,
+      atrLarge: false,
       speedRequest: false,
     });
 
@@ -147,6 +155,14 @@ describe("retypePin", () => {
   it("keeps the settings that still apply to the new study", () => {
     const pin = base({ type: "TMC", tmcDuration: "6HR", persons: 3 });
     expect(retypePin(pin, "TMC", "blue")).toMatchObject({ tmcDuration: "6HR", persons: 3 });
+
+    const atr = base({ type: "ATR", atrVolume: true, atrSpeed: true, atrLarge: true });
+    expect(retypePin(atr, "ATR", "blue")).toMatchObject({
+      atrVolume: true,
+      atrClass: false,
+      atrSpeed: true,
+      atrLarge: true,
+    });
   });
 
   it("keeps the colour preference and fills in the default when unset", () => {

@@ -266,25 +266,23 @@ describe("historyReducer", () => {
     expect(historyReducer(state, { type: "quiet", mutate: (d) => d })).toBe(state);
   });
 
-  // Switching region empties every pin's count type, so the region travels with
-  // the pins — undoing one without the other would leave the list wearing one
-  // region's settings under another's name.
+  // The region lives in the undo document alongside the pins, so a change of
+  // region is a step that can be walked back like any other.
   it("carries the region back with the pins", () => {
     const start: MapDoc = {
       ...EMPTY_DOC,
       region: "northeast",
-      pins: [{ ...pin("A"), atrSubtypeSelect: "Class" }],
+      pins: [{ ...pin("A"), atrClass: true }],
     };
     let state = initialHistory(start);
-    state = commit(state, "switching to Southwest", (d) => ({
-      ...d,
-      region: "southwest",
-      pins: d.pins.map((p) => ({ ...p, atrSubtypeSelect: "" })),
-    }));
-    expect(state.doc.pins[0].atrSubtypeSelect).toBe("");
+    state = commit(state, "switching to Southwest", (d) => ({ ...d, region: "southwest" }));
+    expect(state.doc.region).toBe("southwest");
+    // A region no longer decides how an ATR pin is named (DEV-355), so a switch
+    // has nothing to invalidate: what was ticked is still ticked afterwards.
+    expect(state.doc.pins[0].atrClass).toBe(true);
 
     state = undo(state);
     expect(state.doc.region).toBe("northeast");
-    expect(state.doc.pins[0].atrSubtypeSelect).toBe("Class");
+    expect(state.doc.pins[0].atrClass).toBe(true);
   });
 });

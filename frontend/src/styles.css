@@ -2301,6 +2301,16 @@ html[data-theme="dark"] .layer-check:indeterminate {
 .extra-field { min-width: 0; }
 .extra-field + .extra-field:not(.extra-grid .extra-field) { margin-top: 10px; }
 .pin-card .mini-input, .pin-card .mini-select { margin-top: 0; }
+/* ATR study options (DEV-355): Volume / Class / Speed as one labelled group,
+   with "more than 2 lanes" standing apart from it. A row that wraps rather than
+   a grid — the three labels are short and of different lengths, and a column
+   each would leave the panel mostly empty. */
+.check-line { display: flex; align-items: center; gap: 7px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); cursor: pointer; }
+.check-line input { width: 15px; min-height: 15px; height: 15px; margin: 0; accent-color: var(--blue); }
+.check-line:has(input:checked) { color: var(--ink); font-weight: 500; }
+.check-group { display: flex; flex-wrap: wrap; gap: 7px 16px; }
+/* Its own line under the group, far enough down to read as a separate question. */
+.check-line-standalone { margin-top: 11px; }
 .speed-toggle { display: flex; align-items: center; gap: 8px; margin-top: 11px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); cursor: pointer; }
 .speed-toggle input { width: 15px; min-height: 15px; height: 15px; accent-color: var(--green); }
 .speed-toggle.checked { color: #247b5c; font-weight: 500; }

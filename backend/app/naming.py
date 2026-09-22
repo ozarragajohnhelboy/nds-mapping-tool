@@ -21,14 +21,15 @@ Rules (unchanged from v3, plus the v4 name override):
   number — the pin is numbered by the app like every other, so reordering the
   list rewrites the "-001" and leaves the id where it is.
 - TMC: optional free-text duration, then "(N PERSON)" when persons > 1.
-- ATR: a custom duration replaces the leading "24-HR" of the chosen subtype,
-  or forms "<duration> VOLUME" when no subtype is chosen.
+- ATR: the ticked study options, always written "Volume Class Speed" in that
+  order, then "(Large)" when the site has more than 2 lanes.
 - OTHER: prefix + an optional suffix override (automatic counter when blank).
 
-One deliberate fix over v3: the ATR custom duration is normalized so that
-"48", "48-", "48HR" and "48-HR" all produce "48-HR". v3 concatenated blindly,
-so typing "48-HR" (as its own placeholder suggested!) yielded "48-HR-HR …" when
-a subtype was selected, while bare "48" yielded "48 VOLUME" without one.
+DEV-355 replaced the v3 ATR rule — a free-text duration substituted into a
+region-specific count type, which meant "24-HR VOLUME CLASS (2 MACHINES)" in one
+region and nothing at all in another — with the four checkboxes above. The
+options are the same everywhere now, so an ATR pin reads the same way whichever
+region the map is for, and an unticked one is simply "ATR-001".
 
 NOTE: frontend/src/naming.ts mirrors this logic for the live preview.
 Keep both in sync.
@@ -37,8 +38,19 @@ import re
 
 from .models import Pin
 
-_HR_SUFFIX = re.compile(r"[\s-]*HRS?$", re.IGNORECASE)
-_LEADING_HR = re.compile(r"^\d+-HR")
+# The ATR study options, as (field, word) in the order a name writes them.
+# The order is this tuple's, never the order the boxes were ticked in: two
+# counters doing the same study have to produce the same name, and an analyst
+# reading down the list should be able to compare two names word by word.
+ATR_STUDY_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("atr_volume", "Volume"),
+    ("atr_class", "Class"),
+    ("atr_speed", "Speed"),
+)
+# What more than 2 lanes adds, and the one generated option in brackets. Last in
+# the name, after any study options, because it qualifies the whole count.
+ATR_LARGE_SUFFIX = "(Large)"
+
 # The "-NNN" sequence group in a name (the number after the first hyphen).
 _SEQ = re.compile(r"-(\d+)")
 # Anything in brackets — "(2 PERSON)" — which tags a name rather than numbering
@@ -56,7 +68,7 @@ def pad(n: int) -> str:
 def seq_in_name(name: str) -> int | None:
     """The number a name carries in its "-NNN" group, or None when it has none.
 
-    "ATR-001 48-HR VOLUME" -> 1, and "CAM-001" -> 1, which is what pairs the two
+    "ATR-001 Volume Class" -> 1, and "CAM-001" -> 1, which is what pairs the two
     up on export. Mirrors seqInName() in frontend/src/naming.ts.
     """
     match = _SEQ.search(_TAG.sub("", name))
@@ -81,10 +93,36 @@ def visible_seq(p: Pin, name: str) -> int | None:
     return seq_in_name(name)
 
 
-def normalize_atr_duration(raw: str) -> str:
-    """'48' | '48-' | '48HR' | '48 HR' | '48-HR' -> '48-HR'. Empty stays empty."""
-    s = _HR_SUFFIX.sub("", raw.strip()).rstrip("-").strip()
-    return f"{s}-HR" if s else ""
+def atr_study_options(p: Pin) -> list[str]:
+    """The words an ATR pin's ticked study options contribute, in fixed order.
+
+    Empty for a pin with nothing ticked, which is what leaves its name as the
+    bare "ATR-001". Mirrors atrStudyOptions() in frontend/src/naming.ts.
+    """
+    return [word for field, word in ATR_STUDY_OPTIONS if getattr(p, field)]
+
+
+def atr_option_words(p: Pin) -> list[str]:
+    """Every word the four checkboxes contribute, in the order a name writes them.
+
+    "(Large)" is one of them and always the last: it is written differently — in
+    brackets — but it is put on and taken off exactly as the other three are.
+    Mirrors atrOptionWords() in frontend/src/naming.ts.
+    """
+    words = atr_study_options(p)
+    return [*words, ATR_LARGE_SUFFIX] if p.atr_large else words
+
+
+def atr_options_tail(p: Pin) -> str:
+    """Everything the four checkboxes add to a name, leading space and all.
+
+    " Volume Class Speed (Large)", down to "" when nothing is ticked. Its
+    counterpart in frontend/src/naming.ts is used twice over — to build the
+    automatic name and to bring a typed one up to date when a box is ticked —
+    so it lives here as one function too, and the two stay comparable.
+    """
+    words = atr_option_words(p)
+    return f" {' '.join(words)}" if words else ""
 
 
 def build_names(pins: list[Pin]) -> list[str]:
@@ -181,18 +219,10 @@ def _name_for(p: Pin, n: int) -> str:
             name += f" ({p.persons} PERSON)"
         return name
 
-    # ATR
-    duration = normalize_atr_duration(p.atr_duration_custom)
-    subtype = p.atr_subtype_select
-    if duration and subtype:
-        # "24-HR VOLUME CLASS …" -> "<duration> VOLUME CLASS …"
-        # (lambda replacement so user input can't inject regex escapes)
-        name += " " + _LEADING_HR.sub(lambda _: duration, subtype, count=1)
-    elif duration:
-        name += f" {duration} VOLUME"
-    elif subtype:
-        name += f" {subtype}"
-    return name
+    # ATR: the ticked study options in their fixed order, then "(Large)" for a
+    # site of more than 2 lanes. Nothing ticked leaves the stem as it stands, so
+    # a pin nobody has said anything about exports as plain "ATR-001".
+    return name + atr_options_tail(p)
 
 
 # ── Output filename ─────────────────────────────────────────────────────────

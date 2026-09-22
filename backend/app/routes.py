@@ -117,8 +117,6 @@ def config() -> dict:
             {
                 "key": r["key"],
                 "label": r["label"],
-                "atrSubtypes": r["atr_subtypes"],
-                "hideAtrDuration": r["hide_atr_duration"],
                 "allowSpeedToggle": r["allow_speed_toggle"],
             }
             for r in REGIONS

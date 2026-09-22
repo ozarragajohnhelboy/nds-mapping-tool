@@ -225,8 +225,21 @@ export interface Pin {
   nameOverride: string;
   persons: number;
   tmcDuration: string;
-  atrSubtypeSelect: string;
-  atrDurationCustom: string;
+  /** What is being measured at this ATR, as three independent options in place
+   *  of the region-specific "count type" list and free-text duration they
+   *  replace (DEV-355). The name writes whichever are ticked in one fixed
+   *  order — "ATR-001 Volume Class Speed" — so two counters doing the same
+   *  study read the same way whichever region the map is for. */
+  atrVolume: boolean;
+  atrClass: boolean;
+  atrSpeed: boolean;
+  /** More than 2 lanes, which reaches the name as a trailing "(Large)". Not one
+   *  of the study options above: it describes the road rather than the count,
+   *  so it is ticked apart from them and always written last. */
+  atrLarge: boolean;
+  /** Whether the client asked for speed here, which turns the exported pin
+   *  green. A South Central convention about the *pin*, not about the name —
+   *  unlike `atrSpeed`, which is a study option and is written into it. */
   speedRequest: boolean;
   otherColorKey: string;
   /** Optional suffix override after the dash, used only for OTHER pins. */
@@ -548,15 +561,20 @@ export interface MapIcon {
 /** Icon as returned by POST /api/parse (no client id yet). */
 export type ServerIcon = Omit<MapIcon, "id">;
 
-/** A region decides how pins are named and which count types they offer. It
- *  deliberately carries no output filename template: that convention is one
- *  and the same everywhere (AppConfig.defaultFilenameTemplate), so switching
- *  region cannot introduce a second one. */
+/**
+ * A region, and the one thing left that still varies by one.
+ *
+ * It deliberately carries no output filename template: that convention is one
+ * and the same everywhere (AppConfig.defaultFilenameTemplate), so switching
+ * region cannot introduce a second one. Nor does it carry ATR count types any
+ * more — DEV-355 replaced those per-region lists with the study checkboxes
+ * every region shows, so a region no longer decides how a pin is named at all.
+ * `allowSpeedToggle` is about the pin's color, which is still South Central's
+ * own convention.
+ */
 export interface RegionInfo {
   key: string;
   label: string;
-  atrSubtypes: string[];
-  hideAtrDuration: boolean;
   allowSpeedToggle: boolean;
 }
 
@@ -810,8 +828,12 @@ export function newPin(
     nameOverride: "",
     persons: 1,
     tmcDuration: "",
-    atrSubtypeSelect: "",
-    atrDurationCustom: "",
+    // Every study option starts unticked, so a new ATR pin is simply "ATR-001"
+    // until an analyst says what is being counted there.
+    atrVolume: false,
+    atrClass: false,
+    atrSpeed: false,
+    atrLarge: false,
     speedRequest: false,
     otherColorKey: defaultOtherKey,
     otherSuffix: "",
@@ -826,7 +848,7 @@ export function newPin(
  * Switch a pin to another study type, dropping the settings that belonged to
  * the old one. The label and name override are cleared so the name falls back
  * to the new type (an ATR pin left named "asd-1" would still export that way);
- * the duration / count-type / suffix fields are cleared for the same reason.
+ * the duration / study-option / suffix fields are cleared for the same reason.
  * `otherColorKey` survives — it is only a color preference, and OTHER needs
  * a valid key whenever the pin comes back to that type. So does everything the
  * pin was uploaded with (name, color, folder, description): that is where the
@@ -842,8 +864,10 @@ export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin
     speedRequest: false,
     persons: type === "TMC" ? pin.persons : 1,
     tmcDuration: type === "TMC" ? pin.tmcDuration : "",
-    atrSubtypeSelect: type === "ATR" ? pin.atrSubtypeSelect : "",
-    atrDurationCustom: type === "ATR" ? pin.atrDurationCustom : "",
+    atrVolume: type === "ATR" && pin.atrVolume,
+    atrClass: type === "ATR" && pin.atrClass,
+    atrSpeed: type === "ATR" && pin.atrSpeed,
+    atrLarge: type === "ATR" && pin.atrLarge,
     otherSuffix: type === "OTHER" ? pin.otherSuffix : "",
     otherColorKey: pin.otherColorKey || defaultOtherKey,
   };

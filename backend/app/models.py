@@ -90,9 +90,23 @@ class Pin(Placemark):
     # TMC fields
     persons: int = Field(default=1, ge=1)
     tmc_duration: str = ""
-    # ATR fields
-    atr_subtype_select: str = ""
-    atr_duration_custom: str = ""
+    # ATR fields. What is being measured at this counter, as three independent
+    # options in place of the region-specific "count type" list and free-text
+    # duration they replace (DEV-355). Ticking them is all there is to it: the
+    # name spells them out in one fixed order, so two counters doing the same
+    # study read the same way whichever region the map is for.
+    atr_volume: bool = False
+    atr_class: bool = False
+    atr_speed: bool = False
+    # More than 2 lanes, which reaches the name as a trailing "(Large)". Not one
+    # of the study options: it describes the road rather than the count, so it
+    # is chosen apart from the three above and written last, in brackets,
+    # whatever else is ticked.
+    atr_large: bool = False
+    # Whether the client asked for speed at this location, which turns the
+    # exported pin green. A South Central convention about the *pin*, not about
+    # the name — unlike atr_speed above, which is a study option and is written
+    # into it.
     speed_request: bool = False
     # OTHER fields
     other_color_key: OtherColorKey = DEFAULT_OTHER_KEY

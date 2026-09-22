@@ -66,8 +66,8 @@ export function withCustomId(nameOverride: string, pin: Pin): string {
 /** The "-NNN" sequence group in a name (the number after the first hyphen). */
 const SEQ_RE = /-(\d+)/;
 /**
- * Anything in brackets — "(2 PERSON)" — which tags a name rather than numbering
- * it, so a pass looking for the pin's number steps over it.
+ * Anything in brackets — "(2 PERSON)", "(Large)" — which tags a name rather
+ * than numbering it, so a pass looking for the pin's number steps over it.
  *
  * The client's own id is no longer among these: it is written bare, after a
  * space. It stays safe because the app's own "-NNN" is always ahead of it in
@@ -95,14 +95,143 @@ export function withSeqInName(name: string, n: number): string {
   });
 }
 
-/** "48" | "48-" | "48HR" | "48 HR" | "48-HR"  ->  "48-HR". Empty stays empty. */
-export function normalizeAtrDuration(raw: string): string {
-  const s = raw
-    .trim()
-    .replace(/[\s-]*HRS?$/i, "")
-    .replace(/-+$/, "")
-    .trim();
-  return s ? `${s}-HR` : "";
+/** One of the three things an ATR count can measure, by the field that holds it. */
+export type AtrStudyOption = "atrVolume" | "atrClass" | "atrSpeed";
+
+/** Every ATR checkbox: the three study options and the lane count together. */
+export type AtrOptionField = AtrStudyOption | "atrLarge";
+
+/** Just the ticked state of those four boxes — all the naming rule needs. */
+export type AtrOptions = Pick<Pin, AtrOptionField>;
+
+/**
+ * The ATR study options, in the order a name writes them.
+ *
+ * The order is this list's, never the order the boxes were ticked in: two
+ * counters doing the same study have to produce the same name, and an analyst
+ * reading down the panel should be able to compare two names word by word.
+ * Drives both the checkboxes and the name, so the panel cannot drift from what
+ * the export says.
+ */
+export const ATR_STUDY_OPTIONS: readonly { field: AtrStudyOption; label: string }[] = [
+  { field: "atrVolume", label: "Volume" },
+  { field: "atrClass", label: "Class" },
+  { field: "atrSpeed", label: "Speed" },
+];
+
+/** What more than 2 lanes adds, and the one generated option in brackets. Last
+ *  in the name, after any study options, because it qualifies the whole count. */
+export const ATR_LARGE_SUFFIX = "(Large)";
+
+/**
+ * The words an ATR pin's ticked study options contribute, in fixed order.
+ *
+ * Empty for a pin with nothing ticked, which is what leaves its name as the
+ * bare "ATR-001". Mirrors atr_study_options() in backend/app/naming.py.
+ */
+export function atrStudyOptions(p: AtrOptions): string[] {
+  return ATR_STUDY_OPTIONS.filter(({ field }) => p[field]).map(({ label }) => label);
+}
+
+/**
+ * Every word the four checkboxes contribute, in the order a name writes them.
+ *
+ * "(Large)" is one of them and always the last: it is written differently — in
+ * brackets — but it is put on and taken off exactly as the other three are, so
+ * every rule below can treat the four as one list. Mirrors atr_option_words()
+ * in backend/app/naming.py.
+ */
+export function atrOptionWords(p: AtrOptions): string[] {
+  const words = atrStudyOptions(p);
+  return p.atrLarge ? [...words, ATR_LARGE_SUFFIX] : words;
+}
+
+/**
+ * Everything the four checkboxes add to a name, leading space and all.
+ *
+ * " Volume Class Speed (Large)", down to "" when nothing is ticked. One
+ * definition, used both to build the automatic name and to bring a typed one
+ * up to date below — a second spelling of this string would be a panel that
+ * says one thing and a file that says another. Mirrors atr_options_tail() in
+ * backend/app/naming.py.
+ */
+export function atrOptionsTail(p: AtrOptions): string {
+  const words = atrOptionWords(p);
+  return words.length ? ` ${words.join(" ")}` : "";
+}
+
+/** Every word the checkboxes can write, whichever boxes are ticked. */
+const ATR_ALL_OPTION_WORDS = [...ATR_STUDY_OPTIONS.map(({ label }) => label), ATR_LARGE_SUFFIX];
+
+/** One of those words sitting at the very end of a name, with the space before
+ *  it. Stripped off one at a time, so a run of them comes away together. */
+const TRAILING_OPTION_RE = new RegExp(
+  `\\s*(?:${ATR_ALL_OPTION_WORDS.map(escapeRe).join("|")})$`,
+  "i",
+);
+
+/** A typed name with the option words trailing it taken back off.
+ *
+ *  However many there are and whatever order they are in — a name is being
+ *  re-ended, so what matters is that nothing the checkboxes wrote is left
+ *  behind to be written a second time. Words further in are left alone: they
+ *  are part of what somebody typed, not a tail the rule put there. */
+function withoutTrailingOptions(typed: string): string {
+  let stem = typed.replace(/\s+$/, "");
+  for (let next = stem.replace(TRAILING_OPTION_RE, ""); next !== stem; ) {
+    stem = next;
+    next = stem.replace(TRAILING_OPTION_RE, "");
+  }
+  return stem;
+}
+
+/** Whether a name is already carrying this word as a word of its own, rather
+ *  than as letters inside a longer one — "Volume Rd" carries Volume, "Vol"
+ *  does not. Case-insensitive: somebody who typed "volume" has said it. */
+const carriesOptionWord = (name: string, word: string): boolean =>
+  new RegExp(`(^|[^A-Za-z])${escapeRe(word)}($|[^A-Za-z])`, "i").test(name);
+
+/**
+ * A typed ATR name with its study-option words brought up to date.
+ *
+ * A name somebody typed is the pin's name, and ticking a box does not take that
+ * away — but it does have to show up, or an analyst who renames a pin and then
+ * spots a missing option has no way to add it short of retyping the name. So
+ * the option words are re-ended: whatever the checkboxes had written on the end
+ * comes off, and what they say now goes on. "Creek Rd count Volume" with Class
+ * ticked becomes "Creek Rd count Volume Class", and unticking both gives
+ * "Creek Rd count" back.
+ *
+ * A word the name is already carrying is never written a second time. An
+ * analyst who renamed a pin "Volume Rd at 5th" has said Volume once; ticking
+ * Class there adds Class alone rather than reading back "Volume Rd at 5th
+ * Volume Class". This is what makes ticking and unticking a box safe to do
+ * repeatedly: every pass over the same name produces the same name.
+ *
+ * The client's Custom ID is settled onto the end of a typed name (see
+ * commitPinNumbers in App.tsx), so it is lifted off and put back afterwards —
+ * the options describe the study and belong in front of it, the way they do in
+ * a name the app composed.
+ */
+export function withAtrOptions(pin: Pin, next: Partial<AtrOptions>): string {
+  const typed = pin.nameOverride.trim();
+  // No typed name to keep: the automatic one already follows the checkboxes.
+  if (!typed) return pin.nameOverride;
+
+  const customId = pin.customId.trim();
+  const idTail = customId && typed.endsWith(` ${customId}`) ? ` ${customId}` : "";
+  const body = idTail ? typed.slice(0, -idTail.length) : typed;
+
+  const stem = withoutTrailingOptions(body);
+  // Nothing typed but the option words themselves — there is no name here to
+  // keep, so the pin goes back to the automatic one rather than exporting as
+  // " Class".
+  if (!stem.trim()) return "";
+
+  const words = atrOptionWords({ ...pin, ...next }).filter(
+    (word) => !carriesOptionWord(stem, word),
+  );
+  return words.length ? `${stem} ${words.join(" ")}${idTail}` : `${stem}${idTail}`;
 }
 
 function nameFor(p: Pin, n: number): string {
@@ -138,16 +267,10 @@ function nameFor(p: Pin, n: number): string {
     return name;
   }
 
-  const duration = normalizeAtrDuration(p.atrDurationCustom);
-  const subtype = p.atrSubtypeSelect;
-  if (duration && subtype) {
-    name += " " + subtype.replace(/^\d+-HR/, () => duration);
-  } else if (duration) {
-    name += ` ${duration} VOLUME`;
-  } else if (subtype) {
-    name += ` ${subtype}`;
-  }
-  return name;
+  // ATR: the ticked study options in their fixed order, then "(Large)" for a
+  // site of more than 2 lanes. Nothing ticked leaves the stem as it stands, so
+  // a pin nobody has said anything about exports as plain "ATR-001".
+  return name + atrOptionsTail(p);
 }
 
 const emptyCounts = (): Record<Pin["type"], number> => ({
