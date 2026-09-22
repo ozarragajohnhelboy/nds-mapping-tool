@@ -33,6 +33,7 @@ from .database import (
 )
 from .kml_io import ParseError, parse_location_file, parse_route_file, parse_upload
 from .kmz_builder import build_kml, build_kmz
+from .naming import export_filename
 from .models import (
     GenerateRequest,
     MyPlacesDocument,
@@ -89,6 +90,8 @@ def config() -> dict:
         "version": APP_VERSION,
         "googleMapsApiKey": settings.google_maps_api_key,
         "defaultRegion": DEFAULT_REGION,
+        # One template, served once, for every region — a region has no
+        # filename convention of its own to send (DEV-354).
         "defaultFilenameTemplate": DEFAULT_FILENAME_TEMPLATE,
         "defaultOtherKey": DEFAULT_OTHER_KEY,
         "otherPinPresets": OTHER_PIN_PRESETS,
@@ -115,7 +118,6 @@ def config() -> dict:
                 "key": r["key"],
                 "label": r["label"],
                 "atrSubtypes": r["atr_subtypes"],
-                "filenameTemplate": r["filename_template"],
                 "hideAtrDuration": r["hide_atr_duration"],
                 "allowSpeedToggle": r["allow_speed_toggle"],
             }
@@ -310,7 +312,11 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
         if export_format == "kmz"
         else build_kml(*args).encode("utf-8")
     )
-    filename = f"{payload.file_name or 'Output'}.{export_format}"
+    # The name the analyst typed, made safe to save under and given the chosen
+    # extension once — see naming.export_filename. The browser names the
+    # download by the same rule, so the attachment and the file on their disk
+    # are the same name.
+    filename = export_filename(payload.file_name, export_format)
     _record_file_activity(
         request,
         filename=filename,

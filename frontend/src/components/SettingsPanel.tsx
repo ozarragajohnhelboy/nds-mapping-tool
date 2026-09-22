@@ -168,6 +168,11 @@ export function SettingsPanel({
         </select>
       </div>
 
+      {/* One template, whatever the region: MAP_(Firm)_(Client Name)_
+          (City/State)_(Dates)_v#. Type over the placeholders — reset puts the
+          template back, and it is the same template to come back to
+          everywhere, so an analyst who moves between regions never has to
+          learn a second convention (DEV-354). */}
       <div className="field-group">
         <label htmlFor="outFileName">Output filename</label>
         <div className="filename-row">
@@ -180,14 +185,19 @@ export function SettingsPanel({
           />
           <button
             className="icon-btn"
-            title="Reset to the region's template"
-            aria-label="Reset filename to the region's template"
-            disabled={locked || !region}
+            title="Reset to the standard template"
+            aria-label="Reset filename to the standard template"
+            disabled={locked}
             onClick={onResetFileName}
           >
             <IconRotateCcw size={14} />
           </button>
         </div>
+        <p className="hint">
+          Type this job’s own details over the placeholders — firm, client, city
+          and state, date or dates — and end with the version: v1, v2, and so
+          on. The {exportFormat.toUpperCase()} is saved under this name.
+        </p>
       </div>
 
       {/* Keep both formats visible and the selection aligned with config order. */}

@@ -1,7 +1,10 @@
 /**
- * Live name preview — MUST stay in sync with backend/app/naming.py, which is
- * the source of truth used for the exported KMZ. The rules are ported from
- * buildName() in the original mapping_tool_v3.0.html macro.
+ * The names things export under: each pin's, and the file's.
+ *
+ * MUST stay in sync with backend/app/naming.py, which is the source of truth
+ * used for the exported KMZ. The pin rules are ported from buildName() in the
+ * original mapping_tool_v3.0.html macro; the output filename rules are at the
+ * foot of the file.
  */
 import type { Pin } from "./types";
 
@@ -206,4 +209,45 @@ export function countByType(pins: Pin[]): Record<Pin["type"], number> {
   const counts = emptyCounts();
   for (const p of pins) counts[p.type] += 1;
   return counts;
+}
+
+// ── Output filename ─────────────────────────────────────────────────────────
+// What the analyst types in "Output filename" is what the download is called,
+// so the two rules below are all that stands between a typed name and the file
+// on their disk. MUST stay in sync with safe_file_stem / export_filename in
+// backend/app/naming.py, which names the attachment the same bytes arrive as.
+
+/**
+ * The characters Windows refuses in a filename, which is the strictest of the
+ * machines these files land on. The slash matters most: the shared template's
+ * (City/State) placeholder carries one, and so does a location typed as
+ * "Austin/TX", and a slash left in a download's name is read as a folder that
+ * isn't there. A run of them collapses to one hyphen — a separator that still
+ * reads as a separator, so "Austin/TX" becomes "Austin-TX".
+ */
+const UNSAFE_IN_FILENAME = /[\\/:*?"<>|\x00-\x1f]+/g;
+
+/** An extension the app itself puts on. Stripped before the chosen one is
+ *  added, so a name already ending in ".kmz" — pasted, or typed by somebody
+ *  being thorough — does not download as "….kmz.kmz". */
+const EXPORT_SUFFIX = /\.(kmz|kml)\s*$/i;
+
+/**
+ * A typed output name as a filename, with no extension on it yet.
+ *
+ * Trailing dots and spaces go too: Windows drops them silently when it saves,
+ * so a name ending in one is not the name the analyst would get back.
+ */
+export function safeFileStem(name: string, fallback = "Output"): string {
+  const stem = name
+    .trim()
+    .replace(EXPORT_SUFFIX, "")
+    .replace(UNSAFE_IN_FILENAME, "-")
+    .replace(/^[\s.]+|[\s.]+$/g, "");
+  return stem || fallback;
+}
+
+/** The name an export downloads as: the typed name, then the extension once. */
+export function exportFileName(name: string, format: string, fallback = "Output"): string {
+  return `${safeFileStem(name, fallback)}.${format}`;
 }

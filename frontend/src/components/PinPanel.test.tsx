@@ -25,7 +25,6 @@ const region: RegionInfo = {
   key: "FL_SE",
   label: "FL & SE",
   atrSubtypes: ["24-HR VOLUME"],
-  filenameTemplate: "MAP",
   hideAtrDuration: false,
   allowSpeedToggle: false,
 };

@@ -1,8 +1,8 @@
 """Domain constants ported 1:1 from mapping_tool_v3.0.html.
 
 This module is the single source of truth: the frontend fetches all of it at
-boot via GET /api/config, so region lists, subtype presets, pin colors and
-filename templates can never drift between client and server.
+boot via GET /api/config, so region lists, subtype presets, pin colors and the
+output filename template can never drift between client and server.
 """
 
 # Style every polygon is written in on export — the study-area square the app
@@ -58,8 +58,27 @@ EXPORT_MEDIA_TYPES = {
 }
 DEFAULT_EXPORT_FORMAT = "kmz"
 
-DEFAULT_FILENAME_TEMPLATE = "MAP-[mm.dd.yyyy] [client name]- [email subject] [city, state]"
-SOUTH_CENTRAL_FILENAME_TEMPLATE = "MAP_(Firm)_(Client)_(City, State)_(yyyy-mm-dd)_v#"
+# The output filename every export starts from, in every region.
+#
+# Regions used to word this differently — South Central named its fields in
+# parentheses and dated them yyyy-mm-dd, everywhere else used brackets and
+# mm.dd.yyyy — so an analyst working two regions had two conventions to keep
+# straight and a folder of exports that sorted differently depending on who
+# made them. DEV-354 settled on one, and this is it: same wording, same
+# capitalisation, same underscores, same field order, wherever the job is. The
+# regions below deliberately have no template of their own to drift from it.
+#
+# The parenthesised words are placeholders to type over — the firm, the client,
+# the city and state the study is in, the date or dates it covers — and the
+# name ends in a version: a lowercase "v" and the analyst's number ("v1",
+# "v2"), ahead of the extension the export puts on.
+#
+# (City/State) names the location field. That slash lives in the placeholder,
+# not in the file: a name is made filename-safe on the way out, which turns a
+# slash — the placeholder's own, or one typed in "Austin/TX" — into a hyphen,
+# so the city and state end up separated by something a filesystem will take.
+# See naming.safe_file_stem.
+DEFAULT_FILENAME_TEMPLATE = "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#"
 
 # Preset ATR subtype options per region (users may also free-type a duration).
 _FL_SE_SUBTYPES = [
@@ -95,7 +114,6 @@ REGIONS = [
         "key": "NOCAL",
         "label": "NoCal",
         "atr_subtypes": [],
-        "filename_template": DEFAULT_FILENAME_TEMPLATE,
         "hide_atr_duration": True,
         "allow_speed_toggle": False,
     },
@@ -103,7 +121,6 @@ REGIONS = [
         "key": "SOCAL",
         "label": "SoCal",
         "atr_subtypes": ["24-HR VOLUME"],
-        "filename_template": DEFAULT_FILENAME_TEMPLATE,
         "hide_atr_duration": False,
         "allow_speed_toggle": False,
     },
@@ -111,7 +128,6 @@ REGIONS = [
         "key": "FL_SE",
         "label": "FL & SE",
         "atr_subtypes": _FL_SE_SUBTYPES,
-        "filename_template": DEFAULT_FILENAME_TEMPLATE,
         "hide_atr_duration": False,
         "allow_speed_toggle": False,
     },
@@ -119,7 +135,6 @@ REGIONS = [
         "key": "NE_MIDATL",
         "label": "NE & Mid Atlantic",
         "atr_subtypes": _NE_MIDATL_SUBTYPES,
-        "filename_template": DEFAULT_FILENAME_TEMPLATE,
         "hide_atr_duration": False,
         "allow_speed_toggle": False,
     },
@@ -127,7 +142,6 @@ REGIONS = [
         "key": "SOUTH_CENTRAL",
         "label": "South Central",
         "atr_subtypes": [],
-        "filename_template": SOUTH_CENTRAL_FILENAME_TEMPLATE,
         "hide_atr_duration": True,
         "allow_speed_toggle": True,
     },

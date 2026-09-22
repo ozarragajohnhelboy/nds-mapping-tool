@@ -1,4 +1,8 @@
-"""Pin display-name builder — port of buildName() from mapping_tool_v3.0.html.
+"""The names things export under: each pin's, and the file's.
+
+Pin display names are a port of buildName() from mapping_tool_v3.0.html; the
+output filename is the shared template of DEV-354, turned into something a
+filesystem will take (see safe_file_stem at the foot of this module).
 
 Rules (unchanged from v3, plus the v4 name override):
 - A non-blank name_override is used verbatim and short-circuits every rule
@@ -189,3 +193,37 @@ def _name_for(p: Pin, n: int) -> str:
     elif subtype:
         name += f" {subtype}"
     return name
+
+
+# ── Output filename ─────────────────────────────────────────────────────────
+# What the analyst types in "Output filename" is what the download is called,
+# so the two rules below are all that stands between a typed name and the file
+# on their disk. NOTE: frontend/src/naming.ts mirrors both so the browser names
+# the download exactly as this names the attachment. Keep them in sync.
+
+# The characters Windows refuses in a filename, which is the strictest of the
+# machines these files land on. The slash matters most: the shared template's
+# (City/State) placeholder carries one, and so does a location typed as
+# "Austin/TX", and a slash left in a download's name is read as a folder that
+# isn't there. A run of them collapses to one hyphen — a separator that still
+# reads as a separator, so "Austin/TX" becomes "Austin-TX".
+_UNSAFE_IN_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
+# An extension the app itself puts on. Stripped before the chosen one is added
+# so a name already ending in ".kmz" — pasted, or typed by somebody being
+# thorough — does not export as "….kmz.kmz".
+_EXPORT_SUFFIX = re.compile(r"\.(kmz|kml)\s*$", re.IGNORECASE)
+
+
+def safe_file_stem(name: str, fallback: str = "Output") -> str:
+    """A typed output name as a filename, with no extension on it yet.
+
+    Trailing dots and spaces go too: Windows drops them silently when it saves,
+    so a name ending in one is not the name the analyst would get back.
+    """
+    stem = _UNSAFE_IN_FILENAME.sub("-", _EXPORT_SUFFIX.sub("", (name or "").strip()))
+    return stem.strip(" .") or fallback
+
+
+def export_filename(name: str, export_format: str, fallback: str = "Output") -> str:
+    """The name an export downloads as: the typed name, then the extension once."""
+    return f"{safe_file_stem(name, fallback)}.{export_format}"

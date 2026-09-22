@@ -1,11 +1,14 @@
 """Naming rules ported from buildName() in mapping_tool_v3.0.html."""
 import pytest
 
+from app.constants import DEFAULT_FILENAME_TEMPLATE
 from app.models import Pin
 from app.naming import (
     build_name,
     build_names,
+    export_filename,
     normalize_atr_duration,
+    safe_file_stem,
     seq_in_name,
     visible_seq,
 )
@@ -260,3 +263,64 @@ def test_a_bracketed_id_is_never_read_as_the_pin_number():
     assert visible_seq(make("ATR", custom_id="ABC-12345", source_name="Bon Air St"),
                        "Bon Air St ABC-12345") is None
     assert visible_seq(make("TMC", custom_id="ABC-12345"), "TMC-001 ABC-12345") == 1
+
+
+# ── The output filename ─────────────────────────────────────────────────────
+# Mirrored by safeFileStem/exportFileName in frontend/src/naming.ts, which
+# names the download. These cases are the contract both sides keep.
+
+
+def test_the_shared_template_survives_being_made_safe():
+    """Reset, then export without typing: the name is the template, readable.
+
+    Only the (City/State) slash may move, and it becomes a hyphen — every other
+    character of the convention has to come through untouched, or "the same
+    template everywhere" stops meaning the same filename everywhere.
+    """
+    assert safe_file_stem(DEFAULT_FILENAME_TEMPLATE) == (
+        "MAP_(Firm)_(Client Name)_(City-State)_(Dates)_v#"
+    )
+
+
+@pytest.mark.parametrize(
+    "typed,expected",
+    [
+        # A completed name comes through as typed.
+        ("MAP_Kimley_Acme_Austin-TX_2026-09-22_v1",
+         "MAP_Kimley_Acme_Austin-TX_2026-09-22_v1"),
+        # The city and state as somebody would write them: the separator has to
+        # become one a filesystem will take, not disappear into the words.
+        ("MAP_Kimley_Acme_Austin/TX_2026-09-22_v1",
+         "MAP_Kimley_Acme_Austin-TX_2026-09-22_v1"),
+        # Windows' other refusals, and a whole path pasted in.
+        ('MAP_A:B*C?D"E<F>G|H', "MAP_A-B-C-D-E-F-G-H"),
+        ("C:\\Users\\me\\MAP_Acme_v1", "C-Users-me-MAP_Acme_v1"),
+        # Saved under a trailing dot or space, Windows drops it silently — so
+        # the name the analyst reads back is not the one they typed.
+        ("MAP_Acme_v1. ", "MAP_Acme_v1"),
+        # Nothing to name it after.
+        ("", "Output"),
+        ("   ", "Output"),
+    ],
+)
+def test_a_typed_name_becomes_a_filename(typed, expected):
+    assert safe_file_stem(typed) == expected
+
+
+@pytest.mark.parametrize(
+    "typed,export_format,expected",
+    [
+        ("MAP_Acme_v1", "kmz", "MAP_Acme_v1.kmz"),
+        ("MAP_Acme_v1", "kml", "MAP_Acme_v1.kml"),
+        # Typed with the extension already on it — once is once.
+        ("MAP_Acme_v1.kmz", "kmz", "MAP_Acme_v1.kmz"),
+        ("MAP_Acme_v1.KMZ", "kmz", "MAP_Acme_v1.kmz"),
+        # Typed for one format, exported as the other: the extension is the
+        # format actually being written, and there is still only one of it.
+        ("MAP_Acme_v1.kmz", "kml", "MAP_Acme_v1.kml"),
+        # A version is the end of the name, not an extension — ".v2" stays.
+        ("MAP_Acme.v2", "kmz", "MAP_Acme.v2.kmz"),
+    ],
+)
+def test_the_extension_goes_on_exactly_once(typed, export_format, expected):
+    assert export_filename(typed, export_format) == expected
