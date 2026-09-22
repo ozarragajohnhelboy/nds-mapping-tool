@@ -80,71 +80,23 @@ DEFAULT_EXPORT_FORMAT = "kmz"
 # See naming.safe_file_stem.
 DEFAULT_FILENAME_TEMPLATE = "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#"
 
-# Preset ATR subtype options per region (users may also free-type a duration).
-_FL_SE_SUBTYPES = [
-    "24-HR VOLUME",
-    "24-HR VOLUME (1 MACHINE)",
-    "24-HR VOLUME (2 MACHINES)",
-    "24-HR APPROACH VOLUME (1 MACHINE)",
-    "24-HR VOLUME CLASS (2 MACHINES)",
-    "24-HR VOLUME CLASS (1 MACHINE MULTICLASS)",
-    "24-HR VOLUME SPEED (2 MACHINES)",
-    "24-HR VOLUME SPEED (1 MACHINE MULTICLASS)",
-    "24-HR VOLUME CLASS SPEED (2 MACHINES)",
-    "24-HR VOLUME CLASS SPEED (1 MACHINE MULTICLASS)",
-]
-
-_NE_MIDATL_SUBTYPES = [
-    "24-HR VOLUME",
-    "24-HR VOLUME (1 MACHINE)",
-    "24-HR VOLUME (2 MACHINES)",
-    "24-HR VOLUME CLASS (2 MACHINES)",
-    "24-HR VOLUME CLASS (1 MACHINE MULTICLASS)",
-    "24-HR VOLUME SPEED (2 MACHINES)",
-    "24-HR VOLUME SPEED (1 MACHINE MULTICLASS)",
-    "24-HR VOLUME CLASS SPEED (2 MACHINES)",
-    "24-HR VOLUME CLASS SPEED (1 MACHINE MULTICLASS)",
-]
-
-# hide_atr_duration: regions with no formal count-type presets and no
-# custom-duration naming convention (v3 hid the Duration field for these).
-# allow_speed_toggle: the red/green "speed requested" toggle is South Central only.
+# A region no longer decides how an ATR pin is named. It used to carry a list of
+# count-type presets — ten of them in FL & SE, one in SoCal, none at all in NoCal
+# — so the same count was named differently depending on which region the map
+# was for, and in two regions could not be named at all. DEV-355 replaced the
+# whole list with the four checkboxes every region now shows (see
+# naming.ATR_STUDY_OPTIONS), which is why nothing about ATR naming is stored
+# here any more.
+#
+# allow_speed_toggle: the red/green "speed requested" toggle is South Central
+# only. It is a convention about the pin's color, not its name, so it survives
+# as the one genuinely regional thing left on a region.
 REGIONS = [
-    {
-        "key": "NOCAL",
-        "label": "NoCal",
-        "atr_subtypes": [],
-        "hide_atr_duration": True,
-        "allow_speed_toggle": False,
-    },
-    {
-        "key": "SOCAL",
-        "label": "SoCal",
-        "atr_subtypes": ["24-HR VOLUME"],
-        "hide_atr_duration": False,
-        "allow_speed_toggle": False,
-    },
-    {
-        "key": "FL_SE",
-        "label": "FL & SE",
-        "atr_subtypes": _FL_SE_SUBTYPES,
-        "hide_atr_duration": False,
-        "allow_speed_toggle": False,
-    },
-    {
-        "key": "NE_MIDATL",
-        "label": "NE & Mid Atlantic",
-        "atr_subtypes": _NE_MIDATL_SUBTYPES,
-        "hide_atr_duration": False,
-        "allow_speed_toggle": False,
-    },
-    {
-        "key": "SOUTH_CENTRAL",
-        "label": "South Central",
-        "atr_subtypes": [],
-        "hide_atr_duration": True,
-        "allow_speed_toggle": True,
-    },
+    {"key": "NOCAL", "label": "NoCal", "allow_speed_toggle": False},
+    {"key": "SOCAL", "label": "SoCal", "allow_speed_toggle": False},
+    {"key": "FL_SE", "label": "FL & SE", "allow_speed_toggle": False},
+    {"key": "NE_MIDATL", "label": "NE & Mid Atlantic", "allow_speed_toggle": False},
+    {"key": "SOUTH_CENTRAL", "label": "South Central", "allow_speed_toggle": True},
 ]
 
 REGION_KEYS = [r["key"] for r in REGIONS]

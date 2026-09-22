@@ -61,15 +61,11 @@ const CONFIG: AppConfig = {
     {
       key: "ne",
       label: "Northeast",
-      atrSubtypes: ["Class"],
-      hideAtrDuration: false,
       allowSpeedToggle: false,
     },
     {
       key: "sc",
       label: "South Central",
-      atrSubtypes: [],
-      hideAtrDuration: true,
       allowSpeedToggle: true,
     },
   ],

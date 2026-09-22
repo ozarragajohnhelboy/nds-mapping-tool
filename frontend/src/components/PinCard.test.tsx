@@ -14,8 +14,6 @@ const presets: OtherPreset[] = [
 const region: RegionInfo = {
   key: "FL_SE",
   label: "FL & SE",
-  atrSubtypes: ["24-HR VOLUME"],
-  hideAtrDuration: false,
   allowSpeedToggle: false,
 };
 
@@ -95,7 +93,8 @@ describe("PinCard — a pin uploaded from a client's file", () => {
     await openDetails();
 
     expect(screen.queryByLabelText("Duration")).not.toBeInTheDocument();
-    expect(screen.queryByText("Count type")).not.toBeInTheDocument();
+    expect(screen.queryByText("Study options")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "More than 2 lanes" })).not.toBeInTheDocument();
     expect(screen.queryByText("Pin color")).not.toBeInTheDocument();
   });
 

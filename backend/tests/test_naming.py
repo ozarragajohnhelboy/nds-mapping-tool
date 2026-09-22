@@ -7,7 +7,6 @@ from app.naming import (
     build_name,
     build_names,
     export_filename,
-    normalize_atr_duration,
     safe_file_stem,
     seq_in_name,
     visible_seq,
@@ -24,7 +23,8 @@ def make(type_="TMC", **kwargs) -> Pin:
         ("ATR-001", 1),
         ("CAM-001", 1),
         # The study settings trailing the stem are not the number.
-        ("ATR-012 48-HR VOLUME", 12),
+        ("ATR-012 Volume Class", 12),
+        ("ATR-012 Volume Class Speed (Large)", 12),
         ("TMC-007 6HR (2 PERSON)", 7),
         # Nothing to read: the export pairs a camera with a pin by this number,
         # so "no number" has to stay distinguishable from "number zero".
@@ -74,7 +74,7 @@ def test_tmc_duration_is_trimmed_and_blank_ignored():
 
 
 def test_other_is_prefix_and_counter_only():
-    pin = make("OTHER", tmc_duration="6HR", atr_subtype_select="24-HR VOLUME")
+    pin = make("OTHER", tmc_duration="6HR", atr_volume=True, atr_large=True)
     assert build_name([pin], 0) == "OTHER-001"
 
 
@@ -90,25 +90,87 @@ def test_other_suffix_ignores_leading_dash():
     assert build_name([make("OTHER", label="ASBW", other_suffix="-ABC")], 0) == "ASBW-ABC"
 
 
-def test_atr_subtype_only():
-    pin = make("ATR", atr_subtype_select="24-HR VOLUME")
-    assert build_name([pin], 0) == "ATR-001 24-HR VOLUME"
+# ── ATR study options (DEV-355) ─────────────────────────────────────────────
+# Four checkboxes in place of the old duration and region-specific count type:
+# Volume, Class and Speed, plus "more than 2 lanes". Every combination of them
+# is enumerated below — that is the whole naming rule, and the frontend's
+# "buildNames — ATR study options" block asserts the identical table.
 
 
-@pytest.mark.parametrize("raw", ["48", "48-", "48HR", "48 HR", "48-HR", " 48-hr "])
-def test_atr_custom_duration_replaces_subtype_prefix(raw):
-    pin = make("ATR", atr_subtype_select="24-HR VOLUME CLASS (2 MACHINES)",
-               atr_duration_custom=raw)
-    assert build_name([pin], 0) == "ATR-001 48-HR VOLUME CLASS (2 MACHINES)"
+ATR_COMBINATIONS = [
+    # (volume, klass, speed, large, name)
+    (False, False, False, False, "ATR-001"),
+    (True, False, False, False, "ATR-001 Volume"),
+    (False, True, False, False, "ATR-001 Class"),
+    (False, False, True, False, "ATR-001 Speed"),
+    (True, True, False, False, "ATR-001 Volume Class"),
+    (True, False, True, False, "ATR-001 Volume Speed"),
+    (False, True, True, False, "ATR-001 Class Speed"),
+    (True, True, True, False, "ATR-001 Volume Class Speed"),
+    (False, False, False, True, "ATR-001 (Large)"),
+    (True, False, False, True, "ATR-001 Volume (Large)"),
+    (False, True, False, True, "ATR-001 Class (Large)"),
+    (False, False, True, True, "ATR-001 Speed (Large)"),
+    (True, True, False, True, "ATR-001 Volume Class (Large)"),
+    (True, False, True, True, "ATR-001 Volume Speed (Large)"),
+    (False, True, True, True, "ATR-001 Class Speed (Large)"),
+    (True, True, True, True, "ATR-001 Volume Class Speed (Large)"),
+]
 
 
-def test_atr_custom_duration_without_subtype_forms_volume():
-    pin = make("ATR", atr_duration_custom="72")
-    assert build_name([pin], 0) == "ATR-001 72-HR VOLUME"
+@pytest.mark.parametrize("volume,klass,speed,large,expected", ATR_COMBINATIONS)
+def test_every_combination_of_atr_study_options(volume, klass, speed, large, expected):
+    pin = make("ATR", atr_volume=volume, atr_class=klass, atr_speed=speed, atr_large=large)
+    assert build_name([pin], 0) == expected
 
 
-def test_atr_no_duration_no_subtype():
-    assert build_name([make("ATR")], 0) == "ATR-001"
+def test_a_new_atr_pin_starts_with_nothing_ticked():
+    """The defaults are all four off, so a fresh pin is simply "ATR-001"."""
+    pin = make("ATR")
+    assert (pin.atr_volume, pin.atr_class, pin.atr_speed, pin.atr_large) == (
+        False, False, False, False,
+    )
+    assert build_name([pin], 0) == "ATR-001"
+
+
+def test_study_options_keep_their_order_however_they_were_ticked():
+    """The order is the rule's, not the analyst's — two counters doing the same
+    study have to produce the same name."""
+    ticked_backwards = make("ATR", atr_speed=True, atr_class=True, atr_volume=True)
+    assert build_name([ticked_backwards], 0) == "ATR-001 Volume Class Speed"
+
+
+def test_large_is_the_only_bracketed_option_and_comes_last():
+    pin = make("ATR", atr_class=True, atr_speed=True, atr_large=True)
+    name = build_name([pin], 0)
+    assert name == "ATR-001 Class Speed (Large)"
+    assert name.count("(") == 1
+    assert name.endswith("(Large)")
+
+
+def test_study_options_follow_the_pin_s_own_number():
+    pins = [make("ATR"), make("ATR", atr_volume=True), make("ATR", atr_large=True)]
+    assert build_names(pins) == ["ATR-001", "ATR-002 Volume", "ATR-003 (Large)"]
+
+
+def test_study_options_follow_a_custom_label():
+    pin = make("ATR", label="ASBW", atr_volume=True, atr_speed=True)
+    assert build_name([pin], 0) == "ASBW-001 Volume Speed"
+
+
+def test_study_options_are_appended_to_a_kept_client_name():
+    pin = make("ATR", source_name="Bon Air St", atr_volume=True, atr_large=True)
+    assert build_name([pin], 0) == "Bon Air St Volume (Large)"
+
+
+def test_study_options_say_nothing_about_the_pin_s_color():
+    """speed_request turns the pin green; atr_speed writes a word in the name.
+
+    Two different questions that happen to share a word, so neither may leak
+    into the other's answer.
+    """
+    assert build_name([make("ATR", speed_request=True)], 0) == "ATR-001"
+    assert build_name([make("ATR", atr_speed=True)], 0) == "ATR-001 Speed"
 
 
 def test_name_override_is_used_verbatim():
@@ -118,8 +180,8 @@ def test_name_override_is_used_verbatim():
 def test_name_override_short_circuits_type_extras():
     pin = make("TMC", name_override="Main & 5th", tmc_duration="48HR", persons=3)
     assert build_name([pin], 0) == "Main & 5th"
-    atr = make("ATR", name_override="Count 7", atr_duration_custom="72",
-               atr_subtype_select="24-HR VOLUME")
+    atr = make("ATR", name_override="Count 7", atr_volume=True, atr_class=True,
+               atr_speed=True, atr_large=True)
     assert build_name([atr], 0) == "Count 7"
     other = make("OTHER", name_override="Gate B", label="X", other_suffix="Z")
     assert build_name([other], 0) == "Gate B"
@@ -132,15 +194,6 @@ def test_blank_name_override_falls_back_to_auto_name():
 def test_name_override_does_not_disturb_numbering():
     pins = [make("TMC", name_override="Custom"), make("TMC")]
     assert build_names(pins) == ["Custom", "TMC-002"]
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [("48", "48-HR"), ("48-", "48-HR"), ("48-HR", "48-HR"), ("48hr", "48-HR"),
-     ("72 HRS", "72-HR"), ("", ""), ("  ", ""), ("-HR", "")],
-)
-def test_normalize_atr_duration(raw, expected):
-    assert normalize_atr_duration(raw) == expected
 
 
 # ── The client's own Custom ID ──────────────────────────────────────────────
@@ -171,9 +224,9 @@ def test_custom_id_takes_its_place_in_the_run():
 
 def test_the_study_settings_follow_the_id():
     """The id belongs to the location; the settings describe the study of it."""
-    pin = make("ATR", custom_id="821007", atr_duration_custom="48",
-               atr_subtype_select="24-HR VOLUME CLASS")
-    assert build_name([pin], 0) == "ATR-001 821007 48-HR VOLUME CLASS"
+    pin = make("ATR", custom_id="821007", atr_volume=True, atr_class=True,
+               atr_large=True)
+    assert build_name([pin], 0) == "ATR-001 821007 Volume Class (Large)"
 
 
 def test_a_tmc_wears_its_id_ahead_of_its_duration_and_persons():
@@ -213,7 +266,7 @@ def test_a_custom_id_rides_along_on_a_name_override():
 
 @pytest.mark.parametrize("typed", [
     "ATR-004 821007",
-    "ATR-004 821007 48-HR VOLUME",
+    "ATR-004 821007 Volume Class",
     # A hyphen is an edge as much as a space is.
     "ATR-821007",
 ])

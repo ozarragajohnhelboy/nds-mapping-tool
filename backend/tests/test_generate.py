@@ -84,14 +84,14 @@ def test_a_kept_client_name_still_takes_the_study_settings():
         Pin(lat=40.0, lon=-73.0, source_name="Bon Air St", type="TMC",
             tmc_duration="6HR", persons=2),
         Pin(lat=40.1, lon=-73.1, source_name="W 9th St", type="ATR",
-            atr_subtype_select="24-HR VOLUME"),
+            atr_volume=True, atr_class=True),
         Pin(lat=40.2, lon=-73.2, source_name="Live Oak Rd", type="OTHER"),
         Pin(lat=40.3, lon=-73.3, source_name="Emma St", type="OTHER",
             other_suffix="212"),
     ]
     assert build_names(pins) == [
         "Bon Air St 6HR (2 PERSON)",
-        "W 9th St 24-HR VOLUME",
+        "W 9th St Volume Class",
         "Live Oak Rd",  # no automatic "-001" bolted onto a client's name
         "Emma St-212",  # …but a suffix somebody typed is still theirs
     ]
@@ -252,8 +252,10 @@ def test_generated_kml_roundtrips_complete_editor_state():
             orig_name="Original ATR",
             type="ATR",
             label="COUNT",
-            atr_subtype_select="24-HR VOLUME CLASS SPEED (4 MACHINES)",
-            atr_duration_custom="216-HR",
+            atr_volume=True,
+            atr_class=True,
+            atr_speed=True,
+            atr_large=True,
             speed_request=True,
         ),
         Pin(

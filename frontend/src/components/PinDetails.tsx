@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { ATR_STUDY_OPTIONS, withAtrOptions } from "../naming";
+import type { AtrOptionField } from "../naming";
 import type { OtherPreset, Pin, PinType, RegionInfo } from "../types";
 import { IconPin } from "./icons";
 
@@ -53,6 +55,17 @@ export function PinDetails({
   const renamed = Boolean(pin.nameOverride.trim());
   const swapTo = renamed ? pin.sourceName : appName;
 
+  // Tick or untick one of the ATR boxes. A pin wearing a typed name has that
+  // name's option words rewritten in the same patch, so the box still shows up
+  // in what the pin is called — renaming a counter must not be the thing that
+  // stops you correcting the study you named it for. One patch, so it is one
+  // undo press. See withAtrOptions for what is swapped and what is kept.
+  const patchAtrOption = (field: AtrOptionField, checked: boolean) => {
+    const patch: Partial<Pin> = { [field]: checked };
+    if (renamed) patch.nameOverride = withAtrOptions(pin, { [field]: checked });
+    onPatch(patch);
+  };
+
   return (
     <>
       {onTypeChange && (
@@ -105,37 +118,40 @@ export function PinDetails({
 
       {pin.type === "ATR" && (
         <>
-          <div className="extra-grid">
-            {region && !region.hideAtrDuration && (
-              <div className="extra-field">
-                <label>Duration</label>
-                <input
-                  className="mini-input"
-                  type="text"
-                  placeholder="e.g. 48-HR, 72-HR"
-                  value={pin.atrDurationCustom}
-                  onChange={(event) => onPatch({ atrDurationCustom: event.target.value })}
-                />
-              </div>
-            )}
-            {region && region.atrSubtypes.length > 0 && (
-              <div className="extra-field">
-                <label>Count type</label>
-                <select
-                  className="mini-select"
-                  value={pin.atrSubtypeSelect}
-                  onChange={(event) => onPatch({ atrSubtypeSelect: event.target.value })}
-                >
-                  <option value="">— select —</option>
-                  {region.atrSubtypes.map((subtype) => (
-                    <option key={subtype} value={subtype}>
-                      {subtype}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+          {/* The same four boxes in every region (DEV-355). What used to sit
+              here — a free-text duration and a count-type list the region
+              decided — named the same count differently from one region to the
+              next, and in two regions could not name it at all. */}
+          <div className="extra-field">
+            <label id={`atr-study-${pin.id}`}>Study options</label>
+            <div
+              className="check-group"
+              role="group"
+              aria-labelledby={`atr-study-${pin.id}`}
+            >
+              {ATR_STUDY_OPTIONS.map(({ field, label }) => (
+                <label key={field} className="check-line">
+                  <input
+                    type="checkbox"
+                    checked={pin[field]}
+                    onChange={(event) => patchAtrOption(field, event.target.checked)}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
           </div>
+          {/* Apart from the group above, because it is not one of the things
+              being measured: it describes the road, and it is the only option
+              the name puts in brackets. */}
+          <label className="check-line check-line-standalone">
+            <input
+              type="checkbox"
+              checked={pin.atrLarge}
+              onChange={(event) => patchAtrOption("atrLarge", event.target.checked)}
+            />
+            <span>More than 2 lanes</span>
+          </label>
           {region && region.allowSpeedToggle && (
             <label className={`speed-toggle ${pin.speedRequest ? "checked" : ""}`}>
               <input

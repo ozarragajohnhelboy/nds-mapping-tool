@@ -24,8 +24,6 @@ const config: AppConfig = {
 const region: RegionInfo = {
   key: "FL_SE",
   label: "FL & SE",
-  atrSubtypes: ["24-HR VOLUME"],
-  hideAtrDuration: false,
   allowSpeedToggle: false,
 };
 
@@ -160,10 +158,13 @@ describe("PinPanel — a route's pins live in the route's card", () => {
     await openDetails("ATR-001");
     const details = within(document.getElementById(`route-stop-details-${first.id}`)!);
 
-    // One keystroke: the field is controlled by the pin, and these props never
-    // come back around with the patch applied.
-    await userEvent.type(details.getByPlaceholderText("e.g. 48-HR, 72-HR"), "4");
-    expect(props.onPatchPin).toHaveBeenLastCalledWith(first.id, { atrDurationCustom: "4" });
+    // One click: the box is controlled by the pin, and these props never come
+    // back around with the patch applied.
+    await userEvent.click(details.getByRole("checkbox", { name: "Class" }));
+    expect(props.onPatchPin).toHaveBeenLastCalledWith(first.id, { atrClass: true });
+
+    await userEvent.click(details.getByRole("checkbox", { name: "More than 2 lanes" }));
+    expect(props.onPatchPin).toHaveBeenLastCalledWith(first.id, { atrLarge: true });
 
     // Retyping is offered too, down with the settings rather than in the row.
     await userEvent.selectOptions(details.getByLabelText("Pin study type"), "TMC");

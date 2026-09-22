@@ -261,7 +261,7 @@ def test_generate_endpoint_returns_kmz(client):
             {"lat": 40.6, "lon": -73.9, "origName": "A", "type": "TMC",
              "tmcDuration": "6HR", "persons": 2},
             {"lat": 40.7, "lon": -73.8, "origName": "B", "type": "ATR",
-             "speedRequest": True, "atrDurationCustom": "48"},
+             "speedRequest": True, "atrVolume": True, "atrClass": True},
         ],
         "region": "SOUTH_CENTRAL",
         "fileName": "My Map",
@@ -273,7 +273,7 @@ def test_generate_endpoint_returns_kmz(client):
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         kml = archive.read("doc.kml").decode("utf-8")
     assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
-    assert "<name>ATR-001 48-HR VOLUME</name>" in kml
+    assert "<name>ATR-001 Volume Class</name>" in kml
     assert "#atrPinGreen" in kml
 
 
