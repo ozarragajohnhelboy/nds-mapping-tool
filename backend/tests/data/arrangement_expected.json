@@ -14,7 +14,8 @@
     { "placemark": "OTHER-001" }
   ] },
   { "folder": "Polygons", "children": [
-    { "placemark": "Untitled Polygon" }
+    { "placemark": "Untitled Polygon" },
+    { "placemark": "Square of a pin long gone" }
   ] },
   { "folder": "Cameras", "children": [
     { "placemark": "CAM-009" },
@@ -26,6 +27,7 @@
   { "folder": "Site A", "children": [
     { "folder": "TMC", "children": [
       { "placemark": "TMC-002" },
+      { "placemark": "Untitled Polygon" },
       { "placemark": "Area over TMC-002" }
     ] },
     { "folder": "North", "children": [

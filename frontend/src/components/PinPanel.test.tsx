@@ -12,6 +12,7 @@ const config: AppConfig = {
   defaultFilenameTemplate: "MAP",
   defaultOtherKey: "purple",
   otherPinPresets: [{ key: "purple", label: "Purple", hex: "#8E44AD" }],
+  studyAreaSideMeters: 30,
   iconShapes: [],
   defaultIconShape: "marker-dot",
   defaultIconColor: "red",

@@ -23,6 +23,7 @@ from .constants import (
     ICON_SHAPES,
     OTHER_PIN_PRESETS,
     REGIONS,
+    STUDY_AREA_SIDE_M,
 )
 from .database import (
     clear_my_places,
@@ -91,6 +92,11 @@ def config() -> dict:
         "defaultFilenameTemplate": DEFAULT_FILENAME_TEMPLATE,
         "defaultOtherKey": DEFAULT_OTHER_KEY,
         "otherPinPresets": OTHER_PIN_PRESETS,
+        # How big the study-area square round a TMC pin is, in metres a side.
+        # The browser draws the square, so it needs the number, and it takes it
+        # from here rather than carrying one of its own: a size that lived in
+        # two places would be two sizes the day one of them was edited.
+        "studyAreaSideMeters": STUDY_AREA_SIDE_M,
         # What an export may be written as, and which one the picker opens on.
         # Served for the reason the lists above are: the browser offers the
         # choice and the backend acts on it, so a format either side knew about

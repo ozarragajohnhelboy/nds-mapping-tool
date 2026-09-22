@@ -14,7 +14,13 @@
     "camera wherever that is. One area was filed by hand (placed) in a folder",
     "whose pin it does not enclose: it stays in that folder's Polygons rather",
     "than following the pin it does enclose elsewhere. Pins carry their export",
-    "names as nameOverride, exactly as the app freezes them before generating."
+    "names as nameOverride, exactly as the app freezes them before generating.",
+    "Two study areas — squares linked to a pin by pinId — check that the link",
+    "is the pairing: one is linked to TMC-002 in Site A but filed at the top",
+    "and drawn round ATR-002 instead (resized and dragged off), and it is",
+    "still written directly after TMC-002, ahead of the area that encloses",
+    "that pin; the other names a pin that is not in the document, and goes to",
+    "the Polygons folder although it encloses TMC-001 — linked, not guessed."
   ],
   "nodes": [
     { "key": "site-a", "name": "Site A", "parent": "" },
@@ -39,7 +45,9 @@
     { "id": "g-loose", "container": "", "name": "Untitled Polygon", "ring": [ { "lat": 40.9, "lon": -73.5 }, { "lat": 40.9, "lon": -73.49 }, { "lat": 40.91, "lon": -73.49 } ] },
     { "id": "g-src1", "container": "client", "name": "Client area", "ring": [ { "lat": 40.799, "lon": -73.701 }, { "lat": 40.801, "lon": -73.701 }, { "lat": 40.801, "lon": -73.699 }, { "lat": 40.799, "lon": -73.699 } ] },
     { "id": "g-across", "container": "north", "name": "Area over TMC-002", "ring": [ { "lat": 40.699, "lon": -73.801 }, { "lat": 40.701, "lon": -73.801 }, { "lat": 40.701, "lon": -73.799 }, { "lat": 40.699, "lon": -73.799 } ] },
-    { "id": "g-placed", "container": "north", "name": "Kept in North", "placed": true, "ring": [ { "lat": 40.699, "lon": -73.801 }, { "lat": 40.701, "lon": -73.801 }, { "lat": 40.701, "lon": -73.799 }, { "lat": 40.699, "lon": -73.799 } ] }
+    { "id": "g-placed", "container": "north", "name": "Kept in North", "placed": true, "ring": [ { "lat": 40.699, "lon": -73.801 }, { "lat": 40.701, "lon": -73.801 }, { "lat": 40.701, "lon": -73.799 }, { "lat": 40.699, "lon": -73.799 } ] },
+    { "id": "g-square", "container": "", "name": "Untitled Polygon", "pinId": "p-tmc2", "ring": [ { "lat": 40.619, "lon": -73.921 }, { "lat": 40.621, "lon": -73.921 }, { "lat": 40.621, "lon": -73.919 }, { "lat": 40.619, "lon": -73.919 } ] },
+    { "id": "g-orphan", "container": "", "name": "Square of a pin long gone", "pinId": "p-gone", "ring": [ { "lat": 40.599, "lon": -73.901 }, { "lat": 40.601, "lon": -73.901 }, { "lat": 40.601, "lon": -73.899 }, { "lat": 40.599, "lon": -73.899 } ] }
   ],
   "cameras": [
     { "id": "c-1", "container": "", "name": "CAM-001", "lat": 40.6101, "lon": -73.9101 },

@@ -29,7 +29,7 @@ import type { LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin } from "../sr
 interface Fixture {
   nodes: { key: string; name: string; parent: string }[];
   pins: (Partial<Pin> & { id: string; container: string; lat: number; lon: number; origName: string })[];
-  polygons: { id: string; container: string; name: string; ring: LatLon[] }[];
+  polygons: { id: string; container: string; name: string; ring: LatLon[]; pinId?: string }[];
   cameras: { id: string; container: string; name: string; lat: number; lon: number; sourceFolder?: string[] }[];
   paths: { id: string; container: string; name: string; points: LatLon[]; sourceFolder?: string[] }[];
   icons: {
@@ -185,6 +185,10 @@ describe("the Places panel draws the tree the file will have", () => {
     expect(follows.get("l-site")).toBe("c-3");
     expect(follows.get("c-3")).toBe("p-atr3");
     expect(follows.has("g-loose")).toBe(false);
+    // A study area follows the pin it is linked to, not the one it encloses
+    // — and one whose pin is gone follows nothing, whoever stands inside it.
+    expect(follows.get("g-square")).toBe("p-tmc2");
+    expect(follows.has("g-orphan")).toBe(false);
   });
 });
 

@@ -5,11 +5,22 @@ boot via GET /api/config, so region lists, subtype presets, pin colors and
 filename templates can never drift between client and server.
 """
 
-# Style for preserved (uploaded) polygon overlays re-emitted on export. KML
-# colors are AABBGGRR. Yellow border + translucent yellow fill, matching how
-# the study-area squares looked in older exports.
+# Style every polygon is written in on export — the study-area square the app
+# draws round a TMC pin, an area drawn by hand, and one carried in from an
+# upload alike. KML colors are AABBGGRR. Yellow border + translucent yellow
+# fill: the v3 macro's tmcPoly style, so the squares look like the ones in
+# older exports.
 KML_POLY_FILL = "4d00ffff"
 KML_POLY_BORDER = "ff00ffff"
+
+# The study area the app draws round every TMC pin: an axis-aligned square
+# this many metres a side, centred on the pin. Smaller than the v3 macro's box
+# (generateCoords() put the corners 50 m out, about 70.7 m a side) — 30 m is
+# what DEV-346 settled on. One number, served through GET /api/config and read
+# by the frontend at boot, which is what builds the square
+# (frontend/src/studyArea.ts): the two cannot disagree about its size because
+# only one of them has a number for it.
+STUDY_AREA_SIDE_M = 30
 
 # Paths (Google Earth's "Add Path") draw as an open line in a color picked per
 # path in the app, out of the same palette an OTHER pin picks from — the keys

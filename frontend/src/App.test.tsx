@@ -66,6 +66,7 @@ const CONFIG: AppConfig = {
   defaultFilenameTemplate: "Project_Locations",
   defaultOtherKey: "blue",
   otherPinPresets: [{ key: "blue", label: "Blue", hex: "#4a7fe7" }],
+  studyAreaSideMeters: 30,
   iconShapes: [
     { key: "marker-dot", label: "Marker dot", group: "Markers", path: "paddle/wht-circle.png" },
     { key: "car", label: "Car", group: "People & traffic", path: "shapes/cabs.png" },
@@ -465,8 +466,10 @@ describe("importing a prepped location list", () => {
     openPlacesPanel();
 
     const temporary = placesBox("Temporary Places").closest(".layer-item") as HTMLElement;
-    expect(within(temporary).getByRole("checkbox", { name: "test coordinates.csv (2)" })).toBeChecked();
-    expect(within(temporary).getByRole("checkbox", { name: "TMC (2)" })).toBeInTheDocument();
+    // Four rows: two TMC pins, each with the study-area square it was made
+    // with filed beside it (see studyArea.ts).
+    expect(within(temporary).getByRole("checkbox", { name: "test coordinates.csv (4)" })).toBeChecked();
+    expect(within(temporary).getByRole("checkbox", { name: "TMC (4)" })).toBeInTheDocument();
     // Nothing of it is loose under My Places.
     const mine = placesBox("My Places").closest(".layer-item") as HTMLElement;
     expect(within(mine).queryByRole("checkbox", { name: /^TMC \(/ })).toBeNull();
@@ -2705,7 +2708,7 @@ describe("places", () => {
 
       await uploadList("counts.csv");
 
-      expect(within(branchOf("Site A")).getByRole("checkbox", { name: "counts.csv (2)" })).toBeInTheDocument();
+      expect(within(branchOf("Site A")).getByRole("checkbox", { name: "counts.csv (4)" })).toBeInTheDocument();
       // Still Temporary Places' folder, so the list is not kept yet — and the
       // sidebar says where it went, since the row landed inside a folder.
       expect(within(branchOf("Temporary Places")).getByRole("checkbox", { name: "Site A" })).toBeInTheDocument();
@@ -2714,7 +2717,7 @@ describe("places", () => {
       // One step: the list and its filing go together, and the folder stays.
       expect(undoButton()).toHaveAccessibleName("Undo adding 2 locations");
       await userEvent.setup().click(undoButton());
-      await waitFor(() => expect(screen.queryByRole("checkbox", { name: "counts.csv (2)" })).toBeNull());
+      await waitFor(() => expect(screen.queryByRole("checkbox", { name: "counts.csv (4)" })).toBeNull());
       expect(placesBox("Site A")).toBeInTheDocument();
     });
 
@@ -2728,7 +2731,7 @@ describe("places", () => {
 
       await uploadList("counts.csv");
 
-      expect(within(branchOf("Kept")).getByRole("checkbox", { name: "counts.csv (2)" })).toBeInTheDocument();
+      expect(within(branchOf("Kept")).getByRole("checkbox", { name: "counts.csv (4)" })).toBeInTheDocument();
       await screen.findByText(/Filed under Kept and kept — it will be here when you sign in again/);
       await waitFor(
         () => {
@@ -2749,8 +2752,8 @@ describe("places", () => {
 
       await uploadList("counts.csv");
 
-      expect(within(branchOf("My Places")).getByRole("checkbox", { name: "counts.csv (2)" })).toBeInTheDocument();
-      expect(within(branchOf("Temporary Places")).queryByRole("checkbox", { name: "counts.csv (2)" })).toBeNull();
+      expect(within(branchOf("My Places")).getByRole("checkbox", { name: "counts.csv (4)" })).toBeInTheDocument();
+      expect(within(branchOf("Temporary Places")).queryByRole("checkbox", { name: "counts.csv (4)" })).toBeNull();
       await screen.findByText(/Kept in My Places — it will be here when you sign in again/);
     });
 
@@ -2763,12 +2766,13 @@ describe("places", () => {
       await uploadList("counts.csv");
 
       // A file cannot hold another, so the list's row lands beside the
-      // picked file, under the same heading, with its own pins in it; the
+      // picked file, under the same heading, with its own pins in it (and
+      // their study areas, which an uploaded KMZ's pins do not get); the
       // picked file is untouched.
       expect(within(branchOf("study.kmz")).getByRole("checkbox", { name: "TMC (2)" })).toBeInTheDocument();
       const list = branchOf("counts.csv");
-      expect(within(list).getByRole("checkbox", { name: "TMC (2)" })).toBeInTheDocument();
-      expect(within(branchOf("Temporary Places")).getByRole("checkbox", { name: "counts.csv (2)" })).toBeInTheDocument();
+      expect(within(list).getByRole("checkbox", { name: "TMC (4)" })).toBeInTheDocument();
+      expect(within(branchOf("Temporary Places")).getByRole("checkbox", { name: "counts.csv (4)" })).toBeInTheDocument();
     });
 
     it("opens a study file into the picked folder, and the folder stays picked for the next one", async () => {
