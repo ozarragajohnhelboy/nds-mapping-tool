@@ -96,12 +96,22 @@ export async function generateKmz(request: ExportRequest): Promise<Blob> {
   // The client-side ids are presentation-only — send just what the backend
   // needs: the geometry, where each thing is filed and whether it is showing,
   // plus the folder each uploaded shape has to be put back into.
-  const wirePolygons = polygons.map(({ name, ring, container, visible, placed, manualPlacement, manualParentPinId }) => ({
+  //
+  // A study area's link to its pin goes with it. Unlike the other client-side
+  // ids this one is not presentation: it is how the backend pairs the square
+  // with its pin and writes it directly after that pin, wherever the analyst
+  // has since dragged the pin or resized the square (see studyArea.ts and
+  // kmz_builder._attach_polygons). Dropped here, the square would arrive
+  // unlinked and the export would fall back to pairing it with whichever pin
+  // happens to sit inside it — which is a different pin as soon as one has
+  // been moved.
+  const wirePolygons = polygons.map(({ name, ring, pinId, container, visible, placed, manualPlacement, manualParentPinId }) => ({
     name,
     ring,
     container,
     visible,
     placed: placed === true,
+    ...(pinId ? { pinId } : {}),
     ...(manualPlacement ? { manualPlacement: true } : {}),
     ...(manualParentPinId ? { manualParentPinId } : {}),
   }));

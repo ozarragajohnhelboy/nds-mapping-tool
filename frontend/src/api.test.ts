@@ -172,6 +172,47 @@ describe("generateKmz", () => {
       expect(body[kind][0].manualParentPinId).toBe("chosen-pin");
     }
   });
+
+  /**
+   * The link a study area is paired by has to survive the wire.
+   *
+   * Asserted on the request body rather than on what App handed generateKmz:
+   * every other test of this feature mocks this module, so a field dropped
+   * *here* — between the export request and the JSON — would pass all of them
+   * and still reach the backend unlinked, which is exactly how it got dropped
+   * once. The pin's own id has to go too, since that is the other half of the
+   * pair.
+   */
+  it("carries a study area's link to its pin, and the pin's id, into the request body", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
+    const pin = { ...newPin(1, 2, "Pin", "ylw"), id: "pin-1" };
+    const square = { ...newPolygon([{ lat: 1, lon: 2 }], "Untitled Polygon"), pinId: "pin-1" };
+    await generateKmz({
+      pins: [filed(pin)],
+      polygons: [filed(square)],
+      paths: [],
+      cameras: [],
+      icons: [],
+      nodes: [],
+      region: "NOCAL",
+      fileName: "test",
+      format: "kmz",
+    });
+    const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
+    expect(body.polygons[0].pinId).toBe("pin-1");
+    expect(body.pins[0].id).toBe("pin-1");
+  });
+
+  /** An area drawn by hand belongs to no pin, and says so by carrying no
+   *  link at all rather than an empty one. */
+  it("sends no link for an area that is not a study area", async () => {
+    authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));
+    await generateKmz(
+      request({ polygons: [filed(newPolygon([{ lat: 1, lon: 2 }], "Site boundary"))] }),
+    );
+    const body = JSON.parse(authFetchMock.mock.calls[0][1]?.body as string);
+    expect(body.polygons[0]).not.toHaveProperty("pinId");
+  });
   const pins = [newPin(41.5, -81.7, "orig", "blue")];
   /** An item as the export request files it: at the top of the document,
    *  ticked — the plainest case. */
