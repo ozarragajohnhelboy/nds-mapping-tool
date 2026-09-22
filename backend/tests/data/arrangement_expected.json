@@ -3,14 +3,14 @@
     { "placemark": "TMC-001" },
     { "placemark": "TMC-001 square" }
   ] },
-  { "folder": "ATR", "children": [
+  { "folder": "ATR (48 Hr Volume Class)", "children": [
     { "placemark": "ATR-001" },
     { "placemark": "CAM-001" },
     { "placemark": "Untitled Path" },
     { "placemark": "ATR-002" },
     { "placemark": "CAM-002" }
   ] },
-  { "folder": "OTHER", "children": [
+  { "folder": "Everything else", "children": [
     { "placemark": "OTHER-001" }
   ] },
   { "folder": "Polygons", "children": [
@@ -31,7 +31,7 @@
       { "placemark": "Area over TMC-002" }
     ] },
     { "folder": "North", "children": [
-      { "folder": "ATR", "children": [
+      { "folder": "ATR (48 Hr Volume Class)", "children": [
         { "placemark": "ATR-003" },
         { "placemark": "CAM-003" },
         { "placemark": "Site line" }

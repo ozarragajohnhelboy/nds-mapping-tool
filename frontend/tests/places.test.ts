@@ -1213,13 +1213,24 @@ describe("what a row offers", () => {
     }
   });
 
-  it("lets every file, folder and item be renamed — never a folder of the arrangement, which the file names", () => {
+  it("lets every file, folder and item be renamed — the three study folders included", () => {
     const group = fileRow.children![0];
     expect(fileRow.renamable).toBe(true);
-    expect(group.renamable).toBeUndefined();
+    // The app's own TMC folder. What the pins in it collect is the analyst's
+    // to say, and the name goes into the file (DEV-356).
+    expect(group.renamable).toBe(true);
     expect(group.children![0].renamable).toBe(true);
-    expect(mine.children![0].renamable).toBeUndefined();
+    expect(mine.children![0].renamable).toBe(true);
     expect(mine.children![0].children![0].renamable).toBe(true);
+  });
+
+  it("leaves a client's own folder and a trailing one unrenamable — the file names those", () => {
+    const theirs = { ...pin("North Rd"), type: "SOURCE" as const, sourceName: "North Rd", sourceFolder: ["Points"] };
+    const loose = area();
+    const rows = tree([], doc({ pins: [theirs], polygons: [loose] }));
+    const under = rootNamed(rows, PLACE_ROOT.mine).children!;
+    expect(labels(under)).toEqual(["Points", "Polygons"]);
+    for (const node of under) expect(node.renamable).toBeUndefined();
   });
 
   it("lets a file be picked and closed, never deleted", () => {

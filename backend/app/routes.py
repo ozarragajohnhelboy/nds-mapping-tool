@@ -304,6 +304,7 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
         payload.paths,
         payload.icons,
         payload.nodes,
+        payload.study_folders,
     )
     content = (
         build_kmz(*args)

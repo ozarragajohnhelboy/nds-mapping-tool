@@ -353,6 +353,14 @@ class GenerateRequest(CamelModel):
     # that predates the tree — means everything is at the top of the document,
     # which is where an unfiled item goes anyway.
     nodes: list[ExportNode] = Field(default_factory=list)
+    # What to call the app's own TMC, ATR and OTHER folders in this file — the
+    # analyst's names for them, or the ones the app keeps up to date (see
+    # naming.study_folder_names). Resolved by the browser rather than here
+    # because they are worked out over the whole document while this request
+    # may be one folder of it, exactly as the pin names above are. Absent, or
+    # blank for a type, is the folder called after its type. Keys other than
+    # the three study types are ignored.
+    study_folders: dict[str, str] = Field(default_factory=dict)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE
     # Zipped or plain. Defaults to the KMZ the app has always written, so a
@@ -531,6 +539,13 @@ class MyPlacesDocument(CamelModel):
     files: list[MyPlacesFile] = Field(default_factory=list)
     # The folders the analyst made under My Places, nesting and all.
     folders: list[MyPlacesFolder] = Field(default_factory=list)
+    # The analyst's own names for the TMC, ATR and OTHER folders — the one
+    # field here that is not scoped to My Places. Those folders belong to the
+    # document rather than to either heading (the arrangement makes one
+    # wherever a type's pins are filed), so this row is the only place their
+    # names are kept. Empty for a document written before they could be
+    # renamed, which is one where each is called after its type.
+    study_folders: dict[str, str] = Field(default_factory=dict)
 
 
 class MyPlacesResponse(CamelModel):

@@ -18,7 +18,8 @@ import { arrange } from "../src/arrangement";
 import type { ArrangedRow, ArrangementInput } from "../src/arrangement";
 import { flatDistance, pointInRing } from "../src/geometry";
 import type { LayerNode } from "../src/layers";
-import { buildNames } from "../src/naming";
+import { buildNames, studyFolderNames } from "../src/naming";
+import type { StudyFolderNames } from "../src/naming";
 import { placeGroupOfNode, placeItemOfNode, placesTree } from "../src/places";
 import type { PlaceDoc, PlaceFile, PlaceFolder, PlaceShelf } from "../src/places";
 import { newCamera, newIcon, newPath, newPin, newPolygon } from "../src/types";
@@ -28,6 +29,8 @@ import type { LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin } from "../sr
  *  filed in, and the nodes themselves. */
 interface Fixture {
   nodes: { key: string; name: string; parent: string }[];
+  /** What the analyst called the app's own TMC, ATR and OTHER folders. */
+  studyFolders: StudyFolderNames;
   pins: (Partial<Pin> & { id: string; container: string; lat: number; lon: number; origName: string })[];
   polygons: { id: string; container: string; name: string; ring: LatLon[]; pinId?: string }[];
   cameras: { id: string; container: string; name: string; lat: number; lon: number; sourceFolder?: string[] }[];
@@ -137,7 +140,12 @@ describe("the Places panel draws the tree the file will have", () => {
         createdAt: at,
         items: filedIn(node.key),
       }));
-    const shelf: PlaceShelf = { files, folders, looseTemporary: [] };
+    const shelf: PlaceShelf = {
+      files,
+      folders,
+      looseTemporary: [],
+      studyFolders: fixture.studyFolders,
+    };
     const doc: PlaceDoc = { pins, polygons, paths, cameras, icons, routes: [] };
 
     const [mine] = placesTree(shelf, doc, NO_ICONS);
@@ -153,7 +161,12 @@ describe("the Places panel draws the tree the file will have", () => {
     const containerOf = (id: string) => all.find((item) => item.id === id)?.container ?? "";
     const names = buildNames(pins);
     const items = { pins, polygons, cameras, paths, icons };
-    const { rows, follows } = arrange({ ...items, names, containerOf });
+    const { rows, follows } = arrange({
+      ...items,
+      names,
+      containerOf,
+      studyFolders: studyFolderNames(pins, fixture.studyFolders),
+    });
     const label = (row: ArrangedRow): string =>
       row.type === "folder"
         ? row.name

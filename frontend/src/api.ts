@@ -92,7 +92,8 @@ export async function parseRouteFile(file: File): Promise<{ pairs: RoutePair[] }
  * that file is the zipped KMZ or the plain KML inside it.
  */
 export async function generateKmz(request: ExportRequest): Promise<Blob> {
-  const { pins, polygons, paths, cameras, icons, nodes, region, fileName, format } = request;
+  const { pins, polygons, paths, cameras, icons, nodes, studyFolders, region, fileName, format } =
+    request;
   // The client-side ids are presentation-only — send just what the backend
   // needs: the geometry, where each thing is filed and whether it is showing,
   // plus the folder each uploaded shape has to be put back into.
@@ -170,6 +171,12 @@ export async function generateKmz(request: ExportRequest): Promise<Blob> {
       cameras: wireCameras,
       icons: wireIcons,
       nodes,
+      // What to call the app's own TMC, ATR and OTHER folders in the file.
+      // Resolved here rather than on the backend because they are worked out
+      // over the whole document — the same reason the pin names are frozen
+      // above — and an export of one folder would otherwise name it from the
+      // handful of pins inside it.
+      studyFolders,
       region,
       fileName,
       exportFormat: format,

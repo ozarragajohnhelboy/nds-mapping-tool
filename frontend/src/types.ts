@@ -1,6 +1,7 @@
 // Type-only, so the two modules can name each other's shapes without either
 // loading the other: places.ts is built over these types, and the saved
 // document below carries a piece of the panel's model back.
+import type { StudyFolderNames, StudyFolderType } from "./naming";
 
 /** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
  *  KMZ/KML that still wears that file's name, pushpin color and folder until an
@@ -716,6 +717,16 @@ export interface MyPlacesDocument {
   files: MyPlacesFile[];
   /** The folders the analyst made under My Places, nesting and all. */
   folders: MyPlacesFolder[];
+  /**
+   * The analyst's own names for the TMC, ATR and OTHER folders.
+   *
+   * The one field here that is not scoped to My Places: those folders belong
+   * to the document rather than to either heading, and this row is the only
+   * place their names are kept. Absent for a document written before they
+   * could be renamed, which is a document where every one of them is called
+   * after its type.
+   */
+  studyFolders?: StudyFolderNames;
 }
 
 /** One kept folder, as the server stores it. Mirrors places.PlaceFolder minus
@@ -778,6 +789,11 @@ export interface ExportRequest {
   cameras: Exported<MapCamera>[];
   icons: Exported<MapIcon>[];
   nodes: ExportNode[];
+  /** What the app's own TMC, ATR and OTHER folders are called in this file —
+   *  resolved names, not the analyst's overrides, because they are worked out
+   *  over the whole document while only part of it may be being written (see
+   *  naming.studyFolderNames). */
+  studyFolders: Record<StudyFolderType, string>;
   region: string;
   fileName: string;
   format: ExportFormat;

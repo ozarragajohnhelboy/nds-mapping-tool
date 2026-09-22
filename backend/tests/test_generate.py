@@ -85,6 +85,10 @@ def test_a_kept_client_name_still_takes_the_study_settings():
             tmc_duration="6HR", persons=2),
         Pin(lat=40.1, lon=-73.1, source_name="W 9th St", type="ATR",
             atr_volume=True, atr_class=True),
+        # A second counter with nothing ticked, so the ATR folder has nothing
+        # the two share to say for them and the options above stay on the pin
+        # they belong to (DEV-356).
+        Pin(lat=40.15, lon=-73.15, source_name="Front St", type="ATR"),
         Pin(lat=40.2, lon=-73.2, source_name="Live Oak Rd", type="OTHER"),
         Pin(lat=40.3, lon=-73.3, source_name="Emma St", type="OTHER",
             other_suffix="212"),
@@ -92,6 +96,7 @@ def test_a_kept_client_name_still_takes_the_study_settings():
     assert build_names(pins) == [
         "Bon Air St 6HR (2 PERSON)",
         "W 9th St Volume Class",
+        "Front St",
         "Live Oak Rd",  # no automatic "-001" bolted onto a client's name
         "Emma St-212",  # …but a suffix somebody typed is still theirs
     ]
@@ -1028,3 +1033,90 @@ def test_an_icon_does_not_unlock_the_pin_folders():
     for folder in ("TMC", "ATR", "OTHER"):
         assert f"<Folder><name>{folder}</name>" not in kml
     assert "<Folder><name>Icons</name>" in kml
+
+
+# ── Study folder names (DEV-356) ────────────────────────────────────────────
+# The three folders the app files its own pins into are named by the analyst,
+# and the ATR folder is named by the app until they do — see
+# naming.study_folder_name. The names arrive on the request because they are
+# worked out over the whole document while only part of it may be written.
+
+
+def test_the_analysts_name_for_a_study_folder_is_what_the_file_says():
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="TMC"),
+        Pin(lat=40.1, lon=-73.1, type="ATR"),
+        Pin(lat=40.2, lon=-73.2, type="OTHER"),
+    ]
+    kml = build_kml(
+        pins,
+        study_folders={
+            "TMC": "Turning counts",
+            "ATR": "ATR (48 Hr Volume Class Speed)",
+            "OTHER": "Everything else",
+        },
+    )
+    assert "<Folder><name>Turning counts</name>" in kml
+    assert "<Folder><name>ATR (48 Hr Volume Class Speed)</name>" in kml
+    assert "<Folder><name>Everything else</name>" in kml
+    # And the folder it replaced is not in the file twice over.
+    assert "<Folder><name>ATR</name>" not in kml
+
+
+def test_a_renamed_study_folder_keeps_its_place_in_the_document():
+    """TMC → ATR → OTHER is the order whatever the three are called — the name
+    is a label, and the arrangement goes by the study type."""
+    pins = [
+        Pin(lat=40.2, lon=-73.2, type="OTHER"),
+        Pin(lat=40.1, lon=-73.1, type="ATR"),
+        Pin(lat=40.0, lon=-73.0, type="TMC"),
+    ]
+    kml = build_kml(pins, study_folders={"TMC": "Zed", "ATR": "Alpha", "OTHER": "Mid"})
+    assert kml.index("<Folder><name>Zed</name>") < kml.index("<Folder><name>Alpha</name>")
+    assert kml.index("<Folder><name>Alpha</name>") < kml.index("<Folder><name>Mid</name>")
+
+
+def test_a_study_folder_name_is_xml_escaped():
+    pins = [Pin(lat=40.0, lon=-73.0, type="ATR")]
+    kml = build_kml(pins, study_folders={"ATR": 'A & <"B">'})
+    assert "<Folder><name>A &amp; &lt;&quot;B&quot;&gt;</name>" in kml
+
+
+def test_a_client_folder_of_the_same_name_is_left_as_the_client_named_it():
+    """Their file's own "ATR" folder is theirs. The two are one folder, and it
+    reads as the client wrote it rather than taking the analyst's label."""
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="SOURCE", source_name="North Rd", source_folder=["ATR"]),
+        Pin(lat=40.1, lon=-73.1, type="ATR"),
+    ]
+    kml = build_kml(pins, study_folders={"ATR": "Tube counts"})
+    assert "<Folder><name>ATR</name>" in kml
+    assert "<Folder><name>Tube counts</name>" not in kml
+
+
+def test_a_nested_client_folder_named_for_a_study_type_is_theirs_too():
+    pins = [
+        Pin(
+            lat=40.0,
+            lon=-73.0,
+            type="SOURCE",
+            source_name="North Rd",
+            source_folder=["ATR", "North"],
+        ),
+    ]
+    kml = build_kml(pins, study_folders={"ATR": "Tube counts"})
+    assert "<Folder><name>ATR</name><open>1</open><Folder><name>North</name>" in kml
+    assert "Tube counts" not in kml
+
+
+def test_a_caller_that_sends_no_names_gets_the_ones_the_app_keeps_up_to_date():
+    """Otherwise the words the pins leave out would be lost altogether: the
+    folder has to say what build_names stopped the pins from saying."""
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="ATR", atr_volume=True, atr_class=True),
+        Pin(lat=40.1, lon=-73.1, type="ATR", atr_volume=True, atr_class=True, atr_speed=True),
+    ]
+    kml = build_kml(pins)
+    assert "<Folder><name>ATR (Volume Class)</name>" in kml
+    assert "<name>ATR-001</name>" in kml
+    assert "<name>ATR-002 Speed</name>" in kml

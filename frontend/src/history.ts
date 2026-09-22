@@ -28,6 +28,7 @@
  * own.
  */
 import { useCallback, useReducer } from "react";
+import type { StudyFolderNames } from "./naming";
 import type { PlaceFile, PlaceFolder } from "./places";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
@@ -67,6 +68,11 @@ export interface MapDoc {
    *  places.PlaceShelf, of which these three fields are the document's
    *  copy. */
   looseTemporary: string[];
+  /** The analyst's own names for the TMC, ATR and OTHER folders (see
+   *  naming.StudyFolderNames). In the document because renaming one is an
+   *  edit like any other and undo has to reach it — and because the name goes
+   *  into the file, so it is content rather than a way of looking at things. */
+  studyFolders: StudyFolderNames;
   /** The project's region key. In here because switching region clears every
    *  pin's count type — putting the pins back without the region that emptied
    *  them would leave the list wearing one region's settings under another's
@@ -86,6 +92,7 @@ export const EMPTY_DOC: MapDoc = {
   files: [],
   folders: [],
   looseTemporary: [],
+  studyFolders: {},
   region: "",
 };
 
@@ -222,6 +229,9 @@ export const withFiles = (doc: MapDoc, files: PlaceFile[]): MapDoc =>
 
 export const withFolders = (doc: MapDoc, folders: PlaceFolder[]): MapDoc =>
   folders === doc.folders ? doc : { ...doc, folders };
+
+export const withStudyFolders = (doc: MapDoc, studyFolders: StudyFolderNames): MapDoc =>
+  studyFolders === doc.studyFolders ? doc : { ...doc, studyFolders };
 
 export interface MapHistory {
   doc: MapDoc;
