@@ -400,7 +400,7 @@ function nameFor(p: Pin, n: number, hoisted: readonly AtrStudyOption[] = []): st
   if (p.type === "TMC") {
     const duration = p.tmcDuration.trim();
     if (duration) name += ` ${duration}`;
-    if (p.persons > 1) name += ` (${p.persons} PERSON)`;
+    if ((p.persons ?? 0) > 1) name += ` (${p.persons} PERSON)`;
     return name;
   }
 

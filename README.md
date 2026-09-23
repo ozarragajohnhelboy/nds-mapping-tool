@@ -23,7 +23,7 @@ A KMZ/KML the app did not write is a **client's** file, and is treated as one:
 its placemarks arrive **unassigned**, keeping the name, pushpin color, note and
 folder they came in with, so uploading a file and exporting it unchanged gives
 that document back. Assigning a study type restyles a pin and lets it take
-Duration / Persons / count-type settings, but never renames or refiles it — the
+that type's own settings (Duration, study options, color), but never renames or refiles it — the
 client's name stays put (with the study settings appended to it), and so does
 their folder. A one-click button on the pin card swaps that name for the app's
 own `TMC-001`, and typing in **Export name** overrides both.
@@ -300,7 +300,7 @@ Everything the macro did, same rules, same output:
 - KMZ/KML upload (Point placemarks → pins; a file's own polygons, paths and cameras are kept and re-exported as they arrived — no study-area square is added to an uploaded pin; names kept as reference)
 - CSV bulk import (Street, City, State) with header detection, quoted commas, 200 ms geocode pacing, failure list
 - Google Maps view: search + autocomplete, add pin, draggable markers, click marker → jump to its card, auto-fit bounds, zoom cap for single pins
-- Pin types: **TMC** (yellow pin + 30 m × 30 m study-area square, duration, persons), **ATR** (red, green or purple pin — see below — region subtypes, custom duration), **DWY** (teal pin, a name and nothing else — see below), **OTHER** (8 stock pushpin colors)
+- Pin types: **TMC** (yellow pin + 30 m × 30 m study-area square, duration, persons — now the Person field every type has, see DEV-365 below), **ATR** (red, green or purple pin — see below — region subtypes, custom duration), **DWY** (teal pin, a name and nothing else — see below), **OTHER** (8 stock pushpin colors)
 - Custom label per pin (replaces the TMC/ATR/DWY/OTHER prefix; `-001` numbering per type always appended)
 - Regions: NoCal, SoCal, FL & SE, NE & Mid Atlantic, South Central — controlling ATR subtype presets, duration-field visibility and the filename template (auto-swapped only if you haven't edited it)
 - Bulk "set all pins to one study" with color/label for OTHER
@@ -381,6 +381,23 @@ Everything the macro did, same rules, same output:
   neither are not), and an end that already names its junction — "US Alt 27
   & April Ct" — is geocoded as it stands rather than put on the Street again,
   in any route list.
+- **Location details on every pin (DEV-365):** every study type's card —
+  TMC, ATR, DWY, OTHER and unassigned — has **Camera** and **Person** counts
+  and a multi-line **Location Notes** box, under whatever settings the type
+  has of its own. A count is a whole number, 0 or more, or left empty until
+  somebody gives one; a minus sign, a decimal point or a letter is simply not
+  taken. The notes are kept exactly as typed, line breaks and all, and the box
+  grows with them. Person is TMC's old Persons field widened to every type,
+  not a second one: a TMC pin keeps the count it had, and more than one
+  person still reaches its name as `(2 PERSON)`; nothing else here touches a
+  name. Each pin's are its own, a change of study type keeps them, and they go
+  wherever the pin goes — Temporary Places, My Places, undo, and the export
+  request, whose file carries them in its metadata so a re-upload brings them
+  back (never in the client-visible description). A new pin starts with no
+  counts; a pin saved before this keeps its TMC person count, while the `1`
+  every other type carried by default — it never had the field — comes back
+  empty. For the CSV export they are **No. of Cams**, **No. of Person** and
+  **Location Notes** (`LOCATION_DETAIL_COLUMNS` / `Pin.location_details()`).
 - **Per-pin delete** (v3 could only clear everything).
 - **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
 - Styled confirm dialogs and toasts instead of `window.confirm`; step-guided

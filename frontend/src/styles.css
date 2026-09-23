@@ -100,7 +100,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
@@ -414,7 +415,8 @@ html[data-theme="dark"] .theme-icon-moon { color: var(--pine-950); transform: ro
 .icon-btn:disabled { cursor: not-allowed; opacity: 0.45; }
 
 input,
-select {
+select,
+textarea {
   width: 100%;
   min-height: 40px;
   border: 1px solid var(--border-strong);
@@ -425,12 +427,12 @@ select {
   transition: border-color 160ms, box-shadow 160ms, background-color 160ms;
 }
 
-input { padding: 9px 11px; }
+input, textarea { padding: 9px 11px; }
 select { padding: 8px 32px 8px 11px; }
-input::placeholder { color: #9aa7a3; }
-input:hover:not(:disabled), select:hover:not(:disabled) { border-color: #a7b5b0; }
-input:focus, select:focus { outline: none; border-color: var(--amber-500); box-shadow: var(--focus-ring); }
-input:disabled, select:disabled { cursor: not-allowed; background: #f0f2ee; color: #8b9793; }
+input::placeholder, textarea::placeholder { color: #9aa7a3; }
+input:hover:not(:disabled), select:hover:not(:disabled), textarea:hover:not(:disabled) { border-color: #a7b5b0; }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--amber-500); box-shadow: var(--focus-ring); }
+input:disabled, select:disabled, textarea:disabled { cursor: not-allowed; background: #f0f2ee; color: #8b9793; }
 
 /* Workflow sidebar */
 
@@ -2318,6 +2320,23 @@ html[data-theme="dark"] .layer-check:indeterminate {
 .check-line-standalone { margin-top: 11px; }
 /* The ATR pin's color swatches (DEV-357), under the study options that set them. */
 .atr-color-field { margin-top: 12px; }
+/* Location details (DEV-365): Camera and Person side by side under whatever
+   study settings the type has — or at the top, for a type with none — then the
+   notes across the full width. */
+.location-counts { margin-top: 12px; }
+.location-counts:first-child { margin-top: 0; }
+.location-notes-field { margin-top: 10px; }
+/* Grows with what is typed, from three lines to about twelve, then scrolls;
+   dragged taller by hand where a browser cannot grow a box by itself. */
+.location-notes {
+  display: block;
+  min-height: calc(3lh + 16px);
+  max-height: calc(12lh + 16px);
+  line-height: 1.5;
+  resize: vertical;
+  field-sizing: content;
+  overflow-wrap: anywhere;
+}
 .atr-color-field .swatch:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
 /* Export-name field — the pin's final KMZ name, styled as a first-class text
    input with a leading pin glyph so it reads as the card's primary control. */
@@ -2337,10 +2356,13 @@ html[data-theme="dark"] .layer-check:indeterminate {
 .name-field-input:focus, .name-field-input:focus-visible { box-shadow: none !important; }
 
 html[data-theme="dark"] input:disabled,
-html[data-theme="dark"] select:disabled { background: #101830; color: #7686b8; }
-html[data-theme="dark"] input::placeholder { color: #7d8cc0; }
+html[data-theme="dark"] select:disabled,
+html[data-theme="dark"] textarea:disabled { background: #101830; color: #7686b8; }
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder { color: #7d8cc0; }
 html[data-theme="dark"] input:hover:not(:disabled),
-html[data-theme="dark"] select:hover:not(:disabled) { border-color: #4a5b95; }
+html[data-theme="dark"] select:hover:not(:disabled),
+html[data-theme="dark"] textarea:hover:not(:disabled) { border-color: #4a5b95; }
 html[data-theme="dark"] .workflow-section.is-locked { background: #111a33; }
 html[data-theme="dark"] .upload-zone { border-color: #3d4c7f; }
 html[data-theme="dark"] .map-area { background: #101833; }
@@ -2376,7 +2398,8 @@ html[data-theme="dark"] .toast-close { color: #94a3d6; }
 .pin-card-head,
 .modal,
 input,
-select {
+select,
+textarea {
   transition-property: background-color, border-color, color, box-shadow;
   transition-duration: 240ms;
   transition-timing-function: ease;

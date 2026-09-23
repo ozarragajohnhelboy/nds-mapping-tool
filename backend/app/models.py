@@ -16,6 +16,7 @@ from .constants import (
     DEFAULT_REGION,
     ICON_SHAPE_PATHS,
     KML_POLY_COLORS,
+    LOCATION_DETAIL_COLUMNS,
 )
 
 # SOURCE is the "not classified yet" state: a pin that came in from a client's
@@ -97,8 +98,18 @@ class Pin(Placemark):
     # Full export-name override. When non-blank it is used verbatim as the
     # pin's name, bypassing the auto-composed "<label|type>-NNN …" entirely.
     name_override: str = ""
+    # Location details every study type shares (DEV-365): how many people and
+    # how many cameras are assigned to the location — whole numbers, 0 or more,
+    # or None while nobody has given one — and the analyst's own notes about
+    # it, line breaks and all. The person count was TMC's own Persons field
+    # first, and on a TMC pin a count above 1 still reaches the name as
+    # "(2 PERSON)"; the rest never touch the name. Written into the export's
+    # metadata like every other field here, so a re-uploaded file brings them
+    # back; see location_details for what the CSV export calls them.
+    persons: Optional[int] = Field(default=None, ge=0)
+    camera_count: Optional[int] = Field(default=None, ge=0)
+    location_notes: str = ""
     # TMC fields
-    persons: int = Field(default=1, ge=1)
     tmc_duration: str = ""
     # ATR fields. What is being measured at this counter, as three independent
     # options in place of the region-specific "count type" list and free-text
@@ -164,6 +175,41 @@ class Pin(Placemark):
             return data
         legacy = data.get("speedRequest", data.get("speed_request"))
         return {**data, key: "grn" if legacy is True else DEFAULT_ATR_COLOR}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _settle_person_count(cls, data: Any) -> Any:
+        """Clear the person count a pin saved before DEV-365 never really had.
+
+        Until then only a TMC pin had a Persons field, yet every pin stored a
+        count: the 1 it was made with, which is all an ATR, DWY, OTHER or
+        unassigned pin could ever hold. Now that every type shows a Person
+        count, that 1 would read as one person assigned to the location, and
+        go out to the CSV export as one. Such a pin is known by having no camera
+        count at all, which every pin has carried since. A TMC pin keeps its
+        count, which was the analyst's to set.
+        """
+        if not isinstance(data, dict):
+            return data
+        if "cameraCount" in data or "camera_count" in data:
+            return data
+        if data.get("type", "TMC") == "TMC" or data.get("persons") != 1:
+            return data
+        return {**data, "persons": None}
+
+    def location_details(self) -> dict[str, str]:
+        """This pin's location details as the CSV export's cells (DEV-365).
+
+        Keyed by column heading — No. of Cams, No. of Person, Location Notes —
+        in that order. A count nobody gave is an empty cell rather than a 0:
+        "no cameras here" and "not said yet" are different answers. The notes
+        go exactly as typed, line breaks and all.
+        """
+        cells: dict[str, str] = {}
+        for field, heading in LOCATION_DETAIL_COLUMNS.items():
+            value = getattr(self, field)
+            cells[heading] = "" if value is None else str(value)
+        return cells
 
 
 class LatLon(CamelModel):

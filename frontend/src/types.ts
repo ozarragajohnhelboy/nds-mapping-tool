@@ -2,6 +2,8 @@
 // loading the other: places.ts is built over these types, and the saved
 // document below carries a piece of the panel's model back.
 import type { AtrStudyOption, StudyFolderNames, StudyFolderType } from "./naming";
+// Its own module, which reads only this one's types, so there is no cycle.
+import { withLocationDetails } from "./locationDetails";
 
 /** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
  *  KMZ/KML that still wears that file's name, pushpin color and folder until an
@@ -225,7 +227,18 @@ export interface Pin {
   /** Full export-name override. When non-blank it is used verbatim as the
    *  pin's name, replacing the auto-composed "<label|type>-NNN …". */
   nameOverride: string;
-  persons: number;
+  /** How many people are assigned to the location — the card's Person field,
+   *  on every study type (DEV-365). A whole number, 0 or more, or null while
+   *  nobody has given one. It was TMC's own Persons field first, and on a TMC
+   *  pin a count above 1 still reaches the name as "(2 PERSON)". */
+  persons: number | null;
+  /** How many cameras are assigned to the location — the card's Camera field,
+   *  on every study type. A whole number, 0 or more, or null while nobody has
+   *  given one. Never part of the name. */
+  cameraCount: number | null;
+  /** The analyst's own notes about this location, as typed: line breaks and
+   *  all. Not the uploaded file's note, which is `description`. */
+  locationNotes: string;
   tmcDuration: string;
   /** What is being measured at this ATR, as three independent options in place
    *  of the region-specific "count type" list and free-text duration they
@@ -983,7 +996,11 @@ export function newPin(
     label: "",
     customId: "",
     nameOverride: "",
-    persons: 1,
+    // No count until somebody gives one: an empty box, rather than a 1 the
+    // export would report as one person assigned to the location.
+    persons: null,
+    cameraCount: null,
+    locationNotes: "",
     tmcDuration: "",
     // Every study option starts unticked, so a new ATR pin is simply "ATR-001"
     // until an analyst says what is being counted there.
@@ -1014,7 +1031,9 @@ export function newPin(
  * a valid key whenever the pin comes back to that type. So does everything the
  * pin was uploaded with (name, color, folder, description): that is where the
  * pin came from, which no amount of classifying changes — a client's pin keeps
- * the client's name until somebody deliberately types a new one.
+ * the client's name until somebody deliberately types a new one. And so do the
+ * location details every type shares — camera and person counts and the notes
+ * (DEV-365): they describe the place, not the study done there.
  */
 export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin {
   const study = {
@@ -1028,7 +1047,6 @@ export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin
     type,
     label: "",
     nameOverride: "",
-    persons: type === "TMC" ? pin.persons : 1,
     tmcDuration: type === "TMC" ? pin.tmcDuration : "",
     ...study,
     atrColorKey:
@@ -1044,17 +1062,19 @@ export function preferAppNameForClassifiedImport(pin: Pin, appName: string): Pin
 }
 
 export function withClientId(pin: ServerPin): Pin {
-  return withAtrColor({
-    ...pin,
-    otherSuffix: pin.otherSuffix ?? "",
-    customId: pin.customId ?? "",
-    nameOverride: pin.nameOverride ?? "",
-    sourceName: pin.sourceName ?? "",
-    sourceColorKey: pin.sourceColorKey ?? "",
-    sourceFolder: pin.sourceFolder ?? [],
-    description: pin.description ?? "",
-    id: newId(),
-  });
+  return withLocationDetails(
+    withAtrColor({
+      ...pin,
+      otherSuffix: pin.otherSuffix ?? "",
+      customId: pin.customId ?? "",
+      nameOverride: pin.nameOverride ?? "",
+      sourceName: pin.sourceName ?? "",
+      sourceColorKey: pin.sourceColorKey ?? "",
+      sourceFolder: pin.sourceFolder ?? [],
+      description: pin.description ?? "",
+      id: newId(),
+    }),
+  );
 }
 
 /**

@@ -104,7 +104,7 @@ export function PinCard({
       onMouseLeave={() => onHover(false)}
       onClick={(event) => {
         const target = event.target as HTMLElement;
-        if (!target.closest("button, input, select, label")) onFocusMap();
+        if (!target.closest("button, input, select, textarea, label")) onFocusMap();
       }}
     >
       <div className="pin-card-head">

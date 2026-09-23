@@ -223,7 +223,7 @@ describe("the Pin color control", () => {
     await userEvent.selectOptions(within(cardFor(pinId)).getByLabelText("Pin study type"), "TMC");
     await openDetails(cardFor(pinId));
 
-    expect(within(cardFor(pinId)).getByText("Persons")).toBeInTheDocument();
+    expect(within(cardFor(pinId)).getByText("Duration")).toBeInTheDocument();
     expect(within(cardFor(pinId)).queryByRole("radiogroup", { name: "Pin color" })).toBeNull();
   });
 });

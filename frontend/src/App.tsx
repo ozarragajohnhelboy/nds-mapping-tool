@@ -81,6 +81,7 @@ import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./pa
 import { carriesStudyArea, newStudyArea, settleStudyAreas } from "./studyArea";
 import { withDwyAreaColor } from "./dwyArea";
 import { headerFileName, headerRegion, headerSettingsNote } from "./importHeader";
+import { withLocationDetails } from "./locationDetails";
 import type {
   AppConfig,
   CsvRow,
@@ -1480,8 +1481,13 @@ export default function App() {
             // Ids are stored, but a row written before they were will have
             // none — and a marker with no id can be neither keyed nor picked.
             // The server settles an ATR color a row written before colors
-            // existed lacks; settled here too, for an older server mid-deploy.
-            pins: [...d.pins, ...restored.pins.map((pin) => withAtrColor(withRestoredId(pin)))],
+            // existed lacks, and the location details a row written before
+            // those existed lacks; settled here too, for an older server
+            // mid-deploy.
+            pins: [
+              ...d.pins,
+              ...restored.pins.map((pin) => withLocationDetails(withAtrColor(withRestoredId(pin)))),
+            ],
             polygons: [...d.polygons, ...restored.polygons.map(withRestoredId)],
             paths: [...d.paths, ...restored.paths.map(withRestoredId)],
             cameras: [...d.cameras, ...restored.cameras.map(withRestoredId)],

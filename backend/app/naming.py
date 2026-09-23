@@ -308,7 +308,7 @@ def _name_for(p: Pin, n: int, hoisted: Sequence[str] = ()) -> str:
         duration = p.tmc_duration.strip()
         if duration:
             name += f" {duration}"
-        if p.persons > 1:
+        if p.persons is not None and p.persons > 1:
             name += f" ({p.persons} PERSON)"
         return name
 

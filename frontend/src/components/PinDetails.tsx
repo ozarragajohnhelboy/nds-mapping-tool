@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { parseCount } from "../locationDetails";
 import { ATR_STUDY_OPTIONS, withAtrOptions } from "../naming";
 import type { AtrOptionField } from "../naming";
 import { ATR_COLORS, atrColorForStudy, atrPinColor } from "../types";
@@ -23,8 +24,48 @@ interface Props {
 }
 
 /**
+ * A Camera or Person count: a whole number, 0 or more, or an empty box while
+ * nobody has given one. Anything else typed or pasted — a minus sign, a
+ * decimal point, a letter — is simply not taken, and the box keeps the count
+ * it had, so nothing but a count can reach the pin. A text box rather than a
+ * number one: a browser's number box reads a half-typed "-" or "1e" as empty,
+ * and would clear the count out from under the analyst.
+ */
+function CountInput({
+  id,
+  count,
+  title,
+  onChange,
+}: {
+  id: string;
+  count: number | null;
+  title: string;
+  onChange: (count: number | null) => void;
+}) {
+  return (
+    <input
+      id={id}
+      className="mini-input"
+      type="text"
+      inputMode="numeric"
+      autoComplete="off"
+      maxLength={4}
+      placeholder="—"
+      title={title}
+      value={count ?? ""}
+      onChange={(event) => {
+        const typed = parseCount(event.target.value);
+        // "05" is the 5 already there: not an edit, and not an undo step.
+        if (typed !== undefined && typed !== count) onChange(typed);
+      }}
+    />
+  );
+}
+
+/**
  * Everything about a pin that is edited rather than read: its study settings,
- * the name it exports under, and the note and folder it was uploaded with.
+ * the location details every type shares, the name it exports under, and the
+ * note and folder it was uploaded with.
  *
  * Its own component because two different cards open it. A pin standing on no
  * route has a card of its own and shows these under its header; a pin standing
@@ -99,34 +140,21 @@ export function PinDetails({
         </div>
       )}
 
-      {/* A DWY pin has no settings of its own (DEV-358): nothing between the
-          type and the Name field below — the name is the whole of it. */}
+      {/* A DWY pin has no study settings of its own (DEV-358): nothing
+          between the type and the location details every pin shares below. */}
 
+      {/* TMC's Persons field sat beside this until DEV-365, when it became
+          the Person field every type shares, further down. */}
       {pin.type === "TMC" && (
-        <div className="extra-grid">
-          <div className="extra-field">
-            <label>Duration</label>
-            <input
-              className="mini-input"
-              type="text"
-              placeholder="e.g. 6HR, 48HR"
-              value={pin.tmcDuration}
-              onChange={(event) => onPatch({ tmcDuration: event.target.value })}
-            />
-          </div>
-          <div className="extra-field">
-            <label>Persons</label>
-            <input
-              className="mini-input"
-              type="number"
-              min={1}
-              value={pin.persons}
-              onChange={(event) => {
-                const parsed = parseInt(event.target.value, 10);
-                onPatch({ persons: Number.isNaN(parsed) || parsed < 1 ? 1 : parsed });
-              }}
-            />
-          </div>
+        <div className="extra-field">
+          <label>Duration</label>
+          <input
+            className="mini-input"
+            type="text"
+            placeholder="e.g. 6HR, 48HR"
+            value={pin.tmcDuration}
+            onChange={(event) => onPatch({ tmcDuration: event.target.value })}
+          />
         </div>
       )}
 
@@ -220,6 +248,43 @@ export function PinDetails({
           </div>
         </div>
       )}
+
+      {/* The location details (DEV-365): the same three on every type, under
+          whatever study settings the type has, because they describe the
+          place rather than the count done there — a pin keeps them through a
+          change of type. The person count is TMC's old Persons field, so on a
+          TMC pin a count above 1 still reaches the name as "(2 PERSON)". */}
+      <div className="extra-grid location-counts">
+        <div className="extra-field">
+          <label htmlFor={`camera-count-${pin.id}`}>Camera</label>
+          <CountInput
+            id={`camera-count-${pin.id}`}
+            count={pin.cameraCount}
+            title="Number of cameras assigned to this location"
+            onChange={(cameraCount) => onPatch({ cameraCount })}
+          />
+        </div>
+        <div className="extra-field">
+          <label htmlFor={`person-count-${pin.id}`}>Person</label>
+          <CountInput
+            id={`person-count-${pin.id}`}
+            count={pin.persons}
+            title="Number of people assigned to this location"
+            onChange={(persons) => onPatch({ persons })}
+          />
+        </div>
+      </div>
+      <div className="extra-field location-notes-field">
+        <label htmlFor={`location-notes-${pin.id}`}>Location Notes</label>
+        <textarea
+          id={`location-notes-${pin.id}`}
+          className="mini-input location-notes"
+          rows={3}
+          placeholder="Notes about this location"
+          value={pin.locationNotes}
+          onChange={(event) => onPatch({ locationNotes: event.target.value })}
+        />
+      </div>
 
       <div className="extra-field name-field-group">
         <div className="name-field-label">

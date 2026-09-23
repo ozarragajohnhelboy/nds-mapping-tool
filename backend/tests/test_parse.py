@@ -34,7 +34,10 @@ def test_parse_sample_kmz_yields_11_source_pins_and_2_cameras(sample_input_kmz):
     assert len(pins) == 11
     assert skipped == 0
     assert all(p.type == "SOURCE" for p in pins)
-    assert all(p.persons == 1 and p.atr_color_key == "red" for p in pins)
+    # No location details yet: a client's file says nothing about cameras or
+    # people, and an empty count is not a count of one (DEV-365).
+    assert all(p.persons is None and p.camera_count is None for p in pins)
+    assert all(p.location_notes == "" and p.atr_color_key == "red" for p in pins)
     assert pins[0].orig_name == "TMC-001"
     # The file's own folders, kept level for level — for the cameras too.
     assert pins[0].source_folder[-1] == "TMC"
