@@ -46,10 +46,11 @@ IconShape = str
 # And what Google Earth multiplies into that icon's artwork: the same palette an
 # OTHER pin and a path pick from, keying KML_ICON_COLORS in constants.py.
 IconColor = OtherColorKey
-# Which of the two forms an export is asked for in, keying EXPORT_MEDIA_TYPES in
-# constants.py. A Literal rather than a plain str because the value picks the
-# extension and the media type of a file being handed to a browser.
-ExportFormat = Literal["kmz", "kml"]
+# Which form an export is asked for in — the map zipped or plain, or the table
+# of pins (DEV-366) — keying EXPORT_MEDIA_TYPES in constants.py. A Literal
+# rather than a plain str because the value picks the extension and the media
+# type of a file being handed to a browser.
+ExportFormat = Literal["kmz", "kml", "csv"]
 
 
 class CamelModel(BaseModel):
@@ -81,6 +82,42 @@ class Placemark(CamelModel):
     manual_parent_pin_id: str = ""
 
 
+class LatLon(CamelModel):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class PlaceDetails(CamelModel):
+    """Where a location is, in words (DEV-366): the columns the CSV export
+    writes beside a pin's coordinates. Blank is a part nobody knows.
+
+    Up to three streets, because a count location is usually a junction — "Main
+    St & Oak Ave" is a main street and a secondary one — and a few junctions
+    have a third road in them. State is written as its abbreviation ("GA").
+    """
+
+    city: str = ""
+    county: str = ""
+    state: str = ""
+    main_street: str = ""
+    secondary_street: str = ""
+    tertiary_street: str = ""
+
+
+class PlaceLookup(PlaceDetails):
+    """What the browser found out about one coordinate, for the CSV export.
+
+    Asked of Google's geocoder (city, county, state) and of the road network
+    (the streets meeting there) when a pin's own details leave something out —
+    a pin imported by its coordinates alone, dropped on the map, or brought in
+    from a client's KMZ. `at` is the coordinate that was asked about: the answer
+    is about that point, not about the pin, so a pin dragged somewhere else no
+    longer has one (see Pin.place_details) and the next CSV export asks again.
+    """
+
+    at: LatLon
+
+
 class Pin(Placemark):
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
@@ -109,6 +146,16 @@ class Pin(Placemark):
     persons: Optional[int] = Field(default=None, ge=0)
     camera_count: Optional[int] = Field(default=None, ge=0)
     location_notes: str = ""
+    # Where the location is in words, as the list it was imported from gave it
+    # (DEV-366): the row's City and State, a County column when it has one, and
+    # the streets its Street cell names. Blank throughout for a pin that came
+    # from anywhere else. What the client wrote is what the CSV export writes;
+    # `place_lookup` only fills in what this leaves blank — see place_details.
+    place: PlaceDetails = Field(default_factory=PlaceDetails)
+    # What the browser looked up about the pin's coordinate for the CSV export,
+    # or None while nothing has been. Kept, so the next export — and the next
+    # session — need not ask again while the pin stays where it is.
+    place_lookup: Optional[PlaceLookup] = None
     # TMC fields
     tmc_duration: str = ""
     # ATR fields. What is being measured at this counter, as three independent
@@ -200,10 +247,11 @@ class Pin(Placemark):
     def location_details(self) -> dict[str, str]:
         """This pin's location details as the CSV export's cells (DEV-365).
 
-        Keyed by column heading — No. of Cams, No. of Person, Location Notes —
-        in that order. A count nobody gave is an empty cell rather than a 0:
-        "no cameras here" and "not said yet" are different answers. The notes
-        go exactly as typed, line breaks and all.
+        Keyed by column heading — Location Notes, No. of Cams, No. of Person —
+        in that order. A count nobody gave is blank rather than a 0: "no
+        cameras here" and "not said yet" are different answers, and the export
+        writes the second as "null". The notes go exactly as typed, line breaks
+        and all.
         """
         cells: dict[str, str] = {}
         for field, heading in LOCATION_DETAIL_COLUMNS.items():
@@ -211,10 +259,35 @@ class Pin(Placemark):
             cells[heading] = "" if value is None else str(value)
         return cells
 
+    def place_details(self) -> PlaceDetails:
+        """Where this pin is in words, as the CSV export writes it (DEV-366).
 
-class LatLon(CamelModel):
-    lat: float = Field(ge=-90, le=90)
-    lon: float = Field(ge=-180, le=180)
+        What its import said first, part by part: a client's own City or
+        County is theirs to call it, whatever a geocoder thinks. Whatever that
+        leaves blank comes from the lookup — but only a lookup made for where
+        the pin is now. One made before it was dragged is about somewhere else,
+        and is left out rather than trusted.
+
+        The streets go together rather than one by one. "Oak Ave" imported as
+        the only street and "Main St & Oak Ave" looked up would otherwise come
+        out as Oak Ave, Oak Ave; so an import that names any street names all of
+        them, and the lookup's streets are used only when it names none.
+        """
+        lookup = self.place_lookup
+        if lookup is None or (lookup.at.lat, lookup.at.lon) != (self.lat, self.lon):
+            return self.place
+        own = self.place
+        streets = (own.main_street, own.secondary_street, own.tertiary_street)
+        if not any(streets):
+            streets = (lookup.main_street, lookup.secondary_street, lookup.tertiary_street)
+        return PlaceDetails(
+            city=own.city or lookup.city,
+            county=own.county or lookup.county,
+            state=own.state or lookup.state,
+            main_street=streets[0],
+            secondary_street=streets[1],
+            tertiary_street=streets[2],
+        )
 
 
 class MapPolygon(Placemark):
@@ -361,6 +434,15 @@ class CsvRow(CamelModel):
     # The row's "Custom ID" cell, when the file has that column. Blank for a
     # file without one, and for a row that left the cell empty.
     custom_id: str = ""
+    # The rest of where the row says it is (DEV-366), which the pin keeps for
+    # the CSV export: a County column when the file has one, and the streets —
+    # read from Main/Secondary/Tertiary Street columns, or else split out of
+    # the Street cell ("Main St & Oak Ave"). Blank for a prepped row's
+    # Location, which is what the place is called rather than a street.
+    county: str = ""
+    main_street: str = ""
+    secondary_street: str = ""
+    tertiary_street: str = ""
     # Where the row already says it is, read from a "Coordinates" column. None
     # for a list that hasn't got one — and for a cell that isn't a readable
     # lat/lon pair — which is what sends the row to the geocoder instead.
@@ -493,9 +575,9 @@ class GenerateRequest(CamelModel):
     study_folders: dict[str, str] = Field(default_factory=dict)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE
-    # Zipped or plain. Defaults to the KMZ the app has always written, so a
-    # caller that predates the choice — an older tab still open, a saved
-    # request — keeps getting the file it asked for.
+    # Zipped or plain, or the CSV table of the pins. Defaults to the KMZ the
+    # app has always written, so a caller that predates the choice — an older
+    # tab still open, a saved request — keeps getting the file it asked for.
     export_format: ExportFormat = DEFAULT_EXPORT_FORMAT
 
     @model_validator(mode="after")

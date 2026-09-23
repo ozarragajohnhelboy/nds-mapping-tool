@@ -82,6 +82,12 @@ import { carriesStudyArea, newStudyArea, settleStudyAreas } from "./studyArea";
 import { withDwyAreaColor } from "./dwyArea";
 import { headerFileName, headerRegion, headerSettingsNote } from "./importHeader";
 import { withLocationDetails } from "./locationDetails";
+import {
+  lookUpPlace,
+  needsPlaceLookup,
+  placeFromRow,
+  routePlace,
+} from "./placeDetails";
 import type {
   AppConfig,
   CsvRow,
@@ -98,6 +104,8 @@ import type {
   PendingPlace,
   Pin,
   PinType,
+  PlaceDetails,
+  PlaceLookup,
   PricingDistance,
   ReferenceLayer,
   RouteEnd,
@@ -375,6 +383,10 @@ const errText = (err: unknown): string =>
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The pause between one pin's place lookup and the next when a CSV is
+ *  exported — the import's geocoding pace, near enough. */
+const PLACE_LOOKUP_PAUSE_MS = 250;
+
 /**
  * Whether a keystroke landed in something the user is typing into. Backspace
  * belongs to the field in that case, not to the map's delete shortcut.
@@ -478,6 +490,15 @@ function coordinateName(at: LatLon): string {
  * taking it out of the app's numbering. `name` is what the row turned out to be
  * called: the Location cell of a prepped row, or the address the geocoder
  * resolved an address row to.
+ *
+ * It keeps where the row says it is, in words — City, State, County, streets —
+ * for the CSV export (DEV-366). Deliberately not what the geocoder said while
+ * placing it: that answer is about the address typed, not the point it landed
+ * on. For an address Google could only match approximately — "US Alt 27 & I-85
+ * NB Ramps, Newnan, GA" came back as a spot on a road in Meriwether County —
+ * it is a stretch of road or a town, with no county of its own, and kept as
+ * the point's lookup it stopped the export from ever asking about the point
+ * (see placeDetails.needsPlaceLookup). The export asks about the point itself.
  */
 function csvPin(
   lat: number,
@@ -486,7 +507,11 @@ function csvPin(
   row: CsvRow,
   defaultOtherKey: string,
 ): Pin {
-  return { ...newPin(lat, lon, name, defaultOtherKey), customId: row.customId.trim() };
+  return {
+    ...newPin(lat, lon, name, defaultOtherKey),
+    customId: row.customId.trim(),
+    place: placeFromRow(row),
+  };
 }
 
 function routeLocationName(row: RouteLocationRow): string {
@@ -523,15 +548,23 @@ function pairCustomId(pair: RoutePair): string {
  * placed it.
  *
  * Given the client's id for the route where their list carries one, which tags
- * it alongside its number — ATR-001 821007 rather than ATR-001.
+ * it alongside its number — ATR-001 821007 rather than ATR-001 — and where the
+ * list says it is, for the CSV export (DEV-366): the route's city and state,
+ * and its road between the two cross streets (see placeDetails.routePlace).
  */
 function routeMidPin(
   at: LatLon,
   routeName: string,
   defaultOtherKey: string,
   customId = "",
+  place?: PlaceDetails,
 ): Pin {
-  return { ...newPin(at.lat, at.lon, routeName, defaultOtherKey), type: "ATR", customId };
+  return {
+    ...newPin(at.lat, at.lon, routeName, defaultOtherKey),
+    type: "ATR",
+    customId,
+    ...(place ? { place } : {}),
+  };
 }
 
 /**
@@ -1361,6 +1394,9 @@ export default function App() {
   const [uploadState, setUploadState] = useState<UploadState>(IDLE_UPLOAD);
   const [routeUploadState, setRouteUploadState] = useState<RouteUploadState>(IDLE_ROUTE_UPLOAD);
   const [generating, setGenerating] = useState(false);
+  // How far a CSV export's lookups have got — "Looking up 3 of 40…" on the
+  // export button while they run, "" otherwise (DEV-366).
+  const [exportProgress, setExportProgress] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
 
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
@@ -4734,7 +4770,13 @@ export default function App() {
         // The pin goes at the middle of the road the route drives, not at the
         // middle of the straight line between its ends — see pointAlongRoute.
         const middle = routeStopPositions(route.points, 1)[0] ?? route.beginning;
-        const pin = routeMidPin(middle, name, config!.defaultOtherKey, pairCustomId(route.rows));
+        const pin = routeMidPin(
+          middle,
+          name,
+          config!.defaultOtherKey,
+          pairCustomId(route.rows),
+          routePlace(route.rows.beginning, route.rows.ending),
+        );
         addedPins.push(pin);
         addedRoutes.push(
           newRoute(
@@ -4933,22 +4975,96 @@ export default function App() {
     return tally.join(", ");
   };
 
+  /**
+   * A CSV export's pins with whatever their import left out looked up from
+   * their coordinates first (DEV-366) — the city, county and state from
+   * Google, the streets meeting there from the road network. See
+   * placeDetails.ts for which pins need it and what is asked.
+   *
+   * One pin at a time and paced, as the import's geocoding is, so a long list
+   * stays inside what both services allow; the button counts through them.
+   * What comes back goes out in this export, and — quietly, since it is a
+   * finding rather than an edit — onto the pins themselves, so the next export
+   * and the next session need not ask again while a pin stays where it is. A
+   * pin nobody could look up still gets its row, with "null" where the words
+   * would have been.
+   */
+  const withPlaceLookups = async (
+    request: ExportRequest,
+  ): Promise<{ request: ExportRequest; unanswered: number }> => {
+    const wanted = request.pins.filter(needsPlaceLookup);
+    if (wanted.length === 0) return { request, unanswered: 0 };
+    if (mapsStatus !== "ready") return { request, unanswered: wanted.length };
+    geocoderRef.current ??= new google.maps.Geocoder();
+    const found = new Map<string, PlaceLookup>();
+    const keep = new Map<string, PlaceLookup>();
+    for (let i = 0; i < wanted.length; i++) {
+      setExportProgress(`Looking up ${i + 1} of ${wanted.length}…`);
+      const answer = await lookUpPlace(geocoderRef.current, wanted[i]);
+      if (answer) {
+        found.set(wanted[i].id, answer.lookup);
+        if (answer.settled) keep.set(wanted[i].id, answer.lookup);
+      }
+      if (i < wanted.length - 1) await sleep(PLACE_LOOKUP_PAUSE_MS);
+    }
+    setExportProgress("");
+    if (keep.size > 0) {
+      updateQuietly((d) =>
+        withPins(
+          d,
+          d.pins.map((pin) => {
+            const lookup = keep.get(pin.id);
+            return lookup ? { ...pin, placeLookup: lookup } : pin;
+          }),
+        ),
+      );
+    }
+    return {
+      request: {
+        ...request,
+        pins: request.pins.map((pin) => {
+          const lookup = found.get(pin.id);
+          return lookup ? { ...pin, placeLookup: lookup } : pin;
+        }),
+      },
+      unanswered: wanted.length - found.size,
+    };
+  };
+
   /** Write one export and hand it to the browser as a download. */
   const runExport = async (request: ExportRequest, items: PlaceDoc) => {
     setSuccessMessage("");
     setGenerating(true);
     try {
-      const blob = await generateKmz(request);
+      const { request: sent, unanswered } =
+        request.format === "csv"
+          ? await withPlaceLookups(request)
+          : { request, unanswered: 0 };
+      const blob = await generateKmz(sent);
       // The typed name with the chosen extension on it once, and nothing in it
       // a filesystem would refuse — the same rule the backend names the
       // attachment by, so the toast can promise the name the file actually has.
       const saved = exportFileName(request.fileName, request.format);
       downloadBlob(blob, saved);
-      setSuccessMessage(`✓ Saved as ${saved} — ${describeExport(items)}`);
+      // A CSV holds the pins and nothing else, so it says only what pins went.
+      const written =
+        request.format === "csv"
+          ? describeExport({ ...items, polygons: [], paths: [], cameras: [], icons: [] })
+          : describeExport(items);
+      setSuccessMessage(`✓ Saved as ${saved} — ${written}`);
       toast("success", `${request.format.toUpperCase()} generated and downloaded.`);
+      if (unanswered > 0) {
+        toast(
+          "info",
+          `${unanswered} pin${unanswered !== 1 ? "s" : ""} could not be looked up` +
+            (mapsStatus !== "ready" ? " — Google Maps isn't available" : "") +
+            ", so the city, county, state or streets their import left out are null in the CSV.",
+        );
+      }
     } catch (err) {
       toast("error", `Generate failed: ${errText(err)}`);
     } finally {
+      setExportProgress("");
       setGenerating(false);
     }
   };
@@ -5312,6 +5428,7 @@ export default function App() {
                   locked={!mapHasContent}
                   selectedCount={selectedCount}
                   generating={generating}
+                  progress={exportProgress}
                   successMessage={successMessage}
                   onRegionChange={changeRegion}
                   onFileNameChange={setFileName}

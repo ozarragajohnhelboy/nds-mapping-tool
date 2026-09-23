@@ -239,6 +239,18 @@ export interface Pin {
   /** The analyst's own notes about this location, as typed: line breaks and
    *  all. Not the uploaded file's note, which is `description`. */
   locationNotes: string;
+  /** Where the location is in words, as the list it was imported from said
+   *  (DEV-366) — City, State, a County column, the streets its Street cell
+   *  names. Absent, or "" for a part, for anything the import did not give,
+   *  and for a pin that came from anywhere else. What the CSV export writes
+   *  first; see placeDetails.ts. */
+  place?: PlaceDetails;
+  /** What was looked up about the pin's coordinate for the CSV export —
+   *  Google's city, county and state, and the streets meeting there — to fill
+   *  in whatever `place` leaves blank. About the point it was asked for, not
+   *  the pin: once the pin is dragged elsewhere it is not used, and the next
+   *  CSV export asks again. Absent (or null from the server) until then. */
+  placeLookup?: PlaceLookup | null;
   tmcDuration: string;
   /** What is being measured at this ATR, as three independent options in place
    *  of the region-specific "count type" list and free-text duration they
@@ -309,6 +321,26 @@ export type ServerPin = Omit<Pin, "id">;
 export interface LatLon {
   lat: number;
   lon: number;
+}
+
+/**
+ * Where a location is, in words (DEV-366): the columns the CSV export writes
+ * beside a pin's coordinates. "" is a part nobody knows. Up to three streets,
+ * since a count location is usually a junction; the state as its abbreviation.
+ * Mirrors PlaceDetails in backend/app/models.py.
+ */
+export interface PlaceDetails {
+  city: string;
+  county: string;
+  state: string;
+  mainStreet: string;
+  secondaryStreet: string;
+  tertiaryStreet: string;
+}
+
+/** What was found out about one coordinate — `at` — for the CSV export. */
+export interface PlaceLookup extends PlaceDetails {
+  at: LatLon;
 }
 
 /** A polygon's outer boundary drawn on the map (editable) and carried into the export. */
@@ -627,14 +659,15 @@ export interface OtherPreset {
 }
 
 /**
- * Which of the two forms an export is written in.
+ * Which form an export is written in.
  *
- * The same document either way — a KMZ is the KML zipped up as doc.kml, which
- * is what Google Earth saves by default and what the app has always produced.
- * A plain KML is for the client whose system reads the file without unzipping
- * it first, which is the whole of why the choice exists.
+ * KMZ and KML are the same document — a KMZ is the KML zipped up as doc.kml,
+ * which is what Google Earth saves by default and what the app has always
+ * produced. A plain KML is for the client whose system reads the file without
+ * unzipping it first. A CSV is not a map (DEV-366): it is a table of the pins,
+ * one row each, with what is known about where each one is.
  */
-export type ExportFormat = "kmz" | "kml";
+export type ExportFormat = "kmz" | "kml" | "csv";
 
 export interface AppConfig {
   version: string;
@@ -682,6 +715,14 @@ export interface CsvRow {
    *  list without one, which is what sends the row to the geocoder instead. */
   lat: number | null;
   lon: number | null;
+  /** The rest of where the row says it is (DEV-366), kept on its pin for the
+   *  CSV export: a County column, and the streets — from Main/Secondary/
+   *  Tertiary Street columns, or split out of the Street cell. Blank for a
+   *  prepped row's Location, which names the place rather than a street. */
+  county?: string;
+  mainStreet?: string;
+  secondaryStreet?: string;
+  tertiaryStreet?: string;
 }
 
 /**

@@ -160,10 +160,11 @@ def test_an_older_count_other_than_the_default_is_left_alone():
 
 
 def test_the_csv_columns_are_named_for_the_export():
+    # In the order the CSV export writes them (DEV-366).
     assert list(LOCATION_DETAIL_COLUMNS.values()) == [
+        "Location Notes",
         "No. of Cams",
         "No. of Person",
-        "Location Notes",
     ]
     assert set(LOCATION_DETAIL_COLUMNS) <= set(Pin.model_fields)
 

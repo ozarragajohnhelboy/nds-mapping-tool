@@ -68,15 +68,18 @@ KML_PATH_WIDTH = "3"
 # none of ours: green, which is what every path in the app used to be.
 DEFAULT_PATH_COLOR = "grn"
 
-# What an export gets written as. Both carry the same document: a KMZ is that
-# document zipped up as doc.kml, which is what Google Earth saves by default and
-# what the app has always produced, and a KML is the plain XML on its own, which
-# is what a client whose system reads the file without unzipping it first needs
-# to be sent. Each key is the extension the download takes and maps to the media
-# type it is served under.
+# What an export gets written as. The first two carry the same document: a KMZ
+# is that document zipped up as doc.kml, which is what Google Earth saves by
+# default and what the app has always produced, and a KML is the plain XML on
+# its own, which is what a client whose system reads the file without unzipping
+# it first needs to be sent. A CSV is not a map at all (DEV-366): it is a table
+# of the pins, one row each, with what is known about where each one is — see
+# csv_export.py. Each key is the extension the download takes and maps to the
+# media type it is served under.
 EXPORT_MEDIA_TYPES = {
     "kmz": "application/vnd.google-earth.kmz",
     "kml": "application/vnd.google-earth.kml+xml",
+    "csv": "text/csv",
 }
 DEFAULT_EXPORT_FORMAT = "kmz"
 
@@ -85,10 +88,36 @@ DEFAULT_EXPORT_FORMAT = "kmz"
 # Pin field each column reads, in the order the columns are written. See
 # models.Pin.location_details.
 LOCATION_DETAIL_COLUMNS = {
+    "location_notes": "Location Notes",
     "camera_count": "No. of Cams",
     "persons": "No. of Person",
-    "location_notes": "Location Notes",
 }
+
+# The CSV export's columns (DEV-366), in the order it writes them: where the pin
+# sits in the Places panel, what it is called, the client's id for it, where it
+# is — as a coordinate and in words — and then its location details, headed as
+# LOCATION_DETAIL_COLUMNS heads them.
+CSV_COLUMNS = [
+    "Order",
+    "Name",
+    "Custom ID",
+    "Coordinates",
+    "City",
+    "County",
+    "State",
+    "Main Street",
+    "Secondary Street",
+    "Tertiary Street",
+    *LOCATION_DETAIL_COLUMNS.values(),
+]
+
+# What the CSV export writes in a cell it has nothing for — no Custom ID, no
+# count given, a county nobody could find. The word rather than an empty cell,
+# as the client's own sheets write it, so a blank reads as "checked, and there
+# is none" rather than as a cell somebody forgot. It is also one of the words
+# the location-list import reads as empty, so an exported sheet uploaded again
+# does not name a pin "null".
+CSV_MISSING = "null"
 
 # The output filename every export starts from, in every region.
 #

@@ -501,7 +501,7 @@ const UNSAFE_IN_FILENAME = /[\\/:*?"<>|\x00-\x1f]+/g;
 /** An extension the app itself puts on. Stripped before the chosen one is
  *  added, so a name already ending in ".kmz" — pasted, or typed by somebody
  *  being thorough — does not download as "….kmz.kmz". */
-const EXPORT_SUFFIX = /\.(kmz|kml)\s*$/i;
+const EXPORT_SUFFIX = /\.(kmz|kml|csv)\s*$/i;
 
 /**
  * A typed output name as a filename, with no extension on it yet.
