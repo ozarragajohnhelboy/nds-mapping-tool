@@ -577,8 +577,9 @@ describe("importing a prepped location list", () => {
     uploadCsv();
 
     await screen.findAllByText(/1 location added/);
-    expect(pinDrawer().querySelector(".pin-origin")?.textContent).toBe(
-      "Source: E. Mineral Ave / E. Kettle",
+    // On the card as its address, without the old "Source:" (DEV-367).
+    expect(pinDrawer().querySelector(".pin-address")?.textContent).toBe(
+      "E. Mineral Ave / E. Kettle",
     );
   });
 
@@ -1201,6 +1202,8 @@ describe("camera labels", () => {
     // Retyping that pin sends it to the front of the (empty) ATR run, so it is
     // ATR-001 now — and the camera has to be CAM-001 or it files under TMC-001.
     const card = pinDrawer().querySelector<HTMLElement>(".pin-card:nth-of-type(2)")!;
+    // The type is in the card's details since DEV-367.
+    await user.click(within(card).getByRole("button", { name: /^Show details for/ }));
     await user.selectOptions(within(card).getByLabelText("Pin study type"), "ATR");
     expect(pinNames()).toEqual(["TMC-001", "ATR-001"]);
     await waitFor(() => expect(field).toHaveValue("CAM-001"));

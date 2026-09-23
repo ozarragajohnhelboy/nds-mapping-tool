@@ -91,18 +91,27 @@ describe("PinCard — a pin uploaded from a client's file", () => {
     expect(screen.queryByText("Pin color")).not.toBeInTheDocument();
   });
 
-  it("is classified from the type dropdown", async () => {
+  it("is classified from the Study dropdown in its details", async () => {
     const onTypeChange = vi.fn();
     show(uploaded(), { onTypeChange });
+    await openDetails();
     await userEvent.selectOptions(screen.getByLabelText("Pin study type"), "TMC");
     expect(onTypeChange).toHaveBeenCalledWith("TMC");
   });
 
-  it("can be put back to unassigned after being classified by mistake", async () => {
-    const onTypeChange = vi.fn();
-    show(uploaded({ type: "TMC" }), { onTypeChange });
-    await userEvent.selectOptions(screen.getByLabelText("Pin study type"), "SOURCE");
-    expect(onTypeChange).toHaveBeenCalledWith("SOURCE");
+  it("reads as unassigned until classified, then offers only the four study types", async () => {
+    const { update } = show(uploaded());
+    await openDetails();
+    const select = screen.getByLabelText("Pin study type") as HTMLSelectElement;
+    expect(select).toHaveValue("SOURCE");
+
+    update(uploaded({ type: "TMC" }));
+    expect(Array.from(select.options, (option) => option.value)).toEqual([
+      "TMC",
+      "ATR",
+      "DWY",
+      "OTHER",
+    ]);
   });
 
   it("keeps showing the uploaded folder once classified, since that is where it exports", async () => {

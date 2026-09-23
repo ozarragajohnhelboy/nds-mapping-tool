@@ -52,14 +52,14 @@ describe("buildNames — TMC", () => {
     expect(nameOf(pin({ type: "TMC", tmcDuration: "  6HR  " }))).toBe("TMC-001 6HR");
   });
 
-  it("appends the person count only above one", () => {
+  it("leaves the person count out of the name (DEV-367)", () => {
     expect(nameOf(pin({ type: "TMC", persons: 1 }))).toBe("TMC-001");
-    expect(nameOf(pin({ type: "TMC", persons: 2 }))).toBe("TMC-001 (2 PERSON)");
+    expect(nameOf(pin({ type: "TMC", persons: 5 }))).toBe("TMC-001");
   });
 
-  it("combines duration and person count", () => {
+  it("writes the duration alone, whatever the person count", () => {
     expect(nameOf(pin({ type: "TMC", tmcDuration: "6HR", persons: 3 }))).toBe(
-      "TMC-001 6HR (3 PERSON)",
+      "TMC-001 6HR",
     );
   });
 
@@ -374,7 +374,7 @@ describe("pins uploaded from a client's file", () => {
 
   it("still take the study settings onto the kept name", () => {
     expect(nameOf(client({ type: "TMC", tmcDuration: "6HR", persons: 2 }))).toBe(
-      "W 9th St 6HR (2 PERSON)",
+      "W 9th St 6HR",
     );
     expect(atrName(client({ type: "ATR", atrVolume: true, atrClass: true }))).toBe(
       "W 9th St Volume Class",
@@ -496,9 +496,9 @@ describe("buildNames — a client's Custom ID", () => {
     expect(atrName(p)).toBe("ATR-001 821007 Volume Class (Large)");
   });
 
-  it("comes before a TMC's duration and person count", () => {
+  it("comes before a TMC's duration, and no person count follows", () => {
     const p = pin({ type: "TMC", customId: "ABC-12345", tmcDuration: "6HR", persons: 2 });
-    expect(nameOf(p)).toBe("TMC-001 ABC-12345 6HR (2 PERSON)");
+    expect(nameOf(p)).toBe("TMC-001 ABC-12345 6HR");
   });
 
   it("follows a label", () => {

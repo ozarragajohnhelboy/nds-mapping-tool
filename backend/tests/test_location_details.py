@@ -77,9 +77,10 @@ def test_the_notes_are_kept_exactly_as_typed():
     (None, "TMC-001 6HR"),
     (0, "TMC-001 6HR"),
     (1, "TMC-001 6HR"),
-    (2, "TMC-001 6HR (2 PERSON)"),
+    (2, "TMC-001 6HR"),
+    (5, "TMC-001 6HR"),
 ])
-def test_a_tmc_pin_still_wears_more_than_one_person_in_its_name(persons, name):
+def test_a_tmc_pin_is_not_named_for_its_person_count(persons, name):
     pin = Pin(lat=40.0, lon=-73.0, type="TMC", tmc_duration="6HR", persons=persons)
     assert build_names([pin]) == [name]
 

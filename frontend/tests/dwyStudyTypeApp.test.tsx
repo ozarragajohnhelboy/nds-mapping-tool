@@ -82,6 +82,7 @@ vi.mock("../src/components/MapCanvas", () => ({
 }));
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
+import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -123,7 +124,7 @@ const card = (nth: number) =>
   pinDrawer().querySelector<HTMLElement>(`.pin-card:nth-of-type(${nth})`)!;
 const cardFor = (pinId: string) =>
   pinDrawer().querySelector<HTMLElement>(`.pin-card[data-pin-id="${pinId}"]`)!;
-const typeSelect = (details: HTMLElement) => within(details).getByLabelText("Pin study type");
+const typeSelect = (details: HTMLElement) => studyTypeSelect(details);
 const pinNames = () =>
   Array.from(document.getElementById("location-details")!.querySelectorAll(".pin-name")).map(
     (el) => el.textContent,
@@ -174,12 +175,12 @@ async function importSites(n = 2): Promise<void> {
 }
 
 async function setType(details: HTMLElement, type: string): Promise<void> {
-  await userEvent.selectOptions(typeSelect(details), type);
+  await userEvent.selectOptions(await typeSelect(details), type);
 }
 
 /** Show a card's details, whatever it is called by now. */
 async function openDetails(details: HTMLElement): Promise<void> {
-  await userEvent.click(within(details).getByRole("button", { name: /^Show details for/ }));
+  await showDetails(details);
 }
 
 const exportRequest = (): ExportRequest => vi.mocked(generateKmz).mock.calls.at(-1)![0];
@@ -218,10 +219,10 @@ describe("picking DWY for a pin", () => {
   it("is offered directly below ATR", async () => {
     await start();
     await importSites(1);
-    const options = within(typeSelect(card(1)))
+    const options = within(await typeSelect(card(1)))
       .getAllByRole("option")
       .map((option) => option.textContent);
-    expect(options).toEqual(["— unassigned —", "TMC", "ATR", "DWY", "OTHER"]);
+    expect(options).toEqual(["TMC", "ATR", "DWY", "OTHER"]);
   });
 
   it("makes it DWY-001 in teal at once, with no study settings to set", async () => {
@@ -245,8 +246,8 @@ describe("picking DWY for a pin", () => {
     expect(within(details).queryByText("Study options")).toBeNull();
     expect(within(details).queryByText("More than 2 lanes")).toBeNull();
     expect(within(details).queryByRole("radiogroup", { name: "Pin color" })).toBeNull();
-    // Camera, Person, Location Notes and the name.
-    expect(within(details).getAllByRole("textbox")).toHaveLength(4);
+    // Name, both streets, Person, Camera and Location Notes.
+    expect(within(details).getAllByRole("textbox")).toHaveLength(6);
     for (const label of ["Camera", "Person", "Location Notes"]) {
       expect(within(details).getByLabelText(label)).toBeInTheDocument();
     }
@@ -301,7 +302,7 @@ describe("picking DWY for a pin", () => {
 
     await setType(card(1), "DWY");
 
-    expect(typeSelect(cardFor(other))).toHaveValue("TMC");
+    expect(await typeSelect(cardFor(other))).toHaveValue("TMC");
     expect(cardFor(other).style.borderLeftColor).toBe(before);
   });
 
@@ -436,7 +437,7 @@ describe("a DWY pin's own square", () => {
 
     expect(areas()).toEqual([]);
     expect(pinNames()).toEqual(["DWY-001"]);
-    expect(typeSelect(card(1))).toHaveValue("DWY");
+    expect(await typeSelect(card(1))).toHaveValue("DWY");
   });
 
   it("is made for every pin a bulk change makes DWY, and not again for one already DWY", async () => {

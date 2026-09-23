@@ -38,6 +38,7 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, generateKmz, parseCsvFile, saveMyPlaces } from "../src/api";
+import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -144,23 +145,30 @@ async function fourCounters(): Promise<void> {
   await screen.findAllByText(/4 locations added/);
 
   for (const nth of [1, 2, 3, 4]) {
-    await user.selectOptions(within(card(nth)).getByLabelText("Pin study type"), "ATR");
+    // Opened once, retyped and ticked, then closed (DEV-367: the type lives in
+    // the details). Held by its id, since retyping can reorder the cards.
+    const pinId = card(nth).dataset.pinId!;
+    const byId = () => pinDrawer().querySelector<HTMLElement>(`.pin-card[data-pin-id="${pinId}"]`)!;
+    await user.selectOptions(await studyTypeSelect(byId()), "ATR");
+    await tick(byId(), "Volume", "Class");
+    await user.click(within(byId()).getByRole("button", { name: /^Hide details/ }));
   }
-  for (const nth of [1, 2, 3, 4]) {
-    const toggle = () => within(card(nth)).getByRole("button", { name: /^(Show|Hide) details/ });
-    await user.click(toggle());
-    await tick(card(nth), "Volume", "Class");
-    if (nth === 4) await tick(card(nth), "Speed");
-    await user.click(toggle());
-  }
+  await showDetails(card(4));
+  await tick(card(4), "Speed");
+  await user.click(within(card(4)).getByRole("button", { name: /^Hide details/ }));
   openPlacesPanel();
 }
 
 /** Open a pin card's details again, whatever the pin is now called. */
 async function openDetails(nth: number): Promise<HTMLElement> {
-  await userEvent.click(within(card(nth)).getByRole("button", { name: /^Show details/ }));
+  await showDetails(card(nth));
   return card(nth);
 }
+
+// Four counters set up through the whole App, each opened, retyped and ticked
+// in its details (DEV-367): about a second and a half alone, and past the
+// default 5 s when the full suite has every core busy.
+vi.setConfig({ testTimeout: 15_000 });
 
 beforeAll(() => {
   window.matchMedia = ((query: string) => ({
@@ -287,7 +295,7 @@ describe("a renamed folder is still the ATR folder", () => {
     const user = userEvent.setup();
     await fourCounters();
     await renameRow("ATR (Volume Class)", "Tube counts");
-    const type = within(card(4)).getByLabelText("Pin study type");
+    const type = await studyTypeSelect(card(4));
 
     await user.selectOptions(type, "OTHER");
     await user.selectOptions(type, "ATR");
@@ -312,7 +320,7 @@ describe("a renamed folder is still the ATR folder", () => {
       target: { files: [new File(["Location,Coordinates"], "more.csv", { type: "text/csv" })] },
     });
     await screen.findAllByText(/1 location added/);
-    await user.selectOptions(within(card(5)).getByLabelText("Pin study type"), "ATR");
+    await user.selectOptions(await studyTypeSelect(card(5)), "ATR");
 
     openPlacesPanel();
     expect(placesLabels().filter((label) => label.startsWith("ATR"))).toEqual([]);

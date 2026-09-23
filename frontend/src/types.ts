@@ -229,8 +229,8 @@ export interface Pin {
   nameOverride: string;
   /** How many people are assigned to the location — the card's Person field,
    *  on every study type (DEV-365). A whole number, 0 or more, or null while
-   *  nobody has given one. It was TMC's own Persons field first, and on a TMC
-   *  pin a count above 1 still reaches the name as "(2 PERSON)". */
+   *  nobody has given one. It was TMC's own Persons field first; since DEV-367
+   *  it no longer reaches a TMC pin's name as "(2 PERSON)". */
   persons: number | null;
   /** How many cameras are assigned to the location — the card's Camera field,
    *  on every study type. A whole number, 0 or more, or null while nobody has

@@ -35,6 +35,7 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, generateKmz, parseCsvFile, parseFile } from "../src/api";
+import { studyTypeSelect } from "./pinCardHelpers";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -99,7 +100,7 @@ const pinNames = () =>
     (el) => el.textContent,
   );
 const card = (nth: number) => pinDrawer().querySelector<HTMLElement>(`.pin-card:nth-of-type(${nth})`)!;
-const typeSelect = (nth: number) => within(card(nth)).getByLabelText("Pin study type") as HTMLSelectElement;
+const typeSelect = (nth: number) => studyTypeSelect(card(nth));
 
 /** A Places row's checkbox by the name the row reads — a group's carries its
  *  count on the end ("TMC (2)"), which is the document's business. */
@@ -213,7 +214,7 @@ describe("a TMC pin's study area", () => {
     unrollTmc();
     expect(squareRows()).toBe(2);
 
-    await user.selectOptions(typeSelect(1), "ATR");
+    await user.selectOptions(await typeSelect(1), "ATR");
     // The pin keeps its place in the list; only its run changes.
     expect(pinNames()).toEqual(["ATR-001", "TMC-002"]);
     unrollTmc();
@@ -229,11 +230,11 @@ describe("a TMC pin's study area", () => {
   it("is made afresh when a pin's type is changed back to TMC", async () => {
     const user = userEvent.setup();
     await importLocations(1);
-    await user.selectOptions(typeSelect(1), "OTHER");
+    await user.selectOptions(await typeSelect(1), "OTHER");
     unrollTmc();
     expect(squareRows()).toBe(0);
 
-    await user.selectOptions(typeSelect(1), "TMC");
+    await user.selectOptions(await typeSelect(1), "TMC");
     expect(pinNames()).toEqual(["TMC-001"]);
     unrollTmc();
     expect(squareRows()).toBe(1);
@@ -286,13 +287,13 @@ describe("a TMC pin's study area", () => {
     expect(squareRows()).toBe(0);
     // The pin is exactly as it was: still TMC, same name.
     expect(pinNames()).toEqual(["TMC-001"]);
-    expect(typeSelect(1)).toHaveValue("TMC");
+    expect(await typeSelect(1)).toHaveValue("TMC");
     expect(undoButton()).toHaveAccessibleName("Undo deleting Untitled Polygon");
 
     // Nothing else makes a square until the type is next changed to TMC —
     // not a rename, not a move of the list.
-    await user.selectOptions(typeSelect(1), "ATR");
-    await user.selectOptions(typeSelect(1), "TMC");
+    await user.selectOptions(await typeSelect(1), "ATR");
+    await user.selectOptions(await typeSelect(1), "TMC");
     unrollTmc();
     expect(squareRows()).toBe(1);
   });
@@ -349,10 +350,10 @@ describe("a TMC pin's study area", () => {
     // Retyping an uploaded pin follows the same rules as any other: away from
     // TMC takes nothing (it has no linked square), back to TMC makes one.
     const user = userEvent.setup();
-    await user.selectOptions(typeSelect(2), "ATR");
+    await user.selectOptions(await typeSelect(2), "ATR");
     unrollTmc();
     expect(squareRows()).toBe(1);
-    await user.selectOptions(typeSelect(2), "TMC");
+    await user.selectOptions(await typeSelect(2), "TMC");
     unrollTmc();
     expect(squareRows()).toBe(2);
   });

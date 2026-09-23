@@ -41,6 +41,7 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, fetchMyPlaces, generateKmz, parseCsvFile, saveMyPlaces } from "../src/api";
+import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 const CONFIG: AppConfig = {
   version: "4.0.0-test",
@@ -112,12 +113,11 @@ async function importSites(n = 2): Promise<void> {
 
 /** Show a card's details, unless they are showing already. */
 async function openDetails(details: HTMLElement): Promise<void> {
-  const show = within(details).queryByRole("button", { name: /^Show details for/ });
-  if (show) await userEvent.click(show);
+  await showDetails(details);
 }
 
 async function setType(details: HTMLElement, type: string): Promise<void> {
-  await userEvent.selectOptions(within(details).getByLabelText("Pin study type"), type);
+  await userEvent.selectOptions(await studyTypeSelect(details), type);
 }
 
 /** Type into one of a card's location details, over whatever it held. */
@@ -236,16 +236,17 @@ describe("a pin's location details", () => {
     await fill(cardFor(pinId), "Camera", "1");
     await fill(cardFor(pinId), "Person", "2");
     await fill(cardFor(pinId), "Location Notes", "Busy at 8am");
-    // TMC's old Persons field: more than one person is in the name.
-    expect(pinNames()).toEqual(["TMC-001 (2 PERSON)"]);
+    // The person count stays out of the name (DEV-367).
+    expect(pinNames()).toEqual(["TMC-001"]);
 
-    for (const type of ["ATR", "DWY", "OTHER", "SOURCE", "TMC"]) {
+    // Unassigned is not offered once a pin has a study type (DEV-367).
+    for (const type of ["ATR", "DWY", "OTHER", "TMC"]) {
       await setType(cardFor(pinId), type);
       await openDetails(cardFor(pinId));
       expect(detailsOf(cardFor(pinId))).toEqual({ camera: "1", person: "2", notes: "Busy at 8am" });
     }
-    // Back on TMC, the count is in the name again.
-    expect(pinNames()).toEqual(["TMC-001 (2 PERSON)"]);
+    // Back on TMC, still not in the name.
+    expect(pinNames()).toEqual(["TMC-001"]);
   });
 
   it("are kept in this browser's Temporary Places", async () => {
@@ -313,7 +314,7 @@ describe("My Places", () => {
       ]),
     });
     await start();
-    await waitFor(() => expect(pinNames()).toEqual(["TMC-001 (3 PERSON)", "ATR-001"]));
+    await waitFor(() => expect(pinNames()).toEqual(["TMC-001", "ATR-001"]));
 
     await openDetails(cardFor("tmc"));
     expect(detailsOf(cardFor("tmc"))).toEqual({ camera: "1", person: "3", notes: NOTES });

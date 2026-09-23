@@ -1,10 +1,18 @@
 import { useState } from "react";
-import { parseCount } from "../locationDetails";
+import {
+  parseCount,
+  pinStreets,
+  stepCount,
+  streetDescription,
+  streetPatch,
+  swapStreetsPatch,
+} from "../locationDetails";
+import { lookupIsCurrent } from "../placeDetails";
 import { ATR_STUDY_OPTIONS, withAtrOptions } from "../naming";
 import type { AtrOptionField } from "../naming";
 import { ATR_COLORS, atrColorForStudy, atrPinColor } from "../types";
 import type { OtherPreset, Pin, PinType } from "../types";
-import { IconPin } from "./icons";
+import { IconChevronDown } from "./icons";
 
 interface Props {
   pin: Pin;
@@ -17,61 +25,98 @@ interface Props {
   defaultOtherKey: string;
   onPatch: (patch: Partial<Pin>) => void;
   onCommitName: () => void;
-  /** Given only where the card around these fields has no type control of its
-   *  own — a route's ATR rows, which are compact enough that the study type
-   *  belongs down here with the rest of the settings rather than in the row. */
-  onTypeChange?: (type: PinType) => void;
+  onTypeChange: (type: PinType) => void;
 }
 
 /**
- * A Camera or Person count: a whole number, 0 or more, or an empty box while
- * nobody has given one. Anything else typed or pasted — a minus sign, a
- * decimal point, a letter — is simply not taken, and the box keeps the count
- * it had, so nothing but a count can reach the pin. A text box rather than a
- * number one: a browser's number box reads a half-typed "-" or "1e" as empty,
- * and would clear the count out from under the analyst.
+ * A Camera or Person count: a whole number, 0 or more, or a dash while nobody
+ * has given one. Typed into the box, or stepped one at a time with the arrows
+ * beside it (DEV-367): up from the dash starts at 1, down stops at 0 and does
+ * nothing to the dash. Anything else typed or pasted — a minus sign, a decimal
+ * point, a letter — is simply not taken, and the box keeps the count it had,
+ * so nothing but a count can reach the pin. The dash is only the placeholder:
+ * an unset count is stored as null, never as the dash or as 0. A text box
+ * rather than a number one: a browser's number box reads a half-typed "-" or
+ * "1e" as empty, and would clear the count out from under the analyst.
  */
 function CountInput({
   id,
+  label,
   count,
   title,
   onChange,
 }: {
   id: string;
+  label: string;
   count: number | null;
   title: string;
   onChange: (count: number | null) => void;
 }) {
+  const step = (delta: 1 | -1) => {
+    const next = stepCount(count, delta);
+    if (next !== count) onChange(next);
+  };
   return (
-    <input
-      id={id}
-      className="mini-input"
-      type="text"
-      inputMode="numeric"
-      autoComplete="off"
-      maxLength={4}
-      placeholder="—"
-      title={title}
-      value={count ?? ""}
-      onChange={(event) => {
-        const typed = parseCount(event.target.value);
-        // "05" is the 5 already there: not an edit, and not an undo step.
-        if (typed !== undefined && typed !== count) onChange(typed);
-      }}
-    />
+    <div className="count-field">
+      <input
+        id={id}
+        className="mini-input count-input"
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        maxLength={4}
+        placeholder="–"
+        title={title}
+        value={count ?? ""}
+        onChange={(event) => {
+          const typed = parseCount(event.target.value);
+          // "05" is the 5 already there: not an edit, and not an undo step.
+          if (typed !== undefined && typed !== count) onChange(typed);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            event.preventDefault();
+            step(event.key === "ArrowUp" ? 1 : -1);
+          }
+        }}
+      />
+      <div className="count-stepper">
+        <button
+          type="button"
+          className="count-step count-step-up"
+          aria-label={`Increase ${label}`}
+          title={`Add one to ${label}`}
+          onClick={() => step(1)}
+        >
+          <IconChevronDown size={11} />
+        </button>
+        <button
+          type="button"
+          className="count-step"
+          aria-label={`Decrease ${label}`}
+          title={`Take one from ${label}`}
+          disabled={count === null || count === 0}
+          onClick={() => step(-1)}
+        >
+          <IconChevronDown size={11} />
+        </button>
+      </div>
+    </div>
   );
 }
 
 /**
- * Everything about a pin that is edited rather than read: its study settings,
- * the location details every type shares, the name it exports under, and the
- * note and folder it was uploaded with.
+ * Everything about a pin that is edited rather than read, in the order the
+ * revised card lays it out (DEV-367): Study, Name, the main and secondary
+ * street with the line that joins them, Person, Camera and Location Notes —
+ * then whatever settings the study type has of its own, and the note and
+ * folder the pin was uploaded with.
  *
  * Its own component because two different cards open it. A pin standing on no
- * route has a card of its own and shows these under its header; a pin standing
- * on a route has no card of its own at all — it is a row inside that route's
- * card, and opens the same fields there, so a counter is renamed where the
- * route that placed it is being read rather than three cards further down.
+ * route has a card of its own and shows these under its summary; a pin
+ * standing on a route has no card of its own at all — it is a row inside that
+ * route's card, and opens the same fields there, so a counter is renamed where
+ * the route that placed it is being read rather than three cards further down.
  */
 export function PinDetails({
   pin,
@@ -117,204 +162,49 @@ export function PinDetails({
 
   const atrColor = atrPinColor(pin);
 
+  // The boxes hold what the pin's import said; a street it left blank shows
+  // what the last CSV export looked up there as the placeholder, since that is
+  // what the export will write in its place. The joined line and the swap go
+  // by both, so they read the streets the export will.
+  const ownPlace = pin.place;
+  const lookup = lookupIsCurrent(pin) ? pin.placeLookup : null;
+  const streets = pinStreets(pin);
+  const joinedStreets = streetDescription(streets.main, streets.secondary);
+
+  const hasStudySettings = pin.type === "TMC" || pin.type === "ATR" || pin.type === "OTHER";
+
   return (
     <>
-      {onTypeChange && (
-        <div className="extra-field">
-          <label htmlFor={`pin-type-${pin.id}`}>Study type</label>
-          <select
-            id={`pin-type-${pin.id}`}
-            className="mini-select"
-            value={pin.type}
-            aria-label="Pin study type"
-            onChange={(event) => onTypeChange(event.target.value as PinType)}
-          >
-            {/* Always offered, so classifying a pin by mistake is one click to
-                undo: back to unassigned restores the name it was uploaded with. */}
-            <option value="SOURCE">— unassigned —</option>
-            <option value="TMC">TMC</option>
-            <option value="ATR">ATR</option>
-            <option value="DWY">DWY</option>
-            <option value="OTHER">OTHER</option>
-          </select>
-        </div>
-      )}
+      <div className="detail-rows">
+        <label className="detail-label" htmlFor={`pin-type-${pin.id}`}>
+          Study
+        </label>
+        <select
+          id={`pin-type-${pin.id}`}
+          className="mini-select detail-control detail-study"
+          value={pin.type}
+          aria-label="Pin study type"
+          onChange={(event) => onTypeChange(event.target.value as PinType)}
+        >
+          {/* An uploaded pin nobody has classified yet is neither of the four:
+              offered only while it is, so the box reads what the pin is. */}
+          {pin.type === "SOURCE" && <option value="SOURCE">— unassigned —</option>}
+          <option value="TMC">TMC</option>
+          <option value="ATR">ATR</option>
+          <option value="DWY">DWY</option>
+          <option value="OTHER">OTHER</option>
+        </select>
 
-      {/* A DWY pin has no study settings of its own (DEV-358): nothing
-          between the type and the location details every pin shares below. */}
-
-      {/* TMC's Persons field sat beside this until DEV-365, when it became
-          the Person field every type shares, further down. */}
-      {pin.type === "TMC" && (
-        <div className="extra-field">
-          <label>Duration</label>
-          <input
-            className="mini-input"
-            type="text"
-            placeholder="e.g. 6HR, 48HR"
-            value={pin.tmcDuration}
-            onChange={(event) => onPatch({ tmcDuration: event.target.value })}
-          />
-        </div>
-      )}
-
-      {pin.type === "ATR" && (
-        <>
-          {/* The same four boxes in every region (DEV-355). What used to sit
-              here — a free-text duration and a count-type list the region
-              decided — named the same count differently from one region to the
-              next, and in two regions could not name it at all. */}
-          <div className="extra-field">
-            <label id={`atr-study-${pin.id}`}>Study options</label>
-            <div
-              className="check-group"
-              role="group"
-              aria-labelledby={`atr-study-${pin.id}`}
-            >
-              {ATR_STUDY_OPTIONS.map(({ field, label }) => (
-                <label key={field} className="check-line">
-                  <input
-                    type="checkbox"
-                    checked={pin[field]}
-                    onChange={(event) => patchAtrOption(field, event.target.checked)}
-                  />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-          {/* Apart from the group above, because it is not one of the things
-              being measured: it describes the road, and it is the only option
-              the name puts in brackets. */}
-          <label className="check-line check-line-standalone">
-            <input
-              type="checkbox"
-              checked={pin.atrLarge}
-              onChange={(event) => patchAtrOption("atrLarge", event.target.checked)}
-            />
-            <span>More than 2 lanes</span>
-          </label>
-          {/* Every ATR pin, in every region (DEV-357), laid out like an OTHER
-              pin's. Ticking a study above picks the color for it; these are
-              for choosing another by hand, and change nothing but the pushpin
-              — not the name, not the study options. */}
-          <div className="extra-field atr-color-field">
-            <label>Pin color</label>
-            <div className="swatch-row" role="radiogroup" aria-label="Pin color">
-              {ATR_COLORS.map((color) => {
-                const study = ATR_STUDY_OPTIONS.find(({ field }) => field === color.study);
-                const selected = atrColor === color.key;
-                return (
-                  <button
-                    key={color.key}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected}
-                    aria-label={color.label}
-                    className={`swatch ${selected ? "selected" : ""}`}
-                    style={{ background: color.hex }}
-                    title={study ? `${color.label} — the ${study.label} pin` : color.label}
-                    // Picking the color it already wears is not an edit, and
-                    // must not cost an undo press that changes nothing.
-                    onClick={() => {
-                      if (!selected) onPatch({ atrColorKey: color.key });
-                    }}
-                  />
-                );
-              })}
-            </div>
-          </div>
-        </>
-      )}
-
-      {pin.type === "OTHER" && (
-        <div className="extra-field">
-          <label>Pin color</label>
-          <div className="swatch-row" role="radiogroup" aria-label="Pin color">
-            {presets.map((preset) => (
-              <button
-                key={preset.key}
-                type="button"
-                role="radio"
-                aria-checked={(pin.otherColorKey || defaultOtherKey) === preset.key}
-                className={`swatch ${
-                  (pin.otherColorKey || defaultOtherKey) === preset.key ? "selected" : ""
-                }`}
-                style={{ background: preset.hex }}
-                title={preset.label}
-                onClick={() => onPatch({ otherColorKey: preset.key })}
-              />
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* The location details (DEV-365): the same three on every type, under
-          whatever study settings the type has, because they describe the
-          place rather than the count done there — a pin keeps them through a
-          change of type. The person count is TMC's old Persons field, so on a
-          TMC pin a count above 1 still reaches the name as "(2 PERSON)". */}
-      <div className="extra-grid location-counts">
-        <div className="extra-field">
-          <label htmlFor={`camera-count-${pin.id}`}>Camera</label>
-          <CountInput
-            id={`camera-count-${pin.id}`}
-            count={pin.cameraCount}
-            title="Number of cameras assigned to this location"
-            onChange={(cameraCount) => onPatch({ cameraCount })}
-          />
-        </div>
-        <div className="extra-field">
-          <label htmlFor={`person-count-${pin.id}`}>Person</label>
-          <CountInput
-            id={`person-count-${pin.id}`}
-            count={pin.persons}
-            title="Number of people assigned to this location"
-            onChange={(persons) => onPatch({ persons })}
-          />
-        </div>
-      </div>
-      <div className="extra-field location-notes-field">
-        <label htmlFor={`location-notes-${pin.id}`}>Location Notes</label>
-        <textarea
-          id={`location-notes-${pin.id}`}
-          className="mini-input location-notes"
-          rows={3}
-          placeholder="Notes about this location"
-          value={pin.locationNotes}
-          onChange={(event) => onPatch({ locationNotes: event.target.value })}
-        />
-      </div>
-
-      <div className="extra-field name-field-group">
-        <div className="name-field-label">
-          <label htmlFor={`export-name-${pin.id}`}>Name</label>
-          {keepsUploadedName && swapTo && swapTo !== name && (
-            <button
-              type="button"
-              className="name-swap-btn"
-              title={
-                renamed
-                  ? "Put back the name this pin was uploaded with"
-                  : "Use the app's automatic name instead of the uploaded one"
-              }
-              onClick={() => {
-                onPatch({ nameOverride: renamed ? "" : appName });
-                onCommitName();
-              }}
-            >
-              {swapTo}
-            </button>
-          )}
-        </div>
-        <div className="name-field">
-          <IconPin size={14} />
+        <label className="detail-label" htmlFor={`export-name-${pin.id}`}>
+          Name
+        </label>
+        <div className="detail-control detail-wide name-field-group">
           <input
             id={`export-name-${pin.id}`}
-            className="name-field-input"
+            className="mini-input"
             type="text"
             // Pre-filled with the live auto-name until the user edits it. While
-            // no override is set the value tracks the fields above; the first
+            // no override is set the value tracks the fields below; the first
             // edit captures the shown text as the override and freezes it.
             // Clearing the field returns to the automatic name — but only once
             // editing is over, hence the draft: an empty box has no override to
@@ -340,18 +230,240 @@ export function PinDetails({
               if (event.key === "Enter") event.currentTarget.blur();
             }}
           />
+          {keepsUploadedName && swapTo && swapTo !== name && (
+            <button
+              type="button"
+              className="name-swap-btn"
+              title={
+                renamed
+                  ? "Put back the name this pin was uploaded with"
+                  : "Use the app's automatic name instead of the uploaded one"
+              }
+              onClick={() => {
+                onPatch({ nameOverride: renamed ? "" : appName });
+                onCommitName();
+              }}
+            >
+              {swapTo}
+            </button>
+          )}
         </div>
+
+        {/* The two streets the location is at (DEV-367), what the CSV export
+            writes as its Main and Secondary Street. Kept on the pin's place,
+            beside its city, county, state and any third street, which an edit
+            here leaves as they were. A direction is typed with the street —
+            "Boulevard of the Arts (NS)" — so it travels with it on a swap. */}
+        <label className="detail-label" htmlFor={`main-street-${pin.id}`}>
+          Main St
+        </label>
+        <input
+          id={`main-street-${pin.id}`}
+          className="mini-input detail-control"
+          type="text"
+          autoComplete="off"
+          placeholder={lookup?.mainStreet ?? ""}
+          value={ownPlace?.mainStreet ?? ""}
+          onChange={(event) => onPatch(streetPatch(pin, { mainStreet: event.target.value }))}
+        />
+        <button
+          type="button"
+          className="street-swap-btn"
+          aria-label="Swap Main St and Secondary St"
+          title="Swap Main St and Secondary St"
+          disabled={!streets.main && !streets.secondary}
+          onClick={() => onPatch(swapStreetsPatch(pin))}
+        >
+          <svg
+            width={14}
+            height={14}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4" />
+          </svg>
+        </button>
+        <label className="detail-label" htmlFor={`secondary-street-${pin.id}`}>
+          Secondary St
+        </label>
+        <input
+          id={`secondary-street-${pin.id}`}
+          className="mini-input detail-control"
+          type="text"
+          autoComplete="off"
+          placeholder={lookup?.secondaryStreet ?? ""}
+          value={ownPlace?.secondaryStreet ?? ""}
+          onChange={(event) =>
+            onPatch(streetPatch(pin, { secondaryStreet: event.target.value }))
+          }
+        />
+        <div className="street-description" aria-live="polite" data-testid="street-description">
+          {joinedStreets}
+        </div>
+
+        {/* The location details (DEV-365): the same on every type, because
+            they describe the place rather than the count done there — a pin
+            keeps them through a change of type. The person count is TMC's old
+            Persons field; since DEV-367 it no longer reaches the name. */}
+        <label className="detail-label" htmlFor={`person-count-${pin.id}`}>
+          Person
+        </label>
+        <div className="detail-control detail-wide">
+          <CountInput
+            id={`person-count-${pin.id}`}
+            label="Person"
+            count={pin.persons}
+            title="Number of people assigned to this location"
+            onChange={(persons) => onPatch({ persons })}
+          />
+        </div>
+        <label className="detail-label" htmlFor={`camera-count-${pin.id}`}>
+          Camera
+        </label>
+        <div className="detail-control detail-wide">
+          <CountInput
+            id={`camera-count-${pin.id}`}
+            label="Camera"
+            count={pin.cameraCount}
+            title="Number of cameras assigned to this location"
+            onChange={(cameraCount) => onPatch({ cameraCount })}
+          />
+        </div>
+
+        <label className="detail-label detail-label-top" htmlFor={`location-notes-${pin.id}`}>
+          Location Notes
+        </label>
+        <textarea
+          id={`location-notes-${pin.id}`}
+          className="mini-input detail-control detail-wide location-notes"
+          rows={3}
+          placeholder="e.g. access, parking, camera placement"
+          value={pin.locationNotes}
+          onChange={(event) => onPatch({ locationNotes: event.target.value })}
+        />
       </div>
+
+      {/* Whatever settings the study type has of its own, under the details
+          every type shares. A DWY pin has none (DEV-358). TMC's Persons field
+          sat here until DEV-365, when it became the Person field above. */}
+      {hasStudySettings && (
+        <div className="detail-study-settings">
+          {pin.type === "TMC" && (
+            <div className="extra-field">
+              <label>Duration</label>
+              <input
+                className="mini-input"
+                type="text"
+                placeholder="e.g. 6HR, 48HR"
+                value={pin.tmcDuration}
+                onChange={(event) => onPatch({ tmcDuration: event.target.value })}
+              />
+            </div>
+          )}
+
+          {pin.type === "ATR" && (
+            <>
+              {/* The same four boxes in every region (DEV-355). What used to sit
+                  here — a free-text duration and a count-type list the region
+                  decided — named the same count differently from one region to
+                  the next, and in two regions could not name it at all. */}
+              <div className="extra-field">
+                <label id={`atr-study-${pin.id}`}>Study options</label>
+                <div
+                  className="check-group"
+                  role="group"
+                  aria-labelledby={`atr-study-${pin.id}`}
+                >
+                  {ATR_STUDY_OPTIONS.map(({ field, label }) => (
+                    <label key={field} className="check-line">
+                      <input
+                        type="checkbox"
+                        checked={pin[field]}
+                        onChange={(event) => patchAtrOption(field, event.target.checked)}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+              {/* Apart from the group above, because it is not one of the things
+                  being measured: it describes the road, and it is the only
+                  option the name puts in brackets. */}
+              <label className="check-line check-line-standalone">
+                <input
+                  type="checkbox"
+                  checked={pin.atrLarge}
+                  onChange={(event) => patchAtrOption("atrLarge", event.target.checked)}
+                />
+                <span>More than 2 lanes</span>
+              </label>
+              {/* Every ATR pin, in every region (DEV-357), laid out like an
+                  OTHER pin's. Ticking a study above picks the color for it;
+                  these are for choosing another by hand, and change nothing
+                  but the pushpin — not the name, not the study options. */}
+              <div className="extra-field atr-color-field">
+                <label>Pin color</label>
+                <div className="swatch-row" role="radiogroup" aria-label="Pin color">
+                  {ATR_COLORS.map((color) => {
+                    const study = ATR_STUDY_OPTIONS.find(({ field }) => field === color.study);
+                    const selected = atrColor === color.key;
+                    return (
+                      <button
+                        key={color.key}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        aria-label={color.label}
+                        className={`swatch ${selected ? "selected" : ""}`}
+                        style={{ background: color.hex }}
+                        title={study ? `${color.label} — the ${study.label} pin` : color.label}
+                        // Picking the color it already wears is not an edit, and
+                        // must not cost an undo press that changes nothing.
+                        onClick={() => {
+                          if (!selected) onPatch({ atrColorKey: color.key });
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+
+          {pin.type === "OTHER" && (
+            <div className="extra-field">
+              <label>Pin color</label>
+              <div className="swatch-row" role="radiogroup" aria-label="Pin color">
+                {presets.map((preset) => (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={(pin.otherColorKey || defaultOtherKey) === preset.key}
+                    className={`swatch ${
+                      (pin.otherColorKey || defaultOtherKey) === preset.key ? "selected" : ""
+                    }`}
+                    style={{ background: preset.hex }}
+                    title={preset.label}
+                    onClick={() => onPatch({ otherColorKey: preset.key })}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* What the uploaded file said about this location. Read-only: it is
           the client's note and their folder, and both go back out as they
           came in. Shown for classified pins too, so an analyst can still see
-          where a pin will be filed after they have retyped it.
-          Kept last, under the export name, for two reasons: the folder is the
-          other half of what that field decides — this pin leaves as TMC-001,
-          filed under North Points — and a read-only block sitting between the
-          editable fields read as a stray line hanging off whichever input
-          happened to precede it. */}
+          where a pin will be filed after they have retyped it. Kept last, and
+          ruled off, because everything above it can be edited. */}
       {(pin.sourceFolder.length > 0 || pin.description) && (
         <div className="pin-source-meta">
           <span className="pin-source-meta-label">From the uploaded file</span>
