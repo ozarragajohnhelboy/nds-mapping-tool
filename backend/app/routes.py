@@ -230,11 +230,16 @@ async def parse_csv(request: Request, file: UploadFile = File(...)) -> ParseCsvR
     — same API key and quota behavior as the original macro. A prepped
     (Location, Coordinates) row arrives with its lat/lon already on it and skips
     that entirely.
+
+    A file in the standard import template also sends back its header block as
+    `metadata`, with the region it names — which the browser turns into the
+    Region and output filename in Configure & Export, for the analyst to check.
     """
     data = await _read_limited(file)
     filename = _plain_filename(file.filename, "unnamed.csv")
     try:
-        response = ParseCsvResponse(rows=parse_location_file(filename, data))
+        parsed = parse_location_file(filename, data)
+        response = ParseCsvResponse(rows=parsed.rows, metadata=parsed.metadata)
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _record_file_activity(
@@ -256,11 +261,16 @@ async def parse_route_list(request: Request, file: UploadFile = File(...)) -> Pa
     both of those ends share. Each end comes back as an ordinary location row,
     which is what the browser geocodes with the Maps JS SDK before asking the
     routing service to drive between the two.
+
+    A file in the standard import template is read past its header block, which
+    comes back as `metadata` exactly as it does from /parse-csv: its rows with
+    a Beginning and an End are the routes.
     """
     data = await _read_limited(file)
     filename = _plain_filename(file.filename, "unnamed-route-file")
     try:
-        response = ParseRouteResponse(pairs=parse_route_file(filename, data))
+        parsed = parse_route_file(filename, data)
+        response = ParseRouteResponse(pairs=parsed.pairs, metadata=parsed.metadata)
     except ParseError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _record_file_activity(
