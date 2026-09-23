@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   AUTH_EXPIRED_EVENT,
+  AUTH_LOGOUT_EVENT,
   type AuthMode,
   bootstrapAuth,
   clearToken,
   fetchAuthMode,
   fetchAuthUser,
   getToken,
-  loginWithAdPassword,
   loginWithPassword,
   refreshAuthToken,
   tokenNeedsRefresh,
@@ -15,7 +15,7 @@ import {
 import { InternalSignInScreen } from "./InternalSignInScreen";
 import { SignInScreen } from "./SignInScreen";
 
-type Phase = "checking" | "signed-in" | "signed-out";
+type Phase = "checking" | "signed-in" | "signed-out" | "logged-out";
 
 /** Renew the token on activity, as bt-upload-app's useAuthRefresh does. */
 const ACTIVITY_THROTTLE_MS = 45 * 1000;
@@ -29,9 +29,9 @@ const UNKNOWN_MODE: AuthMode = { network: "external", ntlm: false, externalAccou
 /**
  * Nothing renders until the auth-server has issued a JWT.
  *
- * Inside the NDS network: try silent NTLM first; on failure show the staff
- * (AD password) screen. Outside: show the external `app_users` screen only —
- * never the Windows box or the AD form.
+ * Inside the NDS network: silent Windows / NTLM, then the app. No staff
+ * password form. Outside: the partner screen (`app_users`), which can ask
+ * "Is this you?" from a close username. Never the AD form.
  */
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [phase, setPhase] = useState<Phase>("checking");
@@ -77,8 +77,20 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       setError("Your session ended. Please sign in again.");
       setPhase("signed-out");
     };
+    const onLogout = (event: Event) => {
+      const source = (event as CustomEvent<{ source?: string }>).detail?.source;
+      setInvalidCredentials(false);
+      setError("");
+      // Staff stay on a logged-out page so a refresh can run seamless sign-in.
+      // Partners go straight back to the external form.
+      setPhase(source === "external" ? "signed-out" : "logged-out");
+    };
     window.addEventListener(AUTH_EXPIRED_EVENT, onExpired);
-    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired);
+    window.addEventListener(AUTH_LOGOUT_EVENT, onLogout);
+    return () => {
+      window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired);
+      window.removeEventListener(AUTH_LOGOUT_EVENT, onLogout);
+    };
   }, []);
 
   // Silent renewal while the user is working — no prompt, no reload.
@@ -131,13 +143,6 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     if (attempt.user) setPhase("signed-in");
   }, []);
 
-  const handleAdLogin = useCallback(async (username: string, password: string) => {
-    const attempt = await loginWithAdPassword(username, password);
-    setInvalidCredentials(attempt.invalidCredentials);
-    setError(attempt.error ?? "");
-    if (attempt.user) setPhase("signed-in");
-  }, []);
-
   const handleRetryWindows = useCallback(() => {
     clearToken();
     void runBootstrap();
@@ -151,15 +156,26 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     );
   }
 
+  if (phase === "logged-out") {
+    return (
+      <div className="signin-screen">
+        <div className="signin-card">
+          <div className="signin-brand">
+            <span className="eyebrow">NDS Mapping Tool</span>
+            <h1 className="signin-title">You have been logged out.</h1>
+            <p className="signin-sub">Refresh the page to sign in again.</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (phase === "signed-out") {
     if (mode.network === "internal") {
       return (
         <InternalSignInScreen
           onRetryWindows={handleRetryWindows}
-          onAdLogin={handleAdLogin}
-          invalidCredentials={invalidCredentials}
           error={error}
-          showWindowsSignIn={mode.ntlm}
         />
       );
     }

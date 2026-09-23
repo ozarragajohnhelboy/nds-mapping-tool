@@ -70,9 +70,11 @@ ldap.createClient = () => {
 // ── users.js double ───────────────────────────────────────────────────────────
 const verifyExternalUser = vi.fn();
 const recordSignIn = vi.fn();
+const suggestExternalUser = vi.fn();
 const isEnabled = vi.fn(() => true);
 users.verifyExternalUser = verifyExternalUser;
 users.recordSignIn = recordSignIn;
+users.suggestExternalUser = suggestExternalUser;
 users.isEnabled = isEnabled;
 
 /** An AD search entry in the shape lookupAdUser() expects. */
@@ -101,6 +103,7 @@ beforeEach(() => {
   ldapScript.searchError = null;
   verifyExternalUser.mockReset().mockResolvedValue({ status: "invalid" });
   recordSignIn.mockReset().mockResolvedValue(undefined);
+  suggestExternalUser.mockReset().mockResolvedValue({ status: "ok", match: null });
   isEnabled.mockReset().mockReturnValue(true);
 });
 
@@ -141,6 +144,24 @@ describe("GET /api/auth/mode", () => {
     isEnabled.mockReturnValue(false);
     const res = await request(app).get("/api/auth/mode").set("X-Real-IP", "8.8.8.8");
     expect(res.body.externalAccounts).toBe(false);
+  });
+});
+
+describe("GET /api/auth/suggest", () => {
+  it("returns a close external display name and nothing else", async () => {
+    suggestExternalUser.mockResolvedValue({
+      status: "ok",
+      match: { username: "acme.jsmith", name: "John Smith" },
+    });
+    const res = await request(app).get("/api/auth/suggest").query({ q: "acme.jsm" });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ match: { username: "acme.jsmith", name: "John Smith" } });
+    expect(suggestExternalUser).toHaveBeenCalledWith("acme.jsm");
+  });
+
+  it("returns no match when the typing is not close enough", async () => {
+    const res = await request(app).get("/api/auth/suggest").query({ q: "ac" });
+    expect(res.body).toEqual({ match: null });
   });
 });
 

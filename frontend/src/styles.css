@@ -561,7 +561,56 @@ html[data-theme="dark"] .workspace-panel-action:hover { background: rgba(255, 25
 }
 
 .sidebar-user-slot { min-width: 0; flex: 1 1 auto; }
-.sidebar-user { display: inline-flex; max-width: 100%; align-items: center; gap: 8px; cursor: default; }
+.sidebar-account { position: relative; min-width: 0; }
+.sidebar-user {
+  display: flex;
+  width: 100%;
+  max-width: 100%;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar-user:hover,
+.sidebar-user[aria-expanded="true"] { background: var(--surface-soft); }
+.sidebar-user:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
+/* The footer is the bottom edge of the sidebar, so this menu opens upward. */
+.sidebar-account-menu {
+  position: absolute;
+  z-index: 5;
+  bottom: calc(100% + 6px);
+  left: 0;
+  min-width: 148px;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  animation: reveal-up 0.16s var(--ease-out) both;
+}
+.sidebar-account-logout {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: calc(var(--radius-sm) - 3px);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.sidebar-account-logout:hover,
+.sidebar-account-logout:focus-visible { background: var(--surface-soft); }
+.sidebar-account-logout:focus-visible { outline: 2px solid var(--amber-500); outline-offset: -2px; }
 .sidebar-user-avatar {
   display: grid;
   place-items: center;
@@ -1300,6 +1349,10 @@ html[data-theme="dark"] .format-toggle-check { color: var(--amber-400); }
 .signin-form { display: flex; flex-direction: column; gap: 12px; }
 .signin-form .btn { justify-content: center; }
 .signin-field { display: flex; flex-direction: column; gap: 5px; color: var(--ink-soft); font-size: var(--fs-sm); font-weight: 600; }
+.signin-confirm { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--canvas); }
+.signin-confirm p { margin: 0; color: var(--ink); font-size: var(--fs-md); line-height: 1.5; }
+.signin-confirm-actions { display: flex; gap: 8px; }
+.signin-confirm-actions .btn { flex: 1; justify-content: center; }
 
 .name-strip { display: flex; min-height: 24px; flex: 0 0 auto; align-items: center; padding: 0 4px; }
 .name-strip[aria-hidden="true"] { display: none; }

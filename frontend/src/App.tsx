@@ -26,6 +26,8 @@ import {
   type DocMutation,
   type MapDoc,
 } from "./history";
+import { logout } from "./auth";
+import { SidebarUserMenu } from "./components/SidebarUserMenu";
 import { loadGoogleMaps } from "./maps";
 import {
   buildAppNames,
@@ -204,7 +206,6 @@ import {
   IconTerrain,
   IconTrash,
   IconSun,
-  IconUser,
 } from "./components/icons";
 
 type MapsStatus = "loading" | "ready" | "error";
@@ -4922,22 +4923,16 @@ export default function App() {
           <footer className="sidebar-footer">
             <div className="sidebar-user-slot">
               {userLabel !== "" && (
-                <div
-                  className="sidebar-user"
+                <SidebarUserMenu
+                  name={userLabel}
+                  detail={
+                    currentUser?.displayName && currentUser?.samAccountName
+                      ? currentUser.samAccountName
+                      : "Windows account"
+                  }
                   title={`Signed in as ${currentUser?.remoteUser ?? userLabel} (auto-detected from Windows)`}
-                >
-                  <span className="sidebar-user-avatar" aria-hidden="true">
-                    <IconUser size={13} />
-                  </span>
-                  <span className="sidebar-user-text">
-                    <span className="sidebar-user-name">{userLabel}</span>
-                    <span className="sidebar-user-sub">
-                      {currentUser?.displayName && currentUser?.samAccountName
-                        ? currentUser.samAccountName
-                        : "Windows account"}
-                    </span>
-                  </span>
-                </div>
+                  onLogout={() => logout()}
+                />
               )}
             </div>
             <button

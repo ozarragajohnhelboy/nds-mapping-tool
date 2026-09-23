@@ -22,6 +22,7 @@ const {
   isEnabled: userTableEnabled,
   verifyExternalUser,
   recordSignIn,
+  suggestExternalUser,
 } = require("./users");
 
 // ── Config (from environment) ─────────────────────────────────────────────────
@@ -318,6 +319,14 @@ function verifyAdUser(username, password) {
     });
   });
 }
+
+// ── Route 1b: Close external username (display name only, no AD) ─────────────
+// The partner form asks "Is this you?" once the typed text is nearly one
+// app_users username. Early letters and ambiguous prefixes return no match.
+app.get("/api/auth/suggest", async (req, res) => {
+  const result = await suggestExternalUser(req.query.q);
+  res.json({ match: result.match });
+});
 
 // ── Route 2: Username + password sign-in (the app's own screen) ───────────────
 // External accounts only: partners/contractors we issued in `app_users`.
