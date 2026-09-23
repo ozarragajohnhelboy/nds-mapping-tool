@@ -106,13 +106,17 @@ export async function generateKmz(request: ExportRequest): Promise<Blob> {
   // unlinked and the export would fall back to pairing it with whichever pin
   // happens to sit inside it — which is a different pin as soon as one has
   // been moved.
-  const wirePolygons = polygons.map(({ name, ring, pinId, container, visible, placed, manualPlacement, manualParentPinId }) => ({
+  //
+  // So does an area's color: it is which style the placemark is written in —
+  // teal for an area made under a DWY pin — and the export only writes it.
+  const wirePolygons = polygons.map(({ name, ring, pinId, color, container, visible, placed, manualPlacement, manualParentPinId }) => ({
     name,
     ring,
     container,
     visible,
     placed: placed === true,
     ...(pinId ? { pinId } : {}),
+    ...(color ? { color } : {}),
     ...(manualPlacement ? { manualPlacement: true } : {}),
     ...(manualParentPinId ? { manualParentPinId } : {}),
   }));
@@ -171,7 +175,7 @@ export async function generateKmz(request: ExportRequest): Promise<Blob> {
       cameras: wireCameras,
       icons: wireIcons,
       nodes,
-      // What to call the app's own TMC, ATR and OTHER folders in the file.
+      // What to call the app's own TMC, ATR, DWY and OTHER folders in the file.
       // Resolved here rather than on the backend because they are worked out
       // over the whole document — the same reason the pin names are frozen
       // above — and an export of one folder would otherwise name it from the

@@ -323,6 +323,68 @@ def test_generate_endpoint_exports_an_unknown_atr_color_as_red(client):
     assert '<name>ATR-001</name><styleUrl>#atrPinRed</styleUrl>' in response.content.decode("utf-8")
 
 
+def test_generate_endpoint_writes_a_dwy_pin_and_its_area_in_teal(client):
+    """DEV-358: the pin in the stock white pushpin with teal multiplied in, the
+    area made under it in the teal area style, both in the DWY folder."""
+    payload = {
+        "pins": [
+            {"id": "d1", "lat": 40.6, "lon": -73.9, "origName": "A", "type": "DWY"},
+            {"id": "t1", "lat": 40.7, "lon": -73.8, "origName": "B", "type": "TMC"},
+        ],
+        "polygons": [
+            {
+                "name": "Driveway",
+                "color": "teal",
+                # Round the DWY pin, clear of the TMC one.
+                "ring": [
+                    {"lat": 40.55, "lon": -73.95},
+                    {"lat": 40.55, "lon": -73.85},
+                    {"lat": 40.65, "lon": -73.85},
+                    {"lat": 40.65, "lon": -73.95},
+                ],
+            }
+        ],
+        "studyFolders": {"DWY": "Driveways"},
+        "region": "NOCAL",
+        "fileName": "My Map",
+        "exportFormat": "kml",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    kml = response.text
+    assert '<Placemark id="dwy-pin-001"><name>DWY-001</name><styleUrl>#dwyPin</styleUrl>' in kml
+    assert "<color>ff808000</color>" in kml
+    assert "pushpin/wht-pushpin.png" in kml
+    assert "<styleUrl>#mapPoly-teal</styleUrl>" in kml
+    assert kml.index("<Folder><name>TMC</name>") < kml.index("<Folder><name>Driveways</name>")
+
+
+def test_generate_endpoint_exports_an_unknown_area_color_in_the_usual_yellow(client):
+    """A color this build has no style for falls back to the yellow every area
+    is written in rather than failing the whole export."""
+    payload = {
+        "pins": [{"lat": 40.6, "lon": -73.9, "origName": "A", "type": "DWY"}],
+        "polygons": [
+            {
+                "color": "magenta",
+                "ring": [
+                    {"lat": 40.55, "lon": -73.95},
+                    {"lat": 40.55, "lon": -73.85},
+                    {"lat": 40.65, "lon": -73.85},
+                    {"lat": 40.65, "lon": -73.95},
+                ],
+            }
+        ],
+        "region": "NOCAL",
+        "fileName": "My Map",
+        "exportFormat": "kml",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    assert "<styleUrl>#mapPoly</styleUrl>" in response.text
+    assert "mapPoly-" not in response.text
+
+
 def test_generate_endpoint_carries_the_study_folder_names_through(client):
     """What the analyst called the ATR folder in Places is what the file says
     — resolved in the browser over the whole document, since this request may

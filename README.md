@@ -6,11 +6,12 @@ a **React + TypeScript** frontend and a **Python FastAPI** backend, run with
 PostgreSQL activity database.
 
 Upload a KMZ/KML/CSV/XLSX or search intersections, tag every pin as **TMC / ATR /
-OTHER** with region-aware naming, then export a Google Earth KMZ — TMC pins are
-yellow, ATR pins are red/green, OTHER pins use stock pushpin colors, all grouped
-into folders like the old macro. A TMC pin carries a yellow 30 m × 30 m
-study-area square (the macro's box, drawn smaller), made round it the moment it
-becomes TMC as real content: the square is a polygon in the document linked to
+DWY / OTHER** with region-aware naming, then export a Google Earth KMZ — TMC pins
+are yellow, ATR pins are red/green/purple, DWY (driveway) pins are teal, OTHER
+pins use stock pushpin colors, all grouped into folders like the old macro. A
+TMC pin carries a yellow 30 m × 30 m study-area square (the macro's box, drawn
+smaller), and a DWY pin the same square in teal, made round it the moment it
+becomes TMC or DWY as real content: the square is a polygon in the document linked to
 its pin, so it moves with the pin, can be resized by its corners, goes when the
 pin is retyped or deleted, and exports directly after the pin
 (`backend/app/constants.py` sets the size, served through `/api/config`). The
@@ -299,8 +300,8 @@ Everything the macro did, same rules, same output:
 - KMZ/KML upload (Point placemarks → pins; a file's own polygons, paths and cameras are kept and re-exported as they arrived — no study-area square is added to an uploaded pin; names kept as reference)
 - CSV bulk import (Street, City, State) with header detection, quoted commas, 200 ms geocode pacing, failure list
 - Google Maps view: search + autocomplete, add pin, draggable markers, click marker → jump to its card, auto-fit bounds, zoom cap for single pins
-- Pin types: **TMC** (yellow pin + 30 m × 30 m study-area square, duration, persons), **ATR** (red, green or purple pin — see below — region subtypes, custom duration), **OTHER** (8 stock pushpin colors)
-- Custom label per pin (replaces the TMC/ATR/OTHER prefix; `-001` numbering per type always appended)
+- Pin types: **TMC** (yellow pin + 30 m × 30 m study-area square, duration, persons), **ATR** (red, green or purple pin — see below — region subtypes, custom duration), **DWY** (teal pin, a name and nothing else — see below), **OTHER** (8 stock pushpin colors)
+- Custom label per pin (replaces the TMC/ATR/DWY/OTHER prefix; `-001` numbering per type always appended)
 - Regions: NoCal, SoCal, FL & SE, NE & Mid Atlantic, South Central — controlling ATR subtype presets, duration-field visibility and the filename template (auto-swapped only if you haven't edited it)
 - Bulk "set all pins to one study" with color/label for OTHER
 - Clear pins, live name previews, generate & download `<name>.kmz`
@@ -340,10 +341,23 @@ Everything the macro did, same rules, same output:
   color swatches choose another by hand without touching the name or the
   study options. The export writes the same pushpin; pins saved before this
   keep the red or green they had.
+- **DWY study type (DEV-358):** a driveway count, offered directly below ATR
+  in every study-type dropdown (TMC, ATR, DWY, OTHER). A DWY pin has only a
+  Name — `DWY-001`, `DWY-002` in a run of its own, renamed like any pin — and
+  is teal: Google Earth has no teal pushpin, so it is the stock white one with
+  teal multiplied in, which is what the export writes and what the map bakes.
+  Like a TMC pin it carries a 30 m × 30 m square, linked to it the same way —
+  made the moment a pin becomes DWY, following the pin when it is dragged,
+  gone when the pin is retyped or deleted — but teal, border and translucent
+  fill at the usual width and opacity. An area drawn under a DWY pin (the pin
+  the app files it under, by the usual rules) is teal too. Each area keeps its
+  color as its own, through export and re-upload, and no other pin or area
+  changes color. DWY pins sit in a renameable **DWY** folder after ATR and
+  before OTHER, in Places and in the file alike.
 - **Per-pin delete** (v3 could only clear everything).
 - **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
 - Styled confirm dialogs and toasts instead of `window.confirm`; step-guided
-  sidebar with a locked Settings section until pins exist; live TMC/ATR/OTHER
+  sidebar with a locked Settings section until pins exist; live TMC/ATR/DWY/OTHER
   count chips; map empty-state; export-name preview strip; graceful "map
   unavailable" mode (upload → tag → export still works without a Maps key).
 

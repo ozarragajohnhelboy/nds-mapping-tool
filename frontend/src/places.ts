@@ -35,8 +35,8 @@
  * Under each heading, each file and each folder the rows are the export's
  * own arrangement of what is filed there — see arrangement.ts, which is the
  * export's rules ported — so what the analyst sees here is what the client
- * gets in Google Earth. Pins made here sit in TMC, ATR and OTHER folders in
- * that order; each pin row is followed, one level under it, by the rows the
+ * gets in Google Earth. Pins made here sit in TMC, ATR, DWY and OTHER folders
+ * in that order; each pin row is followed, one level under it, by the rows the
  * export files with it — the area enclosing it, the camera carrying its
  * number, that camera's nearest path, one flat run in that order — from
  * wherever those were filed: an area drawn with nothing picked lands at the
@@ -251,7 +251,7 @@ export interface PlaceShelf {
    *  heading, and what was made with nothing picked, which is where new work
    *  lands (see newItemDestination). */
   looseTemporary: string[];
-  /** The analyst's own names for the TMC, ATR and OTHER folders. Here rather
+  /** The analyst's own names for the TMC, ATR, DWY and OTHER folders. Here rather
    *  than on a folder row because those folders are not rows of the shelf at
    *  all — the arrangement makes one wherever a type's pins are filed — so the
    *  name belongs to the document, and every ATR folder in it reads the same.
@@ -494,8 +494,8 @@ export function isArrangedRow(nodeId: string): boolean {
 }
 
 /**
- * The study type behind a row id, for one of the app's own TMC, ATR and OTHER
- * folders — null for every other row, a client's folder of the same name
+ * The study type behind a row id, for one of the app's own TMC, ATR, DWY and
+ * OTHER folders — null for every other row, a client's folder of the same name
  * included.
  *
  * Read off the row's path rather than its label, which is the whole point of
@@ -826,6 +826,22 @@ function arrangeHeading(
   };
 }
 
+/**
+ * The pin an item is written under, if it is written under one — its study
+ * area's pin, the pin an area encloses, the pin a camera carries the number
+ * of, the pin it was dropped on in this panel — by the rules the panel draws
+ * and the export writes (see arrangement.ts). Undefined for an item that pairs
+ * with no pin, and for a path, which follows a camera rather than a pin.
+ *
+ * Over the item's own heading, as the panel arranges it: My Places and
+ * Temporary Places are two documents, and nothing pairs across them.
+ */
+export function pinOver<S extends PlaceShelf & PlaceDoc>(doc: S, itemId: string): Pin | undefined {
+  const { follows } = arrangeHeading(doc, doc, itemHome(doc, itemId)).arrangement;
+  const pinId = follows.get(itemId);
+  return pinId === undefined ? undefined : doc.pins.find((pin) => pin.id === pinId);
+}
+
 /** How many item rows a branch holds, at any depth — the number a folder's
  *  label carries, so a rolled-up row still says how much is under it. */
 const itemRowCount = (nodes: LayerNode[]): number =>
@@ -860,7 +876,7 @@ const itemRowCount = (nodes: LayerNode[]): number =>
  * is written in.
  *
  * Every item, file and analyst's folder can be renamed in place
- * (`renamable`), and so can the three study folders — TMC, ATR and OTHER —
+ * (`renamable`), and so can the four study folders — TMC, ATR, DWY and OTHER —
  * whose names are the analyst's to choose and are carried into the file (see
  * naming.studyFolderName). The rest of the arrangement's folders cannot: a
  * client's own is named by their file, and a trailing one by what it holds.
@@ -941,7 +957,7 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
         deletable: true,
         exportable: true,
         draggable: true,
-        // The three study folders can be typed over — the analyst's name for
+        // The four study folders can be typed over — the analyst's name for
         // the work in them, carried into the file. The client's own folders
         // and the trailing ones cannot: the file names those.
         ...(study ? { renamable: true } : {}),

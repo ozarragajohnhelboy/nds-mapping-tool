@@ -154,6 +154,7 @@ export function PinCard({
           <option value="SOURCE">— unassigned —</option>
           <option value="TMC">TMC</option>
           <option value="ATR">ATR</option>
+          <option value="DWY">DWY</option>
           <option value="OTHER">OTHER</option>
         </select>
         <button

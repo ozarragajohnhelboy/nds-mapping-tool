@@ -15,16 +15,22 @@ from .constants import (
     DEFAULT_PATH_COLOR,
     DEFAULT_REGION,
     ICON_SHAPE_PATHS,
+    KML_POLY_COLORS,
 )
 
 # SOURCE is the "not classified yet" state: a pin that came in from a client's
 # own KMZ/KML and still wears that file's name, pushpin color and folder. It
-# stays that way until an analyst picks a study type for it.
-PinType = Literal["TMC", "ATR", "OTHER", "SOURCE"]
+# stays that way until an analyst picks a study type for it. DWY is a driveway
+# count (DEV-358): a teal pin with a name and nothing else to set.
+PinType = Literal["TMC", "ATR", "DWY", "OTHER", "SOURCE"]
 RegionKey = Literal["NOCAL", "SOCAL", "FL_SE", "NE_MIDATL", "SOUTH_CENTRAL"]
 OtherColorKey = Literal["ylw", "blue", "grn", "red", "purple", "pink", "ltblu", "wht"]
 # Which stock pushpin an ATR pin wears — keys of ATR_PIN_STYLES in constants.py.
 AtrColorKey = Literal["red", "grn", "purple"]
+# What color an area is drawn and exported in: blank for the study-area yellow
+# every area has always been, or teal, which an area made under a DWY pin takes
+# on (DEV-358). Keys KML_POLY_COLORS in constants.py.
+PolygonColor = Literal["", "teal"]
 # What color a path was drawn in: the same palette an OTHER pin picks from, so a
 # line and the pin it belongs to can be given the one color. Keys KML_PATH_COLORS
 # in constants.py, which is what each becomes in the exported file.
@@ -79,7 +85,7 @@ class Pin(Placemark):
     lon: float = Field(ge=-180, le=180)
     orig_name: str = "Pin"
     type: PinType = "TMC"
-    # Optional free-text label — replaces the TMC/ATR/OTHER prefix in the
+    # Optional free-text label — replaces the TMC/ATR/DWY/OTHER prefix in the
     # generated name; the -001, -002… suffix is always appended.
     label: str = ""
     # The client's own reference for this location, read from the "Custom ID"
@@ -168,16 +174,17 @@ class LatLon(CamelModel):
 class MapPolygon(Placemark):
     """A polygon's outer boundary, carried through for display on the map.
 
-    Polygons are the study-area square the app draws round a TMC pin, an area
-    drawn by hand (the QGIS-style draw tool), or one parsed from an uploaded
-    KMZ/KML. All three are editable on the map and passed through ring for
-    ring on generate, so a draw/upload → edit → export round-trip preserves
+    Polygons are the study-area square the app draws round a TMC or DWY pin,
+    an area drawn by hand (the QGIS-style draw tool), or one parsed from an
+    uploaded KMZ/KML. All three are editable on the map and passed through ring
+    for ring on generate, so a draw/upload → edit → export round-trip preserves
     them.
     """
     name: str = ""
     ring: list[LatLon]
     # The pin this polygon is the study area of, by client id: set on the
-    # square the app makes when a pin becomes TMC, blank on everything else.
+    # square the app makes when a pin becomes TMC or DWY, blank on everything
+    # else.
     # The export writes a linked square directly after its pin, wherever the
     # pin has since been dragged or the square resized to, rather than working
     # out which pin it happens to enclose; the browser uses the same link to
@@ -185,6 +192,24 @@ class MapPolygon(Placemark):
     # for an area drawn by hand and for one carried in from an upload — an
     # older export's squares arrive as ordinary polygons and stay that way.
     pin_id: str = ""
+    # Blank for the yellow every area is written in, or "teal": a DWY pin's
+    # own square, and an area made under a DWY pin, take the pin's color
+    # (DEV-358). Set in the browser when the area is made and only written
+    # here, so the export needs no idea of which pin an area belongs to to
+    # color it — and an area keeps its color through a round trip, read back
+    # off the style it was written in.
+    color: PolygonColor = ""
+
+    @field_validator("color", mode="before")
+    @classmethod
+    def _known_color(cls, value: Any) -> Any:
+        """A color this build does not know is the yellow, rather than a refusal.
+
+        The same bargain an ATR pin's color makes: the area is somebody's saved
+        work, and a My Places row turned away over the color of one of its areas
+        would be all of it lost.
+        """
+        return value if isinstance(value, str) and value in KML_POLY_COLORS else ""
 
 
 class MapPath(Placemark):
@@ -380,13 +405,13 @@ class GenerateRequest(CamelModel):
     # that predates the tree — means everything is at the top of the document,
     # which is where an unfiled item goes anyway.
     nodes: list[ExportNode] = Field(default_factory=list)
-    # What to call the app's own TMC, ATR and OTHER folders in this file — the
-    # analyst's names for them, or the ones the app keeps up to date (see
+    # What to call the app's own TMC, ATR, DWY and OTHER folders in this file —
+    # the analyst's names for them, or the ones the app keeps up to date (see
     # naming.study_folder_names). Resolved by the browser rather than here
     # because they are worked out over the whole document while this request
     # may be one folder of it, exactly as the pin names above are. Absent, or
     # blank for a type, is the folder called after its type. Keys other than
-    # the three study types are ignored.
+    # the four study types are ignored.
     study_folders: dict[str, str] = Field(default_factory=dict)
     region: RegionKey = DEFAULT_REGION
     file_name: str = DEFAULT_FILENAME_TEMPLATE
@@ -566,7 +591,7 @@ class MyPlacesDocument(CamelModel):
     files: list[MyPlacesFile] = Field(default_factory=list)
     # The folders the analyst made under My Places, nesting and all.
     folders: list[MyPlacesFolder] = Field(default_factory=list)
-    # The analyst's own names for the TMC, ATR and OTHER folders — the one
+    # The analyst's own names for the TMC, ATR, DWY and OTHER folders — the one
     # field here that is not scoped to My Places. Those folders belong to the
     # document rather than to either heading (the arrangement makes one
     # wherever a type's pins are filed), so this row is the only place their

@@ -5,8 +5,9 @@ import type { AtrStudyOption, StudyFolderNames, StudyFolderType } from "./naming
 
 /** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
  *  KMZ/KML that still wears that file's name, pushpin color and folder until an
- *  analyst picks a study type for it. */
-export type PinType = "TMC" | "ATR" | "OTHER" | "SOURCE";
+ *  analyst picks a study type for it. DWY is a driveway count (DEV-358): a teal
+ *  pin with a name and nothing else to set. */
+export type PinType = "TMC" | "ATR" | "DWY" | "OTHER" | "SOURCE";
 
 /**
  * One instruction in a driven route: a maneuver, the road it puts you on, and
@@ -305,8 +306,9 @@ export interface MapPolygon {
   ring: LatLon[];
   /**
    * The pin this polygon is the study area of, by client id — set on the
-   * square the app draws round a pin when it becomes TMC, and on nothing
-   * else. The link is what ties the two together from then on: the square
+   * square the app draws round a pin when it becomes TMC (yellow) or DWY
+   * (teal), and on nothing else. The link is what ties the two together from
+   * then on: the square
    * moves with the pin, hides with it, goes with it, and exports directly
    * after it, however it has since been resized (see studyArea.ts). Unlike a
    * camera's `pinId` this one does reach the backend, because the export
@@ -315,6 +317,16 @@ export interface MapPolygon {
    * file — an older export's squares come in as ordinary polygons.
    */
   pinId?: string;
+  /**
+   * What the area is drawn and exported in: absent (or blank, as the server
+   * writes it) for the study-area yellow every area has always worn, or teal
+   * — a DWY pin's own square is teal, and so is an area made under a DWY pin
+   * (DEV-358), border and translucent fill. The area's own from then on, like
+   * its name: it reaches the backend, which writes the style it names, and
+   * comes back off that style on an upload. On a pin's square it also says
+   * which type the square belongs to — see studyArea.ts.
+   */
+  color?: PolygonColor;
   /** See Pin.visible. */
   visible?: boolean;
   /** See Pin.placed. */
@@ -327,6 +339,22 @@ export interface MapPolygon {
 
 /** Polygon as returned by POST /api/parse (no client id yet). */
 export type ServerPolygon = Omit<MapPolygon, "id">;
+
+/** What an area is drawn and exported in — see MapPolygon.color. Blank is the
+ *  usual yellow. Mirrors PolygonColor in backend/app/models.py. */
+export type PolygonColor = "" | "teal";
+
+/**
+ * Teal, the DWY color (DEV-358): CSS teal, #008080. A DWY pin's card, its
+ * legend chip and its marker are drawn in it, and so is an area made under
+ * one — the same teal the export writes (KML_TEAL in backend/app/constants.py),
+ * so the driveway and its pin read as one thing in the app and in Google Earth.
+ */
+export const DWY_TEAL = "#008080";
+
+/** What an area's color draws as on the map, or null for the usual yellow. */
+export const polygonColorHex = (color: PolygonColor | undefined): string | null =>
+  color === "teal" ? DWY_TEAL : null;
 
 /**
  * What colour a path is drawn and exported in, picked before it is traced.
@@ -718,7 +746,7 @@ export interface MyPlacesDocument {
   /** The folders the analyst made under My Places, nesting and all. */
   folders: MyPlacesFolder[];
   /**
-   * The analyst's own names for the TMC, ATR and OTHER folders.
+   * The analyst's own names for the TMC, ATR, DWY and OTHER folders.
    *
    * The one field here that is not scoped to My Places: those folders belong
    * to the document rather than to either heading, and this row is the only
@@ -789,7 +817,7 @@ export interface ExportRequest {
   cameras: Exported<MapCamera>[];
   icons: Exported<MapIcon>[];
   nodes: ExportNode[];
-  /** What the app's own TMC, ATR and OTHER folders are called in this file —
+  /** What the app's own TMC, ATR, DWY and OTHER folders are called in this file —
    *  resolved names, not the analyst's overrides, because they are worked out
    *  over the whole document while only part of it may be being written (see
    *  naming.studyFolderNames). */
@@ -802,6 +830,7 @@ export interface ExportRequest {
 export const TYPE_ACCENTS: Record<PinType, string> = {
   TMC: "#FFD700",
   ATR: "#e05555",
+  DWY: DWY_TEAL,
   OTHER: "#8E44AD",
   // Unclassified pins wear the color they were uploaded with; this is only the
   // fallback for a file whose icon we couldn't place.
@@ -815,6 +844,7 @@ export const SOURCE_FALLBACK_KEY = "ylw";
 export const TYPE_LABELS: Record<PinType, string> = {
   TMC: "TMC",
   ATR: "ATR",
+  DWY: "DWY",
   OTHER: "OTHER",
   SOURCE: "unassigned",
 };
@@ -1225,16 +1255,39 @@ export const routeIdOfDot = (dotId: string): string => dotId.split(":")[0];
  *  apart, not a claim on the colour.) */
 export const ROUTE_LINE_COLOR = "#3f83e0";
 
+/** The stock pushpin a DWY pin is tinted from. Mirrors DWY_PIN_PUSHPIN in
+ *  backend/app/constants.py. */
+const DWY_PUSHPIN = "wht";
+
+/**
+ * The stock pushpin a pin's marker is drawn from. A DWY pin's is the white one,
+ * which pinIconTint then colors teal: Google Earth has no teal pushpin, and
+ * white artwork is the one that takes a color cleanly — see pinIconTint.
+ */
 export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
   if (pin.type === "SOURCE") return pushpinUrl(pin.sourceColorKey || SOURCE_FALLBACK_KEY);
   if (pin.type === "OTHER") return pushpinUrl(pin.otherColorKey || defaultOtherKey);
   if (pin.type === "TMC") return pushpinUrl("ylw");
+  if (pin.type === "DWY") return pushpinUrl(DWY_PUSHPIN);
   return pushpinUrl(atrPinColor(pin));
+}
+
+/**
+ * The color multiplied into a pin's pushpin, or null for one drawn as it is.
+ *
+ * Only a DWY pin has one: its white pushpin with teal multiplied in is the
+ * exported IconStyle exactly — Google Earth multiplies an IconStyle color
+ * into the artwork, and the map bakes the same multiply (see MapCanvas) — so
+ * the teal pin on the map is the teal pin the client opens.
+ */
+export function pinIconTint(pin: Pin): string | null {
+  return pin.type === "DWY" ? DWY_TEAL : null;
 }
 
 /** Accent color for a pin's card border / legend chip. */
 export function pinAccentHex(pin: Pin, presets: OtherPreset[], defaultOtherKey: string): string {
   if (pin.type === "TMC") return TYPE_ACCENTS.TMC;
+  if (pin.type === "DWY") return TYPE_ACCENTS.DWY;
   if (pin.type === "ATR") return atrColorHex(atrPinColor(pin));
   if (pin.type === "SOURCE") {
     // Match the marker on the map, so the card and the pin read as one thing.

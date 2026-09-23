@@ -1,27 +1,34 @@
 /**
- * The study area a TMC pin carries: the yellow square the v3 macro drew round
- * every TMC pin when it wrote the export, brought back as content.
+ * The study area a TMC or DWY pin carries: the yellow square the v3 macro drew
+ * round every TMC pin when it wrote the export, brought back as content — and,
+ * since DEV-358, the same square in teal round every DWY pin.
  *
  * The macro added the square at export time and nowhere else — an analyst never
  * saw it until the file was open in Google Earth, and could not move or resize
  * it at all. Here it is an ordinary polygon in the document, made in the same
- * step as the pin (or as the pin's change of type to TMC) and linked to the pin
- * by `MapPolygon.pinId`. That link, not geometry, is what ties the two
+ * step as the pin (or as the pin's change of type to TMC or DWY) and linked to
+ * the pin by `MapPolygon.pinId`. That link, not geometry, is what ties the two
  * together from then on:
  *
- * - the square goes with the pin — retyped to ATR, OTHER or SOURCE, or deleted
- *   — resized or not;
+ * - the square goes with the pin — retyped to any other type, or deleted —
+ *   resized or not;
  * - it follows the pin when the pin is dragged, by the same offset, so a
  *   square somebody has resized keeps its exact shape and simply travels;
  * - the Places panel draws it under its pin's row, so hiding the pin hides it
  *   (see arrangement.ts), and the export writes it directly after the pin.
  *
- * Deleting the square on its own leaves the pin exactly as it was, and no new
- * square is made until the pin's type is next changed to TMC. Nothing is made
- * for a pin that arrives from a KMZ/KML: an older export already carries its
- * squares as polygons, and they come in as such.
+ * A square belongs to the type it was made for, which its color says: a TMC
+ * pin's is the usual yellow and a DWY pin's is teal, the pin's own color. So a
+ * TMC pin retyped to DWY gives up its yellow square and gains a fresh teal one
+ * in the same step, and the other way round — never one square wearing the
+ * wrong type's color.
  *
- * Making a square is explicit — the five places a pin becomes TMC each ask for
+ * Deleting the square on its own leaves the pin exactly as it was, and no new
+ * square is made until the pin's type is next changed to TMC or DWY. Nothing
+ * is made for a pin that arrives from a KMZ/KML: an older export already
+ * carries its squares as polygons, and they come in as such.
+ *
+ * Making a square is explicit — each place a pin becomes TMC or DWY asks for
  * one, because whether to make one depends on how the pin got there. Keeping
  * it in step with its pin afterwards is not: `settleStudyAreas` runs after
  * every edit of the document and reads what the edit did to the pins, so an
@@ -30,7 +37,15 @@
  */
 import { withPolygons, type MapDoc } from "./history";
 import { newId, newPolygon, POLYGON_NAME } from "./types";
-import type { LatLon, MapPolygon, Pin } from "./types";
+import type { LatLon, MapPolygon, Pin, PinType } from "./types";
+
+/** Whether a study type's pins carry a study area: TMC and DWY do, and no
+ *  other type has one. */
+export const carriesStudyArea = (type: PinType): boolean => type === "TMC" || type === "DWY";
+
+/** The study type a square was made for, by its color: teal for a DWY pin's,
+ *  the usual yellow for a TMC pin's. */
+const studyAreaType = (polygon: MapPolygon): PinType => (polygon.color === "teal" ? "DWY" : "TMC");
 
 /** The v3 macro's sphere. Kept, rather than swapped for the equirectangular
  *  constant geometry.ts uses for the arrangement, so a square made here is
@@ -68,12 +83,18 @@ export function studyAreaRing(centre: LatLon, sideM: number): LatLon[] {
 /**
  * A fresh, default-size study area round a pin, under the name every polygon
  * starts with — "Untitled Polygon", which is what the export writes unless
- * somebody renames it. `id` can be handed in so the square can be built inside
- * an undo step, whose edit has to be pure to be replayable: the caller draws
- * the random id outside and passes it through.
+ * somebody renames it — and in the pin's color: teal round a DWY pin, the
+ * usual yellow round a TMC one. `id` can be handed in so the square can be
+ * built inside an undo step, whose edit has to be pure to be replayable: the
+ * caller draws the random id outside and passes it through.
  */
 export function newStudyArea(pin: Pin, sideM: number, id: string = newId()): MapPolygon {
-  return { ...newPolygon(studyAreaRing(pin, sideM), POLYGON_NAME), id, pinId: pin.id };
+  return {
+    ...newPolygon(studyAreaRing(pin, sideM), POLYGON_NAME),
+    id,
+    pinId: pin.id,
+    ...(pin.type === "DWY" ? { color: "teal" as const } : {}),
+  };
 }
 
 /** Whether a polygon is some pin's study area rather than an area drawn or
@@ -120,9 +141,11 @@ export function settleStudyAreas(before: MapDoc, after: MapDoc): MapDoc {
       else polygons.push(polygon);
       continue;
     }
-    // No longer a TMC pin: the square was the study area of a TMC count, and
-    // an ATR, OTHER or unclassified pin has none.
-    if (pin.type !== "TMC") {
+    // No longer the type the square was made for: a yellow square was the
+    // study area of a TMC count and a teal one of a DWY count, and a pin of
+    // any other type has none — a pin that became the other of the two is
+    // given a fresh square of its own in the same edit.
+    if (pin.type !== studyAreaType(polygon)) {
       changed = true;
       continue;
     }

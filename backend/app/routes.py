@@ -95,7 +95,8 @@ def config() -> dict:
         "defaultFilenameTemplate": DEFAULT_FILENAME_TEMPLATE,
         "defaultOtherKey": DEFAULT_OTHER_KEY,
         "otherPinPresets": OTHER_PIN_PRESETS,
-        # How big the study-area square round a TMC pin is, in metres a side.
+        # How big the study-area square round a TMC or DWY pin is, in metres a
+        # side — one size for both.
         # The browser draws the square, so it needs the number, and it takes it
         # from here rather than carrying one of its own: a size that lived in
         # two places would be two sizes the day one of them was edited.
