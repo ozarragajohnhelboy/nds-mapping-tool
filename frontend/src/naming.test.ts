@@ -442,14 +442,15 @@ describe("countByType", () => {
     const pins = [
       pin({ type: "TMC" }),
       pin({ type: "TMC" }),
+      pin({ type: "DWY" }),
       pin({ type: "OTHER" }),
       pin({ type: "SOURCE" }),
     ];
-    expect(countByType(pins)).toEqual({ TMC: 2, ATR: 0, OTHER: 1, SOURCE: 1 });
+    expect(countByType(pins)).toEqual({ TMC: 2, ATR: 0, DWY: 1, OTHER: 1, SOURCE: 1 });
   });
 
   it("returns all zeroes for an empty list", () => {
-    expect(countByType([])).toEqual({ TMC: 0, ATR: 0, OTHER: 0, SOURCE: 0 });
+    expect(countByType([])).toEqual({ TMC: 0, ATR: 0, DWY: 0, OTHER: 0, SOURCE: 0 });
   });
 });
 

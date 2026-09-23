@@ -31,11 +31,12 @@
  *   1. Uploaded pins go back into the folder they arrived in, nested as it
  *      was, in the order the folders were first met; an uploaded pin with no
  *      folder sits at the top of its container, ahead of every folder. Pins
- *      made here go into the TMC, ATR and OTHER folders, in that order, after
- *      any uploaded folders. A type with no pins gets no folder. Those three
- *      are named by `studyFolders` — the analyst's name for one, or the app's
- *      (see naming.studyFolderName) — while their place in the arrangement
- *      stays the study type, so a rename is a new label and not a new folder.
+ *      made here go into the TMC, ATR, DWY and OTHER folders, in that order,
+ *      after any uploaded folders. A type with no pins gets no folder. Those
+ *      four are named by `studyFolders` — the analyst's name for one, or the
+ *      app's (see naming.studyFolderName) — while their place in the
+ *      arrangement stays the study type, so a rename is a new label and not a
+ *      new folder.
  *   2. Each pin is followed by its study area (the square linked to it by
  *      `pinId`, paired by that link however it has been resized), then the
  *      areas that enclose it (an area goes to the first pin, in list order,
@@ -359,6 +360,7 @@ function fileContainer(
   const folders: Record<(typeof TYPE_FOLDERS)[number], ArrangedRow[]> = {
     TMC: [],
     ATR: [],
+    DWY: [],
     OTHER: [],
   };
 

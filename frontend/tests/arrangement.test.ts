@@ -23,16 +23,23 @@ import type { StudyFolderNames } from "../src/naming";
 import { placeGroupOfNode, placeItemOfNode, placesTree } from "../src/places";
 import type { PlaceDoc, PlaceFile, PlaceFolder, PlaceShelf } from "../src/places";
 import { newCamera, newIcon, newPath, newPin, newPolygon } from "../src/types";
-import type { LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin } from "../src/types";
+import type { LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin, PolygonColor } from "../src/types";
 
 /** The fixture, as the wire carries it: every item saying which node it is
  *  filed in, and the nodes themselves. */
 interface Fixture {
   nodes: { key: string; name: string; parent: string }[];
-  /** What the analyst called the app's own TMC, ATR and OTHER folders. */
+  /** What the analyst called the app's own TMC, ATR, DWY and OTHER folders. */
   studyFolders: StudyFolderNames;
   pins: (Partial<Pin> & { id: string; container: string; lat: number; lon: number; origName: string })[];
-  polygons: { id: string; container: string; name: string; ring: LatLon[]; pinId?: string }[];
+  polygons: {
+    id: string;
+    container: string;
+    name: string;
+    ring: LatLon[];
+    pinId?: string;
+    color?: PolygonColor;
+  }[];
   cameras: { id: string; container: string; name: string; lat: number; lon: number; sourceFolder?: string[] }[];
   paths: { id: string; container: string; name: string; points: LatLon[]; sourceFolder?: string[] }[];
   icons: {

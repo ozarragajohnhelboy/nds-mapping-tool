@@ -128,17 +128,19 @@ describe("which counters the folder speaks for", () => {
   });
 });
 
-describe("the TMC and OTHER folders", () => {
+describe("the TMC, DWY and OTHER folders", () => {
   it("are named after their type, whatever their pins have in common", () => {
     // A TMC duration is free text and "(2 PERSON)" describes one junction, so
-    // neither is something a folder can say once for all of them.
+    // neither is something a folder can say once for all of them — and a DWY
+    // pin has nothing to say beyond its name at all.
     const pins = [
       pin({ type: "TMC", tmcDuration: "6HR" }),
       pin({ type: "TMC", tmcDuration: "6HR" }),
+      pin({ type: "DWY" }),
       pin({ type: "OTHER" }),
     ];
-    expect(studyFolderNames(pins)).toEqual({ TMC: "TMC", ATR: "ATR", OTHER: "OTHER" });
-    expect(buildNames(pins)).toEqual(["TMC-001 6HR", "TMC-002 6HR", "OTHER-001"]);
+    expect(studyFolderNames(pins)).toEqual({ TMC: "TMC", ATR: "ATR", DWY: "DWY", OTHER: "OTHER" });
+    expect(buildNames(pins)).toEqual(["TMC-001 6HR", "TMC-002 6HR", "DWY-001", "OTHER-001"]);
   });
 });
 
@@ -158,8 +160,13 @@ describe("a name the analyst typed", () => {
     expect(buildNames(agreeing)).toEqual(["ATR-001", "ATR-002", "ATR-003"]);
   });
 
-  it("is taken for any of the three folders", () => {
-    const names = { TMC: "Turning counts", ATR: "Tube counts", OTHER: "Everything else" };
+  it("is taken for any of the four folders", () => {
+    const names = {
+      TMC: "Turning counts",
+      ATR: "Tube counts",
+      DWY: "Driveways",
+      OTHER: "Everything else",
+    };
     expect(studyFolderNames([pin({ type: "TMC" }), counter()], names)).toEqual(names);
   });
 

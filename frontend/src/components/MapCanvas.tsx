@@ -22,6 +22,7 @@ import type {
   OtherPreset,
   PathColor,
   Pin,
+  PolygonColor,
   ReferenceFeature,
   ReferenceLayer,
   RouteEndRole,
@@ -32,7 +33,9 @@ import {
   iconShapeUrl,
   iconTintHex,
   pathLineHex,
+  pinIconTint,
   pinIconUrl,
+  polygonColorHex,
   ROUTE_DOT_COLORS,
   ROUTE_LINE_COLOR,
   routeDotId,
@@ -265,10 +268,12 @@ const PIN_FOCUS_ZOOM = 18;
 // Every area — a TMC pin's own study-area square, one drawn by hand, one
 // uploaded — is drawn in the app's study-area accent, a softer take on the
 // yellow border and translucent yellow fill the export writes (mapPoly), so it
-// reads as native to Google Earth's squares. Polygons sit in the overlay pane
-// beneath the marker pane, so a square is always under its pin and the pin
-// stays clickable and draggable; and a polygon is editable by its handles but
-// never draggable whole — a square is moved by moving its pin (see
+// reads as native to Google Earth's squares. The one exception is an area made
+// under a DWY pin, which wears the pin's teal instead (DEV-358) — the teal the
+// export writes it in, at the same weight and opacity. Polygons sit in the
+// overlay pane beneath the marker pane, so a square is always under its pin
+// and the pin stays clickable and draggable; and a polygon is editable by its
+// handles but never draggable whole — a square is moved by moving its pin (see
 // studyArea.ts), not by itself.
 const POLYGON_STROKE = "#e7ad4a";
 const POLYGON_FILL = "#f2c56f";
@@ -649,6 +654,18 @@ function highlightIconFor(
 const LABEL_ORIGIN = { x: 54, y: 22 };
 
 /**
+ * The image a pin's marker draws: its stock pushpin, or — for a DWY pin — the
+ * white one with teal multiplied in (see pinIconTint), which is what Google
+ * Earth draws for the exported style. The plain pushpin stands in for the one
+ * frame before the tint is baked, and for good if it cannot be.
+ */
+function pinMarkerArtwork(pin: Pin, defaultOtherKey: string): string {
+  const url = pinIconUrl(pin, defaultOtherKey);
+  const tint = pinIconTint(pin);
+  return tint ? (cachedTintedIcon(url, tint) ?? url) : url;
+}
+
+/**
  * A pin's icon, optionally wearing the picked-out border. The border grows the
  * image, so the label origin moves in step with it — the name chip has to hang
  * the same distance clear of the pushpin whether it is picked or not.
@@ -661,7 +678,7 @@ function pinMarkerIcon(
   defaultOtherKey: string,
   highlighted: boolean,
 ): google.maps.Icon {
-  const url = pinIconUrl(pin, defaultOtherKey);
+  const url = pinMarkerArtwork(pin, defaultOtherKey);
   const built = highlighted ? cachedHighlightIcon(url) : null;
   if (!built) {
     return { url, labelOrigin: new google.maps.Point(LABEL_ORIGIN.x, LABEL_ORIGIN.y) };
@@ -1787,13 +1804,20 @@ export function MapCanvas({
   }
 
   // A picked area reads as picked: heavier stroke, denser fill, and lifted above
-  // its neighbours so an overlapping one can't hide which is about to go.
-  function applyPolygonStyle(overlay: google.maps.Polygon, selected: boolean) {
+  // its neighbours so an overlapping one can't hide which is about to go. An
+  // area in a color of its own — teal, made under a DWY pin — changes only the
+  // color: the weight and the opacity are every area's.
+  function applyPolygonStyle(
+    overlay: google.maps.Polygon,
+    selected: boolean,
+    color: PolygonColor | undefined,
+  ) {
+    const own = polygonColorHex(color);
     overlay.setOptions({
-      strokeColor: selected ? POLYGON_SELECTED_STROKE : POLYGON_STROKE,
+      strokeColor: selected ? POLYGON_SELECTED_STROKE : (own ?? POLYGON_STROKE),
       strokeOpacity: selected ? 1 : 0.9,
       strokeWeight: selected ? 4 : 2,
-      fillColor: selected ? POLYGON_SELECTED_STROKE : POLYGON_FILL,
+      fillColor: selected ? POLYGON_SELECTED_STROKE : (own ?? POLYGON_FILL),
       fillOpacity: selected ? 0.32 : 0.18,
       zIndex: selected ? 2 : 1,
     });
@@ -1822,7 +1846,7 @@ export function MapCanvas({
           // through to the map instead of being swallowed by the polygon.
           clickable: !anyClickMode,
         });
-        applyPolygonStyle(overlay, polygon.id === selectedPolygonId);
+        applyPolygonStyle(overlay, polygon.id === selectedPolygonId, polygon.color);
         attachPolygonListeners(polygon.id, overlay);
         overlays.set(polygon.id, overlay);
       } else if (!ringsEqual(readRing(existing), polygon.ring)) {
@@ -1984,10 +2008,12 @@ export function MapCanvas({
   }, [polygons, paths, cameras, icons, routes, pins.length, mapsStatus]);
 
   // Repaint the overlays whenever the pick moves — the previously picked area
-  // has to drop back to the normal styling as the new one takes it on.
+  // has to drop back to the normal styling as the new one takes it on — and
+  // whenever the areas change, so each keeps drawing in its own color.
   useEffect(() => {
+    const colorOf = new Map(polygons.map((polygon) => [polygon.id, polygon.color]));
     polygonOverlaysRef.current.forEach((overlay, id) =>
-      applyPolygonStyle(overlay, id === selectedPolygonId),
+      applyPolygonStyle(overlay, id === selectedPolygonId, colorOf.get(id)),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPolygonId, polygons, mapsStatus]);
@@ -2461,6 +2487,29 @@ export function MapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [icons, iconShapes, otherPinPresets, mapsStatus]);
 
+  // The same bake for a DWY pin's teal (see pinIconTint): one pushpin and one
+  // color, so once a session, and the tick puts the teal pin up in place of
+  // the white one it stood in for — the moment a pin becomes DWY, no reload.
+  useEffect(() => {
+    if (mapsStatus !== "ready") return;
+    const wanted = new Map<string, [string, string]>();
+    for (const pin of pins) {
+      const tint = pinIconTint(pin);
+      if (!tint) continue;
+      const url = pinIconUrl(pin, defaultOtherKey);
+      if (cachedTintedIcon(url, tint) === undefined) wanted.set(tintKey(url, tint), [url, tint]);
+    }
+    if (wanted.size === 0) return;
+    let stale = false;
+    void Promise.all([...wanted.values()].map(([url, hex]) => tintedIconFor(url, hex))).then(() => {
+      if (!stale) setHighlightTick((n) => n + 1);
+    });
+    return () => {
+      stale = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pins, defaultOtherKey, mapsStatus]);
+
   // A picked pin, camera or icon all wear a red border traced from their own
   // outline, in the same red a picked area wears, so all four read as one
   // state. Tracing it means loading the image and reading its pixels, so the
@@ -2472,13 +2521,14 @@ export function MapCanvas({
   // A picked icon is traced from its *tinted* image, since that is what the
   // marker actually shows — the alpha is the same either way, so the border is
   // the same outline, but tracing the plain artwork would put the untinted
-  // picture back inside the border it drew.
+  // picture back inside the border it drew. A picked DWY pin likewise, from
+  // its teal pushpin.
   useEffect(() => {
     if (mapsStatus !== "ready") return;
     const pin = selectedPinId ? pins.find((p) => p.id === selectedPinId) : undefined;
     const icon = selectedIconId ? icons.find((i) => i.id === selectedIconId) : undefined;
     const wanted: [string, number?][] = [];
-    if (pin) wanted.push([pinIconUrl(pin, defaultOtherKey)]);
+    if (pin) wanted.push([pinMarkerArtwork(pin, defaultOtherKey)]);
     if (selectedCameraId) wanted.push([CAMERA_ICON_URL, CAMERA_ICON_PX]);
     if (icon) {
       const url = artworkFor(icon);

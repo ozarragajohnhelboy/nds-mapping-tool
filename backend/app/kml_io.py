@@ -3,9 +3,10 @@
 - Every <Placemark> containing a <Point> becomes a pin; document order is
   preserved.
 - Every <Polygon> outer boundary is carried through as an editable overlay so
-  uploaded study areas remain visible on the map, and every <LineString> as an
-  editable path, keeping the folder it sat in and coming back in whichever of
-  the app's path colors it was drawn in.
+  uploaded study areas remain visible on the map — teal when its border is the
+  app's teal, the color of an area made under a DWY pin, and the usual yellow
+  otherwise — and every <LineString> as an editable path, keeping the folder it
+  sat in and coming back in whichever of the app's path colors it was drawn in.
 - A point wearing Google Earth's stock movie-camera icon comes back as a camera
   rather than a pin, whether the app wrote it or somebody placed it in Google
   Earth Pro from the Icon picker. It keeps the folder it sat in, so a client
@@ -58,6 +59,7 @@ from .constants import (
     ICON_SHAPE_PATHS,
     KML_ICON_COLORS,
     KML_PATH_COLORS,
+    KML_POLY_COLORS,
 )
 from .models import (
     CsvRow,
@@ -70,6 +72,7 @@ from .models import (
     MapPolygon,
     PathColor,
     Pin,
+    PolygonColor,
     RoutePair,
 )
 
@@ -89,7 +92,7 @@ _WHOLE_FLOAT_RE = re.compile(r"(\d+)\.0+")
 _COORD_PAIR_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)")
 _XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _XLSX_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
-_APP_PIN_ID_RE = re.compile(r"^(tmc|atr|other)-pin-\d+$", re.IGNORECASE)
+_APP_PIN_ID_RE = re.compile(r"^(tmc|atr|dwy|other)-pin-\d+$", re.IGNORECASE)
 _GENERATED_NAME_RE = re.compile(r"^(.*)-(\d{3})(?:\s+(.*))?$")
 _PERSONS_RE = re.compile(r"\s+\((\d+)\s+PERSON\)$", re.IGNORECASE)
 _OTHER_STYLE_RE = re.compile(
@@ -126,6 +129,12 @@ _PATH_COLOR_BY_BGR = {value[2:8].lower(): key for key, value in KML_PATH_COLORS.
 # above even though the two palettes are one, because what they are read off is
 # not: this one comes from an <IconStyle>, that one from a <LineStyle>.
 _ICON_COLOR_BY_BGR = {value[2:8].lower(): key for key, value in KML_ICON_COLORS.items()}
+# And for an area's border: the way back from what a file says a polygon is
+# outlined in to which of the app's area colors that is — teal, for an area
+# made under a DWY pin. Anything else is the yellow every other area wears.
+_POLYGON_COLOR_BY_BGR = {
+    border[2:8].lower(): key for key, (border, _fill) in KML_POLY_COLORS.items()
+}
 
 
 class ParseError(ValueError):
@@ -415,8 +424,10 @@ def _legacy_app_pin(
             # rule would build.
             if tail:
                 values["name_override"] = name
-        else:
+        elif pin_type == "OTHER":
             values["other_suffix"] = automatic_number
+        # A DWY pin has no settings to read back out of its name (DEV-358):
+        # "DWY-001" is all of it.
 
     try:
         return Pin.model_validate(values)
@@ -456,7 +467,7 @@ def _coordinates(text: str) -> list[LatLon]:
     return points
 
 
-def _polygon_rings(placemark: Any, name: str) -> list[MapPolygon]:
+def _polygon_rings(placemark: Any, name: str, color: PolygonColor = "") -> list[MapPolygon]:
     """Outer boundary of every <Polygon> in a placemark, as display overlays.
 
     Inner boundaries (holes) are ignored — the outer ring is what matters for
@@ -470,8 +481,23 @@ def _polygon_rings(placemark: Any, name: str) -> list[MapPolygon]:
         # later ones are holes, which we deliberately skip.
         ring = _coordinates(_first_child_text(polygon, "coordinates") or "")
         if len(ring) >= 3:
-            polygons.append(MapPolygon(name=name, ring=ring))
+            polygons.append(MapPolygon(name=name, ring=ring, color=color))
     return polygons
+
+
+def _polygon_color(kml_color: str) -> PolygonColor:
+    """Which of the app's area colors a KML border color is.
+
+    Only the BGR half is compared, as for a path, so a border Google Earth
+    rewrote at another opacity still reads as the color it looks. The app's teal
+    comes back teal — an area made under a DWY pin, exported and uploaded again,
+    is still the driveway's color — and everything else is the yellow every
+    other area is drawn in, which is what an uploaded area has always been.
+    """
+    value = kml_color.strip().lstrip("#").lower()
+    if len(value) < 8:
+        return ""
+    return _POLYGON_COLOR_BY_BGR.get(value[2:8], "")
 
 
 def _placemark_line_color(placemark: Any, line_colors: dict[str, str]) -> str:
@@ -551,15 +577,10 @@ def _read_placemark(
     raw_name = (_direct_child_text(placemark, "name") or "").strip()
     shown = visible and _is_visible(placemark)
     before = len(polygons), len(paths)
-    polygons.extend(_polygon_rings(placemark, raw_name))
-    paths.extend(
-        _line_strings(
-            placemark,
-            raw_name,
-            folder,
-            _path_color(_placemark_line_color(placemark, line_colors)),
-        )
-    )
+    # An area's border and a line are both a LineStyle, reached the same way.
+    line_color = _placemark_line_color(placemark, line_colors)
+    polygons.extend(_polygon_rings(placemark, raw_name, _polygon_color(line_color)))
+    paths.extend(_line_strings(placemark, raw_name, folder, _path_color(line_color)))
     if not shown:
         for polygon in polygons[before[0]:]:
             polygon.visible = False

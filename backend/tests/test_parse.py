@@ -149,6 +149,56 @@ def test_older_app_export_recovers_types_names_fields_and_color():
     assert pins[2].other_color_key == "purple"
 
 
+# ── DWY (DEV-358) ───────────────────────────────────────────────────────────
+
+
+def test_an_export_without_metadata_recovers_a_dwy_pin_by_its_id():
+    """What an OTHER pin labelled "DWY" above was a workaround for: a study type
+    of its own, recovered like the others when the metadata is missing."""
+    body = (
+        '<Placemark id="dwy-pin-002"><name>DWY-002</name><styleUrl>#dwyPin</styleUrl>'
+        "<Point><coordinates>-73.3,40.3,0</coordinates></Point></Placemark>"
+    )
+    pins, *_ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert [(p.type, p.label, p.other_suffix, p.name_override) for p in pins] == [
+        ("DWY", "", "", "")
+    ]
+
+
+AREA_BODY = (
+    "<Placemark><name>{name}</name>{style}<Polygon><outerBoundaryIs><LinearRing>"
+    "<coordinates>-73.9,40.6,0 -73.8,40.6,0 -73.8,40.5,0 -73.9,40.6,0</coordinates>"
+    "</LinearRing></outerBoundaryIs></Polygon></Placemark>"
+)
+
+
+def test_an_area_outlined_in_the_apps_teal_comes_back_teal():
+    body = (
+        '<Style id="mapPoly-teal"><LineStyle><color>ff808000</color><width>3</width>'
+        "</LineStyle><PolyStyle><color>4d808000</color></PolyStyle></Style>"
+        + AREA_BODY.format(name="Driveway", style="<styleUrl>#mapPoly-teal</styleUrl>")
+        # Alpha is ignored, as for a path: a fainter teal border is still teal.
+        + AREA_BODY.format(
+            name="Faint", style="<Style><LineStyle><color>7f808000</color></LineStyle></Style>"
+        )
+    )
+    _pins, polygons, *_ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert [(p.name, p.color) for p in polygons] == [("Driveway", "teal"), ("Faint", "teal")]
+
+
+def test_an_area_in_any_other_color_comes_back_the_usual_yellow():
+    body = (
+        '<Style id="mapPoly"><LineStyle><color>ff00ffff</color></LineStyle></Style>'
+        + AREA_BODY.format(name="Study area", style="<styleUrl>#mapPoly</styleUrl>")
+        + AREA_BODY.format(
+            name="Red", style="<Style><LineStyle><color>ff0000ff</color></LineStyle></Style>"
+        )
+        + AREA_BODY.format(name="Bare", style="")
+    )
+    _pins, polygons, *_ = parse_kml_text(KML_TEMPLATE.format(body=body))
+    assert [p.color for p in polygons] == ["", "", ""]
+
+
 # ── ATR pin colors (DEV-357) ────────────────────────────────────────────────
 # An ATR pin is red, green or purple, and the color is the pin's own. Files and
 # rows written before that was a choice say only whether speed was requested —

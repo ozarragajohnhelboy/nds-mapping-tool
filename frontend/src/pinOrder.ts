@@ -19,11 +19,12 @@
 import type { MapCamera, Pin, PinType } from "./types";
 import { buildNames, visibleSeq, withSeqInName } from "./naming";
 
-const TYPES: PinType[] = ["TMC", "ATR", "OTHER", "SOURCE"];
+const TYPES: PinType[] = ["TMC", "ATR", "DWY", "OTHER", "SOURCE"];
 
 const zeroPerType = (): Record<PinType, number> => ({
   TMC: 0,
   ATR: 0,
+  DWY: 0,
   OTHER: 0,
   SOURCE: 0,
 });
@@ -43,7 +44,7 @@ function orderKey(pin: Pin, name: string): number {
  */
 export function sortWithinTypes(pins: Pin[]): Pin[] {
   const names = buildNames(pins);
-  const slots: Record<PinType, number[]> = { TMC: [], ATR: [], OTHER: [], SOURCE: [] };
+  const slots: Record<PinType, number[]> = { TMC: [], ATR: [], DWY: [], OTHER: [], SOURCE: [] };
   pins.forEach((_, i) => slots[pins[i].type].push(i));
   for (const t of TYPES) {
     slots[t].sort(

@@ -1154,3 +1154,176 @@ def test_a_caller_that_sends_no_names_gets_the_ones_the_app_keeps_up_to_date():
     assert "<Folder><name>ATR (Volume Class)</name>" in kml
     assert "<name>ATR-001</name>" in kml
     assert "<name>ATR-002 Speed</name>" in kml
+
+
+# ── DWY pins and their teal areas (DEV-358) ─────────────────────────────────
+# A driveway count: a teal pin with a name and nothing else, filed in a DWY
+# folder after ATR and before OTHER, and an area made under it written teal —
+# border and translucent fill, as wide and as translucent as any other area.
+
+DWY_PUSHPIN = (
+    '<Style id="dwyPin"><IconStyle><color>ff808000</color><scale>1.0</scale>'
+    "<Icon><href>http://maps.google.com/mapfiles/kml/pushpin/wht-pushpin.png</href>"
+    "</Icon></IconStyle>"
+)
+TEAL_AREA = (
+    '<Style id="mapPoly-teal"><LineStyle><color>ff808000</color><width>3</width>'
+    "</LineStyle><PolyStyle><color>4d808000</color></PolyStyle>"
+)
+YELLOW_AREA = (
+    '<Style id="mapPoly"><LineStyle><color>ff00ffff</color><width>3</width>'
+    "</LineStyle><PolyStyle><color>4d00ffff</color></PolyStyle>"
+)
+
+
+def test_dwy_pins_are_filed_after_atr_and_before_other():
+    pins = [
+        Pin(lat=40.3, lon=-73.3, type="OTHER"),
+        Pin(lat=40.2, lon=-73.2, type="DWY"),
+        Pin(lat=40.1, lon=-73.1, type="ATR"),
+        Pin(lat=40.0, lon=-73.0, type="TMC"),
+    ]
+    kml = build_kml(pins)
+    folders = [kml.index(f"<Folder><name>{kind}</name>") for kind in ("TMC", "ATR", "DWY", "OTHER")]
+    assert folders == sorted(folders)
+    dwy_folder = kml.index("<Folder><name>DWY</name>")
+    assert dwy_folder < kml.index('<Placemark id="dwy-pin-001">') < kml.index(
+        "<Folder><name>OTHER</name>"
+    )
+
+
+def test_a_dwy_pin_wears_the_white_pushpin_with_teal_multiplied_in():
+    """Google Earth has no teal pushpin; its own color picker makes one exactly
+    this way, which is also what the app bakes for its map."""
+    kml = build_kml([Pin(lat=40.0, lon=-73.0, type="DWY")])
+    assert DWY_PUSHPIN in kml
+    assert (
+        '<Placemark id="dwy-pin-001"><name>DWY-001</name><styleUrl>#dwyPin</styleUrl>'
+    ) in kml
+    # Beside the ATR styles and ahead of the OTHER ones, the dropdown's order.
+    assert kml.index('id="atrPinGreen"') < kml.index('id="dwyPin"') < kml.index('id="otherPin-ylw"')
+
+
+def test_only_a_dwy_pin_brings_the_teal_pushpin_in():
+    """A document without one keeps exactly the style block it always had —
+    and no other pin's style gains a color of its own."""
+    kml = build_kml([Pin(lat=40.0, lon=-73.0, type="TMC"), Pin(lat=40.1, lon=-73.1, type="OTHER")])
+    assert "dwyPin" not in kml
+    assert "<color>" not in kml
+
+
+def test_dwy_pins_number_a_run_of_their_own_in_the_file():
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="DWY"),
+        Pin(lat=40.1, lon=-73.1, type="TMC"),
+        Pin(lat=40.2, lon=-73.2, type="DWY", tmc_duration="6HR", atr_volume=True),
+    ]
+    kml = build_kml(pins)
+    assert '<Placemark id="dwy-pin-001"><name>DWY-001</name>' in kml
+    assert '<Placemark id="tmc-pin-001"><name>TMC-001</name>' in kml
+    # Nothing a pin carried before it became DWY reaches its name.
+    assert '<Placemark id="dwy-pin-002"><name>DWY-002</name>' in kml
+
+
+def test_a_renamed_dwy_pin_exports_under_its_new_name():
+    pin = Pin(lat=40.0, lon=-73.0, type="DWY", name_override="Mall entrance & exit")
+    kml = build_kml([pin])
+    assert '<Placemark id="dwy-pin-001"><name>Mall entrance &amp; exit</name>' in kml
+
+
+def test_an_area_made_under_a_dwy_pin_is_written_teal_directly_after_it():
+    pin = ExportPin(id="dwy-a", lat=40.5, lon=-73.5, type="DWY")
+    area = MapPolygon(name="Driveway", ring=SQUARE, color="teal")
+    kml = build_kml([pin], [area])
+    assert TEAL_AREA in kml
+    # No yellow area here, so no yellow style either.
+    assert 'id="mapPoly"' not in kml
+    pin_at = kml.index('<Placemark id="dwy-pin-001">')
+    area_at = kml.index("<Placemark><name>Driveway</name>")
+    assert kml.index("</Placemark>", pin_at) + len("</Placemark>") == area_at
+    assert "<styleUrl>#mapPoly-teal</styleUrl><Polygon>" in kml
+    # Inside the DWY folder, not the trailing catch-all one.
+    assert kml.index("<Folder><name>DWY</name>") < pin_at
+    assert "<Folder><name>Polygons</name>" not in kml
+
+
+def test_a_dwy_pins_own_square_follows_it_by_link_as_a_tmc_pins_does():
+    """The square the app makes when a pin becomes DWY is linked to it like a
+    TMC pin's: written directly after its own pin, in teal, even resized until
+    it no longer covers the pin and covers another one instead."""
+    pins = [
+        ExportPin(id="tmc-a", lat=40.7, lon=-73.8),  # inside the square below
+        ExportPin(id="dwy-a", lat=40.6, lon=-73.9, type="DWY"),
+    ]
+    square = study_area("dwy-a", 40.7, -73.8)
+    square.color = "teal"
+    kml = build_kml(pins, [square])
+    assert kml.count("<Polygon>") == 1
+    pin_at = kml.index('<Placemark id="dwy-pin-001">')
+    square_at = kml.index("<Placemark><name>Untitled Polygon</name>")
+    assert kml.index("</Placemark>", pin_at) + len("</Placemark>") == square_at
+    assert kml.index("<Folder><name>DWY</name>") < pin_at
+    assert "<styleUrl>#mapPoly-teal</styleUrl>" in kml
+    # The TMC pin it covers is written with nothing after it.
+    tmc_folder = kml[kml.index("<Folder><name>TMC</name>") : kml.index("<Folder><name>DWY</name>")]
+    assert '<Placemark id="tmc-pin-001">' in tmc_folder
+    assert "<Polygon>" not in tmc_folder
+
+
+def test_a_teal_area_leaves_every_other_area_yellow():
+    """Two styles side by side: the teal one is only the teal area's, and the
+    yellow one keeps its id, its width and its opacity for everything else."""
+    tmc = ExportPin(id="tmc-a", lat=40.6, lon=-73.9)
+    dwy = ExportPin(id="dwy-a", lat=40.5, lon=-73.5, type="DWY")
+    polygons = [
+        study_area("tmc-a", 40.6, -73.9),
+        MapPolygon(name="Driveway", ring=SQUARE, color="teal"),
+        MapPolygon(name="Loose", ring=[
+            LatLon(lat=10.0, lon=10.0), LatLon(lat=10.0, lon=11.0), LatLon(lat=11.0, lon=11.0),
+        ]),
+    ]
+    kml = build_kml([dwy, tmc], polygons)
+    assert YELLOW_AREA in kml and TEAL_AREA in kml
+    assert kml.index('id="mapPoly"') < kml.index('id="mapPoly-teal"')
+    assert kml.count("<styleUrl>#mapPoly</styleUrl>") == 2
+    assert kml.count("<styleUrl>#mapPoly-teal</styleUrl>") == 1
+    teal_at = kml.index("<styleUrl>#mapPoly-teal</styleUrl>")
+    assert kml.rindex("<name>", 0, teal_at) == kml.index("<name>Driveway</name>")
+
+
+def test_an_area_keeps_its_teal_wherever_it_is_filed():
+    """The color is the area's own, set when it was made: filed in the trailing
+    Polygons folder, or under a pin that is not DWY, it is still teal."""
+    kml = build_kml(
+        [Pin(lat=10.0, lon=10.0, type="TMC")],
+        [MapPolygon(name="Driveway", ring=SQUARE, color="teal")],
+    )
+    assert kml.index("<Folder><name>Polygons</name>") < kml.index("<styleUrl>#mapPoly-teal</styleUrl>")
+
+
+def test_a_dwy_pin_and_its_teal_area_survive_a_round_trip():
+    pin = ExportPin(id="dwy-a", lat=40.5, lon=-73.5, type="DWY", custom_id="821007")
+    kml = build_kml([pin], [MapPolygon(name="Driveway", ring=SQUARE, color="teal")])
+    pins, polygons, _paths, _cameras, _icons, skipped = parse_kml_text(kml)
+    assert skipped == 0
+    assert [(p.type, p.custom_id) for p in pins] == [("DWY", "821007")]
+    assert build_names(pins) == ["DWY-001 821007"]
+    assert [(p.name, p.color) for p in polygons] == [("Driveway", "teal")]
+    # And written again, it is the same two styles.
+    again = build_kml(pins, polygons)
+    assert DWY_PUSHPIN in again and TEAL_AREA in again
+
+
+def test_a_renamed_dwy_folder_keeps_its_place_between_atr_and_other():
+    pins = [
+        Pin(lat=40.2, lon=-73.2, type="OTHER"),
+        Pin(lat=40.1, lon=-73.1, type="DWY"),
+        Pin(lat=40.0, lon=-73.0, type="ATR"),
+    ]
+    kml = build_kml(pins, study_folders={"DWY": "Driveways"})
+    assert "<Folder><name>DWY</name>" not in kml
+    assert (
+        kml.index("<Folder><name>ATR</name>")
+        < kml.index("<Folder><name>Driveways</name>")
+        < kml.index("<Folder><name>OTHER</name>")
+    )

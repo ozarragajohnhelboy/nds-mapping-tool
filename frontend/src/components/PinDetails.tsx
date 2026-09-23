@@ -93,10 +93,14 @@ export function PinDetails({
             <option value="SOURCE">— unassigned —</option>
             <option value="TMC">TMC</option>
             <option value="ATR">ATR</option>
+            <option value="DWY">DWY</option>
             <option value="OTHER">OTHER</option>
           </select>
         </div>
       )}
+
+      {/* A DWY pin has no settings of its own (DEV-358): nothing between the
+          type and the Name field below — the name is the whole of it. */}
 
       {pin.type === "TMC" && (
         <div className="extra-grid">

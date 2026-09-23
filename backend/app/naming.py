@@ -13,9 +13,11 @@ Rules (unchanged from v3, plus the v4 name override):
   the "<prefix>-NNN" stem, whatever study type it is given. Assigning a type
   must not rename somebody else's location out from under them; the study
   settings below still append to it, and typing a name replaces it outright.
-- Prefix is the pin's custom label if set, otherwise its type (TMC/ATR/OTHER).
+- Prefix is the pin's custom label if set, otherwise its type
+  (TMC/ATR/DWY/OTHER).
 - A zero-padded counter (-001, -002, …) is always appended, numbered within
-  the pin's type group in list order.
+  the pin's type group in list order — so DWY-001, DWY-002 run on their own,
+  whatever the TMC and ATR pins around them are numbered.
 - The client's own Custom ID, when their file gave one, follows after a single
   space: "TMC-001 ABC-12345". It is a tag on the location, not the location's
   number — the pin is numbered by the app like every other, so reordering the
@@ -26,6 +28,8 @@ Rules (unchanged from v3, plus the v4 name override):
   the ATR folder already says for every pin in it (DEV-356). Four counters all
   doing Volume and Class sit in a folder called "ATR (Volume Class)" and are
   named ATR-001 to ATR-004; the one also doing Speed is "ATR-004 Speed".
+- DWY: the name and nothing else (DEV-358). A driveway count has no study
+  settings to write, so "DWY-001" is the whole of it.
 - OTHER: prefix + an optional suffix override (automatic counter when blank).
 
 DEV-355 replaced the v3 ATR rule — a free-text duration substituted into a
@@ -134,15 +138,16 @@ def atr_options_tail(p: Pin, hoisted: Sequence[str] = ()) -> str:
 
 
 # ── Study folders ───────────────────────────────────────────────────────────
-# The three folders the export files the app's own pins into. Their names are
+# The four folders the export files the app's own pins into. Their names are
 # the analyst's — see study_folder_name — and the ATR folder's says what every
 # counter in it is measuring, so the pins inside only have to say how they
 # differ. NOTE: frontend/src/naming.ts mirrors this section; keep both in sync.
 
 #: The folders the app files its own pins into, in the order the export writes
-#: them. A folder's place in the arrangement is this key whatever it is called,
-#: so renaming one does not make it a different folder.
-STUDY_FOLDER_TYPES: tuple[str, ...] = ("TMC", "ATR", "OTHER")
+#: them — DWY after ATR and before OTHER (DEV-358), the order the study-type
+#: dropdown lists them in. A folder's place in the arrangement is this key
+#: whatever it is called, so renaming one does not make it a different folder.
+STUDY_FOLDER_TYPES: tuple[str, ...] = ("TMC", "ATR", "DWY", "OTHER")
 
 
 def in_study_folder(p: Pin) -> bool:
@@ -200,14 +205,14 @@ def study_folder_name(
 def study_folder_names(
     pins: list[Pin], names: Mapping[str, str] | None = None
 ) -> dict[str, str]:
-    """All three folder names at once — what the export writes and what the
+    """All four folder names at once — what the export writes and what the
     Places panel draws, from one rule so they cannot disagree."""
     return {kind: study_folder_name(pins, kind, names) for kind in STUDY_FOLDER_TYPES}
 
 
 def build_names(pins: list[Pin]) -> list[str]:
     """Final KML names for every pin, numbered within each type group."""
-    counters = {"TMC": 0, "ATR": 0, "OTHER": 0, "SOURCE": 0}
+    counters = {"TMC": 0, "ATR": 0, "DWY": 0, "OTHER": 0, "SOURCE": 0}
     # Over the whole list, once: what the ATR folder says for all of them is
     # what none of them has to repeat.
     hoisted = shared_atr_options(pins)
@@ -293,6 +298,11 @@ def _name_for(p: Pin, n: int, hoisted: Sequence[str] = ()) -> str:
         return _tagged(name, p)
 
     name = _tagged(name, p)
+
+    # A driveway count is its name and nothing more (DEV-358): no study
+    # settings to append, whatever fields a pin retyped to DWY once carried.
+    if p.type == "DWY":
+        return name
 
     if p.type == "TMC":
         duration = p.tmc_duration.strip()

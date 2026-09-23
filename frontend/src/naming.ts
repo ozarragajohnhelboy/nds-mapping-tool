@@ -168,16 +168,18 @@ export function atrOptionsTail(p: AtrOptions, hoisted: readonly AtrStudyOption[]
 
 // ── Study folders ───────────────────────────────────────────────────────────
 //
-// The three folders the export files the app's own pins into. Their names are
+// The four folders the export files the app's own pins into. Their names are
 // the analyst's — see studyFolderName — and the ATR folder's says what every
 // counter in it is measuring, so the pins inside it only have to say how they
 // differ. MUST stay in sync with the study-folder section of
 // backend/app/naming.py, which names the same folders in the exported file.
 
 /** The folders the app files its own pins into, in the order the export writes
- *  them. The path of one of these in the arrangement is this key, whatever the
- *  folder is called, so renaming one does not make it a different folder. */
-export const STUDY_FOLDER_TYPES = ["TMC", "ATR", "OTHER"] as const;
+ *  them — DWY after ATR and before OTHER (DEV-358), the order the study-type
+ *  dropdowns list them in. The path of one of these in the arrangement is this
+ *  key, whatever the folder is called, so renaming one does not make it a
+ *  different folder. */
+export const STUDY_FOLDER_TYPES = ["TMC", "ATR", "DWY", "OTHER"] as const;
 
 export type StudyFolderType = (typeof STUDY_FOLDER_TYPES)[number];
 
@@ -247,7 +249,7 @@ export function studyFolderName(
   return `${type} (${words.join(" ")})`;
 }
 
-/** All three folder names at once — what the panel draws and what the export
+/** All four folder names at once — what the panel draws and what the export
  *  writes, built in one place so they cannot disagree. */
 export function studyFolderNames(
   pins: Pin[],
@@ -256,6 +258,7 @@ export function studyFolderNames(
   return {
     TMC: studyFolderName(pins, "TMC", names),
     ATR: studyFolderName(pins, "ATR", names),
+    DWY: studyFolderName(pins, "DWY", names),
     OTHER: studyFolderName(pins, "OTHER", names),
   };
 }
@@ -390,6 +393,10 @@ function nameFor(p: Pin, n: number, hoisted: readonly AtrStudyOption[] = []): st
 
   name = tagged(name, p);
 
+  // A driveway count is its name and nothing more (DEV-358): no study
+  // settings to append, whatever fields a pin retyped to DWY once carried.
+  if (p.type === "DWY") return name;
+
   if (p.type === "TMC") {
     const duration = p.tmcDuration.trim();
     if (duration) name += ` ${duration}`;
@@ -412,6 +419,7 @@ function nameFor(p: Pin, n: number, hoisted: readonly AtrStudyOption[] = []): st
 const emptyCounts = (): Record<Pin["type"], number> => ({
   TMC: 0,
   ATR: 0,
+  DWY: 0,
   OTHER: 0,
   SOURCE: 0,
 });

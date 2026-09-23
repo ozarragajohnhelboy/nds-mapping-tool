@@ -30,7 +30,7 @@ def create_app() -> FastAPI:
         version=APP_VERSION,
         description=(
             "Backend for the KMZ Mapping Tool — parses KMZ/KML/CSV uploads and "
-            "generates Google Earth KMZ files with TMC/ATR/OTHER pins."
+            "generates Google Earth KMZ files with TMC/ATR/DWY/OTHER pins."
         ),
         lifespan=lifespan,
     )
