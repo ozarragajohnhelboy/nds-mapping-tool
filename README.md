@@ -287,8 +287,8 @@ supplied `X-Remote-User` header.
 | `GET /api/health` | Liveness + version. |
 | `GET /api/config` | Maps key **and all domain constants** (regions, ATR subtypes, pin colors, filename templates). The frontend renders from this, so those lists live in exactly one place: `backend/app/constants.py`. |
 | `POST /api/parse` | KMZ/KML upload → pins and an `upload` activity row. |
-| `POST /api/parse-csv` | CSV/XLSX location list → rows to drop pins on, and an `upload` activity row. |
-| `POST /api/parse-route-file` | CSV/XLSX route list (Main Road, Beginning, Ending, Custom\_ID, City, State) → one beginning/ending pair per row, and an `upload` activity row. |
+| `POST /api/parse-csv` | CSV/XLSX location list → rows to drop pins on, and an `upload` activity row. A file in the standard import template also returns its header block as `metadata`, with the region its Region names by the client's field mapping. |
+| `POST /api/parse-route-file` | CSV/XLSX route list (Main Road, Beginning, Ending, Custom\_ID, City, State) → one beginning/ending pair per row, and an `upload` activity row. Reads the standard import template too, returning its header block as `metadata`. |
 | `POST /api/generate` | Pins + region + filename → KMZ download and a `download` activity row. |
 | `POST /api/usage` | Anonymous usage ping (replaces the macro's never-configured Firebase logging). Stamped with the detected user when known. |
 | `GET /api/me` | Current Windows/AD profile. In `ntlm` mode this drives the quiet-first browser handshake; in `proxy` mode it reads the Kerberos-authenticated identity supplied by Apache. Returns account, display name, email, DN, groups and identity source. |
@@ -354,6 +354,33 @@ Everything the macro did, same rules, same output:
   color as its own, through export and re-upload, and no other pin or area
   changes color. DWY pins sit in a renameable **DWY** folder after ATR and
   before OTHER, in Places and in the file alike.
+- **The standard import template (DEV-359):** a location list may open with
+  a header block — a label and its value per row: Region, Study Type, Date,
+  Client Name, Firm Name, Email Subject, City-State — above its table of
+  locations (Street, Coordinates, Beginning, End, City, State, Custom ID),
+  with any number of blank rows between. The header rows, the column headings
+  and the blank rows never become pins; the table is found by its headings
+  and imported like any other list, a row with no coordinates geocoded from
+  its street, city and state. A cell that says `null` (or `undefined`, `N/A`)
+  is read as empty, in this and every other list. On import, Configure &
+  Export is filled in from the header. **Region** follows the client's field
+  mapping: Florida and Southeast are FL & SE, Northeast and Mid-Atlantic are
+  NE & Mid Atlantic, South Central, NoCal and SoCal are themselves — and
+  anything else (Midwest, NYC, NYS, Nationwide, a blank) puts the picker on
+  "— choose —", whatever an earlier file had set, with the import saying why.
+  **Output filename** is typed from Firm Name, Client Name, City-State and
+  Date: `MAP_Firm_Client_Newnan-GA_09.21.2026_v#`. With no Date the name is
+  dated today (mm.dd.yyyy, by the analyst's own calendar); any other value the
+  header leaves out keeps its placeholder, never a "null"; the version stays
+  `v#` for the analyst to set. Both stay ordinary fields to check and change
+  before exporting, and undoing the import puts the region back. Study Type
+  and Email Subject are read but change nothing: imported locations are TMC
+  pins, as they always have been. The **route upload** takes the same file
+  and fills Configure & Export in the same way: past the header block, the
+  table's rows with a Beginning and an End are the routes (the rows with
+  neither are not), and an end that already names its junction — "US Alt 27
+  & April Ct" — is geocoded as it stands rather than put on the Street again,
+  in any route list.
 - **Per-pin delete** (v3 could only clear everything).
 - **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
 - Styled confirm dialogs and toasts instead of `window.confirm`; step-guided

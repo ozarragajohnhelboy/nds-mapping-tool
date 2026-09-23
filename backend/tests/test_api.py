@@ -202,6 +202,55 @@ def test_parse_csv_endpoint_accepts_xlsx(client):
     assert response.json()["rows"][0]["street"] == "Creek Rd & CR 40"
 
 
+def test_parse_csv_endpoint_sends_no_metadata_for_a_plain_list(client):
+    response = client.post(
+        "/api/parse-csv",
+        files={"file": ("locs.csv", b"Street,City,State\nMain St,Austin,TX\n", "text/csv")},
+    )
+    assert response.json()["metadata"] is None
+
+
+def test_parse_csv_endpoint_reads_the_standard_template(client):
+    """The header block comes back as metadata; only the table comes back as rows."""
+    template = (
+        b"Region,Florida,,,,,\n"
+        b"Study Type,TMC,,,,,\n"
+        b"Date,09.21.2026,,,,,\n"
+        b"Client Name,Client,,,,,\n"
+        b"Firm Name,Firm,,,,,\n"
+        b'Email Subject,"FW: 23-072 - April Court, Newnan - turning movement counts",,,,,\n'
+        b'City-State,"Newnan, GA",,,,,\n'
+        b",,,,,,\n"
+        b",,,,,,\n"
+        b"Street,Coordinates,Beginning,End,City,State,Custom ID\n"
+        b"US Alt 27 & Bridge St,null,null,null,Newnan,GA,null\n"
+        b"Airport Rd & W Broad St,null,null,null,Newnan,GA,null\n"
+    )
+    response = client.post(
+        "/api/parse-csv", files={"file": ("newnan.csv", template, "text/csv")}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["metadata"] == {
+        "region": "Florida",
+        "regionKey": "FL_SE",
+        "studyType": "TMC",
+        "date": "09.21.2026",
+        "clientName": "Client",
+        "firmName": "Firm",
+        "emailSubject": "FW: 23-072 - April Court, Newnan - turning movement counts",
+        "cityState": "Newnan, GA",
+    }
+    assert body["rows"] == [
+        {"street": "US Alt 27 & Bridge St", "city": "Newnan", "state": "GA",
+         "address": "US Alt 27 & Bridge St, Newnan, GA", "customId": "",
+         "lat": None, "lon": None},
+        {"street": "Airport Rd & W Broad St", "city": "Newnan", "state": "GA",
+         "address": "Airport Rd & W Broad St, Newnan, GA", "customId": "",
+         "lat": None, "lon": None},
+    ]
+
+
 def test_parse_csv_endpoint_rejects_an_unreadable_extension(client):
     response = client.post(
         "/api/parse-csv", files={"file": ("notes.txt", b"Main St,Austin,TX\n", "text/plain")}
@@ -245,6 +294,45 @@ def test_parse_route_file_endpoint_splits_a_row_into_its_two_ends(client):
             },
         }
     ]
+
+
+def test_parse_route_file_endpoint_reads_the_standard_template(client):
+    """Past its header block, which comes back as metadata, as from /parse-csv;
+    the rows with a Beginning and an End are the routes."""
+    template = _xlsx_of(
+        [
+            ["Region", "Florida"],
+            ["Study Type", "TMC"],
+            ["Date", "09.21.2026"],
+            ["Client Name", "Client"],
+            ["Firm Name", "FirmTest"],
+            ["Email Subject", "FW: 23-072 - April Court, Newnan - turning movement counts"],
+            ["City-State", "Newnan, GA"],
+            [],
+            [],
+            [],
+            ["Street", "Coordinates", "Beginning", "End", "City", "State", "Custom ID"],
+            ["US Alt 27 & Bridge St", "null", "US Alt 27 & Bridge St", "US Alt 27 & April Ct",
+             "Newnan", "GA", "null"],
+            ["US Alt 27 & April Ct", "null", "null", "null", "Newnan", "GA", "null"],
+        ]
+    )
+    response = client.post(
+        "/api/parse-route-file",
+        files={
+            "file": (
+                "newnan.xlsx",
+                template,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["metadata"]["regionKey"], body["metadata"]["firmName"]) == ("FL_SE", "FirmTest")
+    assert [
+        (pair["beginning"]["address"], pair["ending"]["address"]) for pair in body["pairs"]
+    ] == [("US Alt 27 & Bridge St, Newnan, GA", "US Alt 27 & April Ct, Newnan, GA")]
 
 
 def test_parse_route_file_endpoint_rejects_a_list_without_the_two_ends(client):

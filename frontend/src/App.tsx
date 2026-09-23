@@ -82,6 +82,7 @@ import {
 import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./panelOrder";
 import { carriesStudyArea, newStudyArea, settleStudyAreas } from "./studyArea";
 import { withDwyAreaColor } from "./dwyArea";
+import { headerFileName, headerRegion, headerSettingsNote } from "./importHeader";
 import type {
   AppConfig,
   CsvRow,
@@ -4466,7 +4467,10 @@ export default function App() {
     const into = newItemsGoTo;
     setUploadState({ loaded: true, busy: true, error: false, message: `Reading ${file.name}…` });
     try {
-      const { rows } = await parseCsvFile(file);
+      // `metadata` is the header block a file in the standard import template
+      // opens with (DEV-359). The backend has already kept its rows out of
+      // `rows`, so only the table under it becomes pins.
+      const { rows, metadata } = await parseCsvFile(file);
       if (rows.length === 0) {
         setUploadState({
           loaded: false,
@@ -4524,6 +4528,16 @@ export default function App() {
         // Brief pacing between requests to stay well under quota limits.
         await sleep(200);
       }
+      // The header block is applied only by an import that placed something: a
+      // list whose every row failed has nothing to export yet, and is usually
+      // about to be fixed and dropped in again.
+      const header = added.length > 0 ? (metadata ?? null) : null;
+      // The Region it names — and for a template file naming none the app
+      // maps (Midwest, NYC, Nationwide …) no region at all, so the picker goes
+      // back to "— choose —" rather than keeping whatever an earlier file set:
+      // the client's field mapping. Set with the pins, so the import is one
+      // undo step, and undoing it puts the region back too.
+      const fileRegion = header ? headerRegion(header, config!.regions) : null;
       if (added.length > 0) {
         // The list gets a row in the Places panel, exactly as a KMZ does: it
         // is a file somebody uploaded, and the panel is where uploaded files
@@ -4553,8 +4567,15 @@ export default function App() {
             pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))],
             polygons: [...d.polygons, ...squares],
             files: [...d.files, { ...opened, ...placementIn(d, into) }],
+            region: header ? (fileRegion?.key ?? "") : d.region,
           };
         });
+        // And the output filename, the template typed over from the header —
+        // over whatever the field held, since the file is this job's own
+        // statement of its firm, client, city and date (today's, when it gives
+        // none). Not undoable — the field never has been — but an ordinary
+        // field still, to be checked and typed over before exporting.
+        if (header) setFileName(headerFileName(config!.defaultFilenameTemplate, header, new Date()));
         setPanelOpen(true);
       }
       const taggedByClient = added.filter((pin) => pin.customId).length;
@@ -4568,6 +4589,7 @@ export default function App() {
       if (failed.length > 0) {
         message += ` ${failed.length} failed: ${failed.slice(0, 3).join("; ")}${failed.length > 3 ? "…" : ""}`;
       }
+      if (header) message += headerSettingsNote(header, fileRegion);
       toast(failed.length > 0 ? "info" : "success", message.replace(/^✓ /, ""));
       if (added.length > 0) {
         // The sidebar line also says where the pins went and what to do next,
@@ -4610,7 +4632,10 @@ export default function App() {
     });
 
     try {
-      const { pairs } = await parseRouteFile(file);
+      // `metadata` is the standard template's header block, as a location
+      // list's is (DEV-359): the template's table reads as a route list too,
+      // its rows with a Beginning and an End being the routes.
+      const { pairs, metadata } = await parseRouteFile(file);
       const pairCount = pairs.length;
       if (pairCount === 0) {
         setRouteUploadState((prev) => ({
@@ -4717,6 +4742,10 @@ export default function App() {
         );
       });
 
+      // A template file's header fills Configure & Export in as it does from
+      // the location upload (see importCsv), and only when a route was added.
+      const header = addedRoutes.length > 0 ? (metadata ?? null) : null;
+      const fileRegion = header ? headerRegion(header, config!.regions) : null;
       if (addedRoutes.length > 0) {
         // The route list gets a row in the Places panel, exactly as a KMZ
         // does. It is a file somebody uploaded, and the panel is where
@@ -4745,8 +4774,10 @@ export default function App() {
             pins: [...d.pins, ...addedPins.map((pin) => ({ ...pin, seq: ++seq }))],
             routes: [...d.routes, ...addedRoutes],
             files: [...d.files, { ...opened, ...placementIn(d, into) }],
+            region: header ? (fileRegion?.key ?? "") : d.region,
           };
         });
+        if (header) setFileName(headerFileName(config!.defaultFilenameTemplate, header, new Date()));
         setPanelOpen(true);
       }
 
@@ -4770,6 +4801,7 @@ export default function App() {
           sharedLocations !== 1 ? "s are" : " is"
         } shared between routes - their dots were moved ${SPREAD_METRES}m apart so each stays visible.`;
       }
+      if (header) message += headerSettingsNote(header, fileRegion);
       if (addedRoutes.length > 0) {
         // Said only when the list went somewhere other than the top of
         // Temporary Places, where every upload has always landed: into a

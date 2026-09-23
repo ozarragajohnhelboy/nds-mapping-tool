@@ -124,6 +124,25 @@ REGIONS = [
 REGION_KEYS = [r["key"] for r in REGIONS]
 DEFAULT_REGION = "NOCAL"
 
+# The client's names for the regions, as the Region row of the standard import
+# template writes them, and which region each one is — their field mapping for
+# DEV-359, entry for entry. The row names the NDS region a job is run from, not
+# the state it is in: the template's own example is a Newnan, GA job whose
+# Region says Florida. Any name not listed is no region at all — Midwest, NYC,
+# NYS and Nationwide among them, which the app has no region for — and leaves
+# the Region picker on "— choose —" for the analyst. Matched without regard to
+# case, spacing or punctuation ("Mid-Atlantic", "mid atlantic"), alongside each
+# region's own label ("FL & SE"); see kml_io._region_key.
+TEMPLATE_REGION_NAMES = {
+    "Florida": "FL_SE",
+    "Southeast": "FL_SE",
+    "Northeast": "NE_MIDATL",
+    "Mid-Atlantic": "NE_MIDATL",
+    "South Central": "SOUTH_CENTRAL",
+    "NoCal": "NOCAL",
+    "SoCal": "SOCAL",
+}
+
 # OTHER pins are limited to Google Earth's stock pushpin colors — same icon
 # family as TMC/ATR, just a different color, so exports stay visually consistent.
 OTHER_PIN_PRESETS = [

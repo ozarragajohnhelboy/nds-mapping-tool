@@ -4,6 +4,7 @@ import type {
   CsvRow,
   CurrentUser,
   ExportRequest,
+  ImportMetadata,
   MyPlaces,
   MyPlacesDocument,
   ReferenceLayer,
@@ -65,7 +66,13 @@ export async function parseFile(file: File): Promise<{
   return response.json();
 }
 
-export async function parseCsvFile(file: File): Promise<{ rows: CsvRow[] }> {
+/**
+ * A location list, as the rows to drop pins on — and, for a file in the
+ * standard import template, its header block (null or absent otherwise).
+ */
+export async function parseCsvFile(
+  file: File,
+): Promise<{ rows: CsvRow[]; metadata?: ImportMetadata | null }> {
   const form = new FormData();
   form.append("file", file);
   const response = await authFetch("/api/parse-csv", { method: "POST", body: form });
@@ -73,8 +80,14 @@ export async function parseCsvFile(file: File): Promise<{ rows: CsvRow[] }> {
   return response.json();
 }
 
-/** A route list — one row per route — as the beginning/ending pairs to drive. */
-export async function parseRouteFile(file: File): Promise<{ pairs: RoutePair[] }> {
+/**
+ * A route list — one row per route — as the beginning/ending pairs to drive;
+ * and, for a file in the standard import template, its header block (null or
+ * absent otherwise), as parseCsvFile gives it.
+ */
+export async function parseRouteFile(
+  file: File,
+): Promise<{ pairs: RoutePair[]; metadata?: ImportMetadata | null }> {
   const form = new FormData();
   form.append("file", file);
   const response = await authFetch("/api/parse-route-file", { method: "POST", body: form });

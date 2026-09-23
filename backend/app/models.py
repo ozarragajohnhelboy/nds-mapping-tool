@@ -322,8 +322,38 @@ class CsvRow(CamelModel):
     lon: float | None = None
 
 
+class ImportMetadata(CamelModel):
+    """The header block of the standard import template (DEV-359).
+
+    The template opens with a label/value row for each of these — "Region |
+    Florida", "Date | 09.21.2026" — above its table of locations. Each field is
+    the value as the file wrote it, blank when the row is missing or its cell
+    empty (or holds the literal "null" an export script leaves in one), so
+    nothing here ever reads "null" or "undefined". A date Excel stored as a day
+    count comes back as the date it is, written mm.dd.yyyy.
+
+    `region_key` is worked out on the way: which of the app's regions the
+    Region names, by the client's field mapping (constants.TEMPLATE_REGION_NAMES)
+    — blank when it names none of them. The browser fills Configure & Export
+    from these: Region from `region_key`, and the output filename from the
+    firm, client, city-state and date (frontend/src/importHeader.ts), where the
+    analyst can change either before exporting.
+    """
+
+    region: str = ""
+    region_key: RegionKey | Literal[""] = ""
+    study_type: str = ""
+    date: str = ""
+    client_name: str = ""
+    firm_name: str = ""
+    email_subject: str = ""
+    city_state: str = ""
+
+
 class ParseCsvResponse(CamelModel):
     rows: list[CsvRow]
+    # None for a plain location list, which has no header block to read.
+    metadata: ImportMetadata | None = None
 
 
 class RoutePair(CamelModel):
@@ -341,6 +371,8 @@ class RoutePair(CamelModel):
 
 class ParseRouteResponse(CamelModel):
     pairs: list[RoutePair]
+    # None for a plain route list, which has no header block to read.
+    metadata: ImportMetadata | None = None
 
 
 class Filed(CamelModel):
