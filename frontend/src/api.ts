@@ -3,14 +3,9 @@ import type {
   AppConfig,
   CsvRow,
   CurrentUser,
-  ExportFormat,
-  MapCamera,
-  MapIcon,
-  MapPath,
-  MapPolygon,
+  ExportRequest,
   MyPlaces,
   MyPlacesDocument,
-  Pin,
   ReferenceLayer,
   RoutePair,
   ServerCamera,
@@ -90,46 +85,74 @@ export async function parseRouteFile(file: File): Promise<{ pairs: RoutePair[] }
 /**
  * Build the export and hand back the file as a blob.
  *
- * `format` says whether that file is the zipped KMZ or the plain KML inside it.
- * It is optional and defaults to the KMZ this has always returned, so the one
- * caller that has a choice to pass makes it and nothing else has to change.
+ * The request is the Places tree, or the part of it being exported: every
+ * item says which node it is filed in and whether its row is ticked, and
+ * `nodes` are the folders and files those keys name. The file comes back
+ * arranged as the panel shows it — see arrangement.ts. `format` says whether
+ * that file is the zipped KMZ or the plain KML inside it.
  */
-export async function generateKmz(
-  pins: Pin[],
-  polygons: MapPolygon[],
-  paths: MapPath[],
-  cameras: MapCamera[],
-  icons: MapIcon[],
-  region: string,
-  fileName: string,
-  format: ExportFormat = "kmz",
-): Promise<Blob> {
+export async function generateKmz(request: ExportRequest): Promise<Blob> {
+  const { pins, polygons, paths, cameras, icons, nodes, studyFolders, region, fileName, format } =
+    request;
   // The client-side ids are presentation-only — send just what the backend
-  // needs: the geometry, plus the folder each shape has to be put back into.
-  const wirePolygons = polygons.map(({ name, ring }) => ({ name, ring }));
+  // needs: the geometry, where each thing is filed and whether it is showing,
+  // plus the folder each uploaded shape has to be put back into.
+  //
+  // A study area's link to its pin goes with it. Unlike the other client-side
+  // ids this one is not presentation: it is how the backend pairs the square
+  // with its pin and writes it directly after that pin, wherever the analyst
+  // has since dragged the pin or resized the square (see studyArea.ts and
+  // kmz_builder._attach_polygons). Dropped here, the square would arrive
+  // unlinked and the export would fall back to pairing it with whichever pin
+  // happens to sit inside it — which is a different pin as soon as one has
+  // been moved.
+  const wirePolygons = polygons.map(({ name, ring, pinId, container, visible, placed, manualPlacement, manualParentPinId }) => ({
+    name,
+    ring,
+    container,
+    visible,
+    placed: placed === true,
+    ...(pinId ? { pinId } : {}),
+    ...(manualPlacement ? { manualPlacement: true } : {}),
+    ...(manualParentPinId ? { manualParentPinId } : {}),
+  }));
   // A path's colour goes with it: it is which LineStyle the placemark points at,
   // not a way of drawing it here.
-  const wirePaths = paths.map(({ name, points, color, sourceFolder }) => ({
+  const wirePaths = paths.map(({ name, points, color, sourceFolder, container, visible, placed, manualPlacement, manualParentPinId }) => ({
     name,
     points,
     color,
     sourceFolder,
+    container,
+    visible,
+    placed: placed === true,
+    ...(manualPlacement ? { manualPlacement: true } : {}),
+    ...(manualParentPinId ? { manualParentPinId } : {}),
   }));
-  const wireCameras = cameras.map(({ name, lat, lon, sourceFolder }) => ({
+  const wireCameras = cameras.map(({ name, lat, lon, sourceFolder, container, visible, placed, manualPlacement, manualParentPinId }) => ({
     name,
     lat,
     lon,
     sourceFolder,
+    container,
+    visible,
+    placed: placed === true,
+    ...(manualPlacement ? { manualPlacement: true } : {}),
+    ...(manualParentPinId ? { manualParentPinId } : {}),
   }));
   // An icon's shape and colour both go with it: together they are which
   // IconStyle the exported placemark points at.
-  const wireIcons = icons.map(({ name, lat, lon, shape, color, sourceFolder }) => ({
+  const wireIcons = icons.map(({ name, lat, lon, shape, color, sourceFolder, container, visible, manualPlacement, manualParentPinId }) => ({
     name,
     lat,
     lon,
     shape,
     color,
+    ...(manualPlacement ? { manualPlacement: true } : {}),
+    ...(manualParentPinId ? { manualParentPinId } : {}),
     sourceFolder,
+    container,
+    visible,
   }));
   // A measurement is a note an analyst took, not part of the map, and the
   // backend has never had a field for it — so it was already being sent only to
@@ -147,6 +170,13 @@ export async function generateKmz(
       paths: wirePaths,
       cameras: wireCameras,
       icons: wireIcons,
+      nodes,
+      // What to call the app's own TMC, ATR and OTHER folders in the file.
+      // Resolved here rather than on the backend because they are worked out
+      // over the whole document — the same reason the pin names are frozen
+      // above — and an export of one folder would otherwise name it from the
+      // handful of pins inside it.
+      studyFolders,
       region,
       fileName,
       exportFormat: format,
@@ -201,9 +231,15 @@ export async function saveMyPlaces(document: MyPlacesDocument): Promise<void> {
     // The measurement goes for the reason it goes on generate: it is a note
     // against a pricing map that both ends can move away from, retaken from
     // the pin's own card, and not something to hand back a fortnight later.
+    // `visible` goes too: it is what an upload said on the way in, and the
+    // panel's checkboxes — not saved here — are the truth from then on.
     body: JSON.stringify({
       ...document,
-      pins: document.pins.map(({ pricingDistance: _measured, ...pin }) => pin),
+      pins: document.pins.map(({ pricingDistance: _measured, visible: _shown, ...pin }) => pin),
+      polygons: document.polygons.map(({ visible: _shown, ...item }) => item),
+      paths: document.paths.map(({ visible: _shown, ...item }) => item),
+      cameras: document.cameras.map(({ visible: _shown, ...item }) => item),
+      icons: document.icons.map(({ visible: _shown, ...item }) => item),
     }),
   });
   if (!response.ok) await fail(response);

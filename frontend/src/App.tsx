@@ -22,6 +22,7 @@ import {
   withPins,
   withPolygons,
   withRoutes,
+  withStudyFolders,
   type CommitOptions,
   type DocMutation,
   type MapDoc,
@@ -33,13 +34,18 @@ import {
   buildAppNames,
   buildNames,
   countByType,
+  exportFileName,
   pad,
+  safeFileStem,
   seqInName,
+  studyFolderNames,
   visibleSeq,
   withCustomId,
+  withStudyFolderName,
 } from "./naming";
 import {
   isPricingDistanceStale,
+  measuredRouteLine,
   measurePricingDistance,
   STALE_AFTER_METRES,
   straightLineMetres,
@@ -74,11 +80,15 @@ import {
   shiftSeqsFrom,
 } from "./pinOrder";
 import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./panelOrder";
+import { newStudyArea, settleStudyAreas } from "./studyArea";
 import type {
   AppConfig,
   CsvRow,
   CurrentUser,
+  Exported,
   ExportFormat,
+  ExportNode,
+  ExportRequest,
   LatLon,
   MapCamera,
   MapIcon,
@@ -110,6 +120,7 @@ import {
   preferAppNameForClassifiedImport,
   retypePin,
   TYPE_LABELS,
+  withAtrColor,
   withCameraClientId,
   withIconClientId,
   withClientId,
@@ -117,6 +128,7 @@ import {
   withPolygonClientId,
 } from "./types";
 import {
+  ancestorsOf,
   BASE_LAYER,
   DEFAULT_LAYERS,
   expandTo,
@@ -130,26 +142,38 @@ import type { LayerNode, LayerState } from "./layers";
 import {
   canFileRow,
   clearTemporary,
-  containerItems,
-  containerRowId,
+  containerOfRow,
   describeContents,
+  describeDestination,
   describeFile,
+  exportOrder,
   exportScopes,
   fileIdFromNode,
-  fileRowInto,
+  fileItemsInto,
+  movePlaceRow,
+  parseNode,
+  placeArrangementId,
+  placeKindId,
   folderContents,
   folderPlacement,
   hasTemporary,
   hiddenItemIds,
+  isArrangedRow,
   isFolderKeyOf,
   isPlaceKeyOf,
+  itemContainer,
+  itemOwners,
+  entriesUnder,
   loadTemporary,
+  newItemDestination,
   newPlaceId,
   NEW_FOLDER_NAME,
+  placementIn,
   placeFileId,
   placeFolderId,
   placeFolderOfNode,
   placeGroupOfNode,
+  placeItemId,
   placeItemNodeId,
   placeItemOfNode,
   placesTree,
@@ -158,8 +182,10 @@ import {
   PLACE_ROOT,
   saveTemporary,
   scopeContents,
+  studyFolderOfNode,
 } from "./places";
 import type { PlaceContainer, PlaceDoc, PlaceFile, PlaceFolder, PlaceKind } from "./places";
+import { flatDistance } from "./geometry";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { DirectionsPanel } from "./components/DirectionsPanel";
 import { LayersPanel } from "./components/LayersPanel";
@@ -739,6 +765,23 @@ export function withoutItems(doc: MapDoc, ids: ReadonlySet<string>): MapDoc {
   return next;
 }
 
+/**
+ * The document with these items marked as filed by hand — see
+ * `Pin.placed`. Routes and icons pair with nothing, so only the four kinds
+ * the arrangement pairs are touched; an id that is none of them is left
+ * alone. Hands the same document back when nothing changed.
+ */
+export function withPlaced(doc: MapDoc, ids: ReadonlySet<string>): MapDoc {
+  const mark = <T extends { id: string; placed?: boolean }>(items: T[]): T[] =>
+    items.some((item) => ids.has(item.id) && !item.placed)
+      ? items.map((item) => (ids.has(item.id) && !item.placed ? { ...item, placed: true } : item))
+      : items;
+  let next = withPins(doc, mark(doc.pins));
+  next = withPolygons(next, mark(next.polygons));
+  next = withPaths(next, mark(next.paths));
+  return withCameras(next, mark(next.cameras));
+}
+
 /** How far a dot has to actually move before its route is worth driving again.
  *  Under this a "drag" is a slip on the way to a click, and re-driving would
  *  spend a request swapping the line for the same line. */
@@ -754,14 +797,6 @@ const MIN_REROUTE_METRES = 2;
  * number which is briefly wrong is only briefly wrong.
  */
 const REMEASURE_SETTLE_MS = 700;
-
-/** Metres between two points, treating the map as a plane — exact enough over
- *  the few hundred metres between a camera and the pin it was placed at. */
-function flatDistance(a: LatLon, b: LatLon): number {
-  const latScale = 111_320;
-  const lonScale = Math.cos(((a.lat + b.lat) / 2) * (Math.PI / 180)) * latScale;
-  return Math.hypot((b.lon - a.lon) * lonScale, (b.lat - a.lat) * latScale);
-}
 
 /**
  * The pin nearest this point that carries a number, and so can own a camera —
@@ -883,14 +918,41 @@ export default function App() {
   // held last time — files and contents together, since a file row restored
   // without its contents is a folder over nothing — and My Places is added to
   // it once the server has answered (see below).
-  const { doc, commit, updateQuietly, undo, redo, undoLabel, redoLabel } = useMapHistory({
+  const {
+    doc,
+    commit: commitEdit,
+    updateQuietly: applyQuietly,
+    undo,
+    redo,
+    undoLabel,
+    redoLabel,
+  } = useMapHistory({
     ...EMPTY_DOC,
     ...restoredTemporary.contents,
     files: restoredTemporary.files,
     folders: restoredTemporary.folders,
     looseTemporary: restoredTemporary.looseTemporary,
-    temporaryFolderNames: restoredTemporary.folderNames,
   });
+  /**
+   * Every edit, labelled or quiet, settles the TMC study areas against what
+   * it did to the pins before it lands: a square follows the pin it is linked
+   * to when the pin is dragged, and goes when the pin is retyped or deleted
+   * (see studyArea.settleStudyAreas). Done here, over the one door every edit
+   * goes through, rather than in each handler that moves or removes a pin —
+   * there are several, and one that forgot would leave a square standing over
+   * nothing. Inside the edit, so it is part of the same undo step: taking a
+   * drag back puts the square back where it was too. Undo and redo restore
+   * snapshots and run no edit, so nothing here runs for them.
+   */
+  const commit = useCallback(
+    (label: string, mutate: DocMutation, options?: CommitOptions) =>
+      commitEdit(label, (d) => settleStudyAreas(d, mutate(d)), options),
+    [commitEdit],
+  );
+  const updateQuietly = useCallback(
+    (mutate: DocMutation) => applyQuietly((d) => settleStudyAreas(d, mutate(d))),
+    [applyQuietly],
+  );
   const { pins, polygons, paths, cameras, icons, routes, region } = doc;
   // What is picked out on the map, and so what Delete/Backspace acts on. Only
   // ever one of the three at a time — clicking any of them drops the others —
@@ -1013,6 +1075,27 @@ export default function App() {
   // The document is handed over as the shelf — where everything is filed —
   // since it carries exactly those fields; see places.PlaceShelf.
   const hiddenIds = useMemo(() => hiddenItemIds(doc, placeDoc, placeVis), [doc, placeDoc, placeVis]);
+  /**
+   * The drive behind the picked pin's mileage, for the map to draw — or null.
+   *
+   * The picked pin's and nobody else's: a project with a dozen measured pins
+   * is a dozen drives, and drawing them all would bury the map under the one
+   * thing that is not content. It goes with the reading in every direction —
+   * a new reading, a re-measurement after a drag, a clear, an undo, the pin
+   * deleted or hidden — because it is derived from the reading and nothing
+   * else. Memoized on the reading rather than on the pin, so the line stands
+   * still while the pin is renamed around it, and redraws when the reading
+   * changes, the pin goes stale, or the row is hidden.
+   */
+  const measuredPin = pins.find((p) => p.id === selectedPinId);
+  const measuredReading = measuredPin?.pricingDistance;
+  const measuredStale = measuredPin !== undefined && isPricingDistanceStale(measuredPin);
+  const measuredHidden = measuredPin !== undefined && hiddenIds.has(measuredPin.id);
+  const measuredRoute = useMemo(
+    () =>
+      measuredReading && !measuredHidden ? measuredRouteLine(measuredReading, measuredStale) : null,
+    [measuredReading, measuredStale, measuredHidden],
+  );
   const collapsePlaceGroup = (id: string) =>
     setCollapsedPlaces((was) => {
       const next = new Set(was);
@@ -1099,6 +1182,23 @@ export default function App() {
     if (!placeSelectedId) return;
     setCollapsedPlaces((was) => expandTo(placesRowsRef.current, placeSelectedId, was));
   }, [placeSelectedId]);
+  /**
+   * Where new work goes — Earth's rule: into the folder you have picked.
+   *
+   * Everything made from here on — a pin dropped, an area or path drawn, a
+   * camera or icon placed, a measurement saved, a file uploaded — is filed
+   * here the moment it is made, in the same step: the picked folder, the top
+   * of the picked heading, or, with nothing picked, the top of Temporary
+   * Places, which is where Earth Pro puts a new placemark and which keeps
+   * nothing until it is dragged onto My Places. See places.newItemDestination
+   * for how a picked item, group or file is read. The pick survives the tools
+   * being armed (a folder is not the map's to drop, see above), so a folder
+   * picked once is where a whole afternoon's pins land.
+   */
+  const newItemsGoTo: PlaceContainer = useMemo(
+    () => newItemDestination(placesRows, doc, placesPick),
+    [placesRows, doc, placesPick],
+  );
   // Deletes whatever row is picked in the Places panel. Filled in below, once
   // the deletes it dispatches to exist; reached through a ref so the key
   // handler can sit above the early return on config.
@@ -1378,7 +1478,9 @@ export default function App() {
             ...d,
             // Ids are stored, but a row written before they were will have
             // none — and a marker with no id can be neither keyed nor picked.
-            pins: [...d.pins, ...restored.pins.map(withRestoredId)],
+            // The server settles an ATR color a row written before colors
+            // existed lacks; settled here too, for an older server mid-deploy.
+            pins: [...d.pins, ...restored.pins.map((pin) => withAtrColor(withRestoredId(pin)))],
             polygons: [...d.polygons, ...restored.polygons.map(withRestoredId)],
             paths: [...d.paths, ...restored.paths.map(withRestoredId)],
             cameras: [...d.cameras, ...restored.cameras.map(withRestoredId)],
@@ -1390,9 +1492,6 @@ export default function App() {
               ...d.files,
               ...restored.files.map((file) => ({ ...file, home: "mine" as const })),
             ],
-            // The loose groups' names are My Places' own: nothing under
-            // Temporary Places is loose, so there is nothing here to keep.
-            folderNames: restored.folderNames,
             // The kept folders, beside whatever Temporary Places restored. A
             // folder written before folders held items holds none.
             folders: [
@@ -1404,6 +1503,12 @@ export default function App() {
               })),
             ],
             region: restored.region || d.region,
+            // The names the analyst gave the study folders. A document-level
+            // setting, so the kept one wins over whatever this browser's
+            // Temporary cache started the session with — there is only one
+            // ATR folder to name, and this is the copy that followed them
+            // from the last machine they sat at.
+            studyFolders: { ...d.studyFolders, ...(restored.studyFolders ?? {}) },
           }));
           setPanelOpen(restored.pins.length > 0);
         }
@@ -1442,10 +1547,11 @@ export default function App() {
         ...kept,
         region,
         files: doc.files.filter((file) => file.home === "mine"),
-        // A kept file's folder names ride on the file; these are the loose
-        // groups', which have nowhere else to ride.
-        folderNames: doc.folderNames,
         folders: doc.folders.filter((folder) => folder.home === "mine"),
+        // Not scoped to My Places, unlike everything above it: the study
+        // folder names belong to the document rather than to either heading,
+        // and this is the only place they are kept.
+        studyFolders: doc.studyFolders,
       }).catch((err) => {
         // Said, not swallowed: an analyst who thinks their work is saved and is
         // wrong finds out at the next sign-in, which is far too late.
@@ -1937,14 +2043,6 @@ export default function App() {
     if (!pathMode) armMode("path");
   };
 
-  const knownTemplates = useMemo(() => {
-    if (!config) return new Set<string>();
-    return new Set([
-      config.defaultFilenameTemplate,
-      ...config.regions.map((r) => r.filenameTemplate),
-    ]);
-  }, [config]);
-
   const getMap = useCallback(() => mapInstanceRef.current, []);
   const handleMapReady = useCallback((map: google.maps.Map) => {
     mapInstanceRef.current = map;
@@ -2241,6 +2339,33 @@ export default function App() {
       (d) => {
         const next = mutate(d);
         return withCameras(next, followPinNumbers(next.pins, next.cameras));
+      },
+      options,
+    );
+  };
+
+  /**
+   * A step that makes something — a pin, an area, a camera, an icon — with
+   * the new thing filed where new work goes (see newItemsGoTo), in the same
+   * step: one undo takes the item and its filing away together, and the
+   * folder it went into stays. `ids` names what `mutate` adds. Nothing is
+   * filed when the edit changed nothing, since there is then nothing to file.
+   *
+   * Made with a row picked, the thing is *placed*: the analyst chose where it
+   * goes, so the arrangement keeps it there rather than sending it after a
+   * pin in some other folder (see arrangement.ts). Made with nothing picked
+   * it is free to follow its pin anywhere under its heading.
+   */
+  const commitNew = (label: string, ids: string[], mutate: DocMutation, options?: CommitOptions) => {
+    const into = newItemsGoTo;
+    const placed = placesPick !== null;
+    commit(
+      label,
+      (d) => {
+        const next = mutate(d);
+        if (next === d) return d;
+        const filed = fileItemsInto(next, into, ids);
+        return placed ? withPlaced(filed, new Set(ids)) : filed;
       },
       options,
     );
@@ -2570,7 +2695,9 @@ export default function App() {
   //
   // Dragging a route's ATR pin is also how that pin stops following the route:
   // the flag goes on in the same commit, so undoing the drag hands the pin back
-  // to the middle of the line as well as to where it stood.
+  // to the middle of the line as well as to where it stood. A TMC pin's study
+  // area travels with the pin by the same offset, in the same step — that is
+  // the settling every edit goes through (see `commit`), not this one's doing.
   const moveMarker = (id: string, lat: number, lon: number) => {
     commit(
       `moving ${pinName(id)}`,
@@ -2674,11 +2801,47 @@ export default function App() {
     });
   }
 
-  // Parity with v3 updatePinType(): switching type resets the speed flag, and
+  /**
+   * A new pin's study area: the square that goes with every TMC pin the app
+   * makes, built beside the pin so the two are committed — and filed, and
+   * undone — as one. Every new pin starts as TMC, which is why there is no
+   * type to check here; a pin that arrives from a file is the exception, and
+   * never comes this way (see openPlaceFiles).
+   */
+  const studyAreaFor = (pin: Pin) => newStudyArea(pin, config.studyAreaSideMeters);
+
+  /**
+   * The document with a fresh study area round this pin — a pin that has
+   * just become TMC — filed where the pin is filed, so the square sits in the
+   * pin's folder as one made with the pin would. `squareId` is drawn by the
+   * caller, outside the step: a step's edit has to be pure to be replayable.
+   */
+  const withStudyAreaFor = (d: MapDoc, pin: Pin, squareId: string): MapDoc => {
+    const square = newStudyArea(pin, config.studyAreaSideMeters, squareId);
+    return fileItemsInto(
+      withPolygons(d, [...d.polygons, square]),
+      itemContainer(d, pin.id),
+      [square.id],
+    );
+  };
+
+  // Parity with v3 updatePinType(): switching type resets the ATR color, and
   // the label / duration fields follow the new study instead of lingering. The
   // pin also joins the end of its new type's numbering and the list re-sorts.
+  //
+  // A pin becoming TMC gains a fresh, default-size study area centred on where
+  // it stands now, in the same step — whatever became of any square it had
+  // before. A pin leaving TMC loses its square in the same step, resized or
+  // not; that side is the settling every edit goes through (see `commit`), so
+  // it is not written out here. Only a pin that *was not* TMC gains a square:
+  // a TMC pin retyped to TMC keeps the square it has, or the absence of one
+  // the analyst deleted.
   const changePinType = (id: string, type: PinType) => {
+    // Drawn out here, where the edit is not: a step's edit has to be pure to
+    // be replayable, and the id is random.
+    const squareId = newId();
     commitPins(`retyping ${pinName(id)} to ${TYPE_LABELS[type]}`, (d) => {
+      const wasTmc = d.pins.find((p) => p.id === id)?.type === "TMC";
       const seq = nextSeq(d.pins.filter((p) => p.id !== id), type);
       const retyped = d.pins.map((p) =>
         p.id === id
@@ -2689,7 +2852,10 @@ export default function App() {
       const mapped = retyped.map((p, index) =>
         p.id === id ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
       );
-      return { ...d, pins: commitNumbers(mapped) };
+      const next = { ...d, pins: commitNumbers(mapped) };
+      if (type !== "TMC" || wasTmc) return next;
+      const pin = next.pins.find((p) => p.id === id);
+      return pin ? withStudyAreaFor(next, pin, squareId) : next;
     });
   };
 
@@ -2708,6 +2874,10 @@ export default function App() {
     // leaves the other two at the thirds. A route down to no stops at all keeps
     // its dots and its line: it stays the working drawing it always was, and
     // now exports nothing.
+    //
+    // A TMC pin's study area goes with it, in the same step — the settling
+    // every edit goes through (see `commit`) takes it, here and in every other
+    // edit that removes a pin.
     commitPins(`deleting ${pinName(id)}`, (d) => {
       const gone = d.pins.find((p) => p.id === id);
       if (!gone) return d;
@@ -2815,12 +2985,16 @@ export default function App() {
 
   // A picked search result drops a pin straight away — no confirm step. The
   // new marker is a normal draggable pin, so its position can be nudged after.
-  // The map then flies to it so the user can see exactly where it landed.
+  // The map then flies to it so the user can see exactly where it landed. It
+  // is filed where new work goes, like a pin dropped by hand — see commitNew —
+  // and its study area lands with it, in the same step.
   const addPlace = (place: PendingPlace) => {
     const pin = newPin(place.lat, place.lon, place.name, config.defaultOtherKey);
-    commit(`adding “${place.name}”`, (d) => ({
+    const square = studyAreaFor(pin);
+    commitNew(`adding “${place.name}”`, [pin.id, square.id], (d) => ({
       ...d,
       pins: [...d.pins, { ...pin, seq: nextSeq(d.pins, pin.type) }],
+      polygons: [...d.polygons, square],
     }));
     setSearchClearSignal((n) => n + 1);
     setPanelOpen(true);
@@ -2832,13 +3006,19 @@ export default function App() {
   // once it resolves — but only if the user hasn't renamed the pin meanwhile.
   // Placing one pin ends drop mode; the map's onMapClick does the disarming,
   // since Street View's "pin this spot" shares this and is not a mode at all.
+  // The pin lands in the picked folder, or in Temporary Places with nothing
+  // picked — Earth's rule, see newItemsGoTo — and the filing is part of the
+  // same step, so one undo takes the pin away and leaves the folder standing.
+  // Its study area is part of that step too: one undo takes both away.
   const dropPinAt = (lat: number, lon: number) => {
     if (mapsStatus !== "ready") return;
     const fallback = `Dropped pin (${lat.toFixed(5)}, ${lon.toFixed(5)})`;
     const pin = newPin(lat, lon, fallback, config.defaultOtherKey);
-    commit("dropping a pin", (d) => ({
+    const square = studyAreaFor(pin);
+    commitNew("dropping a pin", [pin.id, square.id], (d) => ({
       ...d,
       pins: [...d.pins, { ...pin, seq: nextSeq(d.pins, pin.type) }],
+      polygons: [...d.polygons, square],
     }));
     setPanelOpen(true);
     focusPin(pin.id);
@@ -2879,11 +3059,16 @@ export default function App() {
   // A finished drawing becomes a stored, editable area, under the name Google
   // Earth gives one drawn in its own editor — which is what the export writes,
   // so the app calls an area what the client will see it called.
+  // Filed where new work goes, as a dropped pin is — and so is a measurement
+  // the ruler saves, which arrives here as an ordinary area.
   const addPolygon = (ring: LatLon[]) => {
     // Built out here rather than inside the commit: the id comes from a random
     // uuid, and a step's edit has to be pure to be replayable.
     const polygon = newPolygon(ring, POLYGON_NAME);
-    commit(`drawing ${polygon.name}`, (d) => ({ ...d, polygons: [...d.polygons, polygon] }));
+    commitNew(`drawing ${polygon.name}`, [polygon.id], (d) => ({
+      ...d,
+      polygons: [...d.polygons, polygon],
+    }));
   };
 
   // An edit on the map (corner dragged, mid-edge handle added, vertex removed).
@@ -2921,7 +3106,7 @@ export default function App() {
   // Earth calls one drawn in its own editor, and what the export writes.
   const addPath = (points: LatLon[]) => {
     const path = newPath(points, PATH_NAME, pathColor);
-    commit(`drawing ${path.name}`, (d) => ({ ...d, paths: [...d.paths, path] }));
+    commitNew(`drawing ${path.name}`, [path.id], (d) => ({ ...d, paths: [...d.paths, path] }));
   };
 
   const updatePath = (id: string, points: LatLon[]) => {
@@ -3014,6 +3199,11 @@ export default function App() {
    * listing its counters in order — what a route counts has to read down the
    * card — and it is why the pin is put into the list beside the ones it belongs
    * with rather than at the bottom of it.
+   *
+   * In the Places panel it is filed with its route — in the file the route
+   * list brought, wherever that has been dragged to — rather than where other
+   * new work goes: a counter belongs to the road it counts, and closing or
+   * keeping the route list has to take every one of its pins along.
    */
   const addRoutePin = (routeId: string) => {
     const route = routes.find((r) => r.id === routeId);
@@ -3031,10 +3221,11 @@ export default function App() {
       pins.splice(routeInsertIndex(pins, current), 0, { ...pin, seq });
       // reshapeRoute is what actually places it: the new stop has no position
       // of its own until the route divides its line by the new count.
-      return reshapeRoute({ ...d, pins }, routeId, (r) => ({
+      const placed = reshapeRoute({ ...d, pins }, routeId, (r) => ({
         ...r,
         stops: [...r.stops, { pinId: pin.id, moved: false }],
       }));
+      return fileItemsInto(placed, itemContainer(d, routeId), [pin.id]);
     });
     setPanelOpen(true);
     focusPin(pin.id);
@@ -3050,7 +3241,12 @@ export default function App() {
     // be replayable — the id comes from a random uuid.
     const placed = cameraFor({ lat, lon }, pins, names, cameras);
     const camera = newCamera(lat, lon, placed.name, placed.pinId);
-    commit(`adding ${camera.name}`, (d) => ({ ...d, cameras: [...d.cameras, camera] }));
+    // Filed where new work goes — the picked folder, else Temporary Places —
+    // in the same step, like a dropped pin. See commitNew.
+    commitNew(`adding ${camera.name}`, [camera.id], (d) => ({
+      ...d,
+      cameras: [...d.cameras, camera],
+    }));
     // The drawer opens on the way in, as it does for a dropped pin: the number
     // the camera was just given is what files it under a pin on export, and the
     // list is where that can be read and changed.
@@ -3142,7 +3338,8 @@ export default function App() {
     // Built out here rather than inside the commit, which has to stay pure to be
     // replayable — the id comes from a random uuid.
     const placed = newIcon(lat, lon, nextIconName(armedShape.label, icons), armedShape.key, armedColor);
-    commit(`adding ${placed.name}`, (d) => ({ ...d, icons: [...d.icons, placed] }));
+    // Filed where new work goes, in the same step, like a dropped pin.
+    commitNew(`adding ${placed.name}`, [placed.id], (d) => ({ ...d, icons: [...d.icons, placed] }));
     // The drawer opens the way it does for a dropped pin or camera: the name is
     // what tells one icon from another once the file is open in Google Earth,
     // and the list is where it can be read and changed.
@@ -3414,6 +3611,9 @@ export default function App() {
       message: `Set the ${count} selected pin${plural} to ${label}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
       confirmLabel: `Set to ${label}`,
       onConfirm: () => {
+        // A square for every pin that becomes TMC here, ids drawn outside
+        // the step as a single retype draws its one — see changePinType.
+        const squareIds = new Map([...targetIds].map((id) => [id, newId()]));
         commitPins(`setting ${count} pin${plural} to ${label}`, (d) => {
           // Like a single type change: append the retyped pins to the end of the
           // target type's numbering and leave every other pin's number untouched.
@@ -3422,6 +3622,7 @@ export default function App() {
               p.type === type && !targetIds.has(p.id) ? Math.max(m, p.seq ?? 0) : m,
             0,
           );
+          const wasTmc = new Set(d.pins.filter((p) => p.type === "TMC").map((p) => p.id));
           const retyped = d.pins.map((p) => {
             if (!targetIds.has(p.id)) return p;
             counter += 1;
@@ -3437,7 +3638,13 @@ export default function App() {
           const mapped = retyped.map((p, index) =>
             targetIds.has(p.id) ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
           );
-          return { ...d, pins: commitNumbers(mapped) };
+          let next: MapDoc = { ...d, pins: commitNumbers(mapped) };
+          if (type !== "TMC") return next; // leaving TMC: the settling drops the squares
+          for (const pin of next.pins) {
+            if (!targetIds.has(pin.id) || wasTmc.has(pin.id)) continue;
+            next = withStudyAreaFor(next, pin, squareIds.get(pin.id)!);
+          }
+          return next;
         });
         setSelectedPinIds(new Set());
         toast("success", `${count} pin${plural} set to ${label}.`);
@@ -3483,19 +3690,18 @@ export default function App() {
   // ── Region / filename ───────────────────────────────────────────────
   const changeRegion = (key: string) => {
     const next = config.regions.find((r) => r.key === key);
-    // v3 parity: switching region resets every pin's count-type selection,
-    // and swaps the filename template only if the user hasn't customized it.
-    // The reset is why the region travels with the pins in the undo document:
-    // walking the count types back without it would leave the list holding one
-    // region's settings while the panel names another.
-    commit(`switching to ${next?.label ?? key}`, (d) => ({
-      ...d,
-      pins: d.pins.map((p) => ({ ...p, atrSubtypeSelect: "" })),
-      region: key,
-    }));
-    setFileName((prev) =>
-      knownTemplates.has(prev) && next ? next.filenameTemplate : prev,
-    );
+    // Nothing about the pins is touched. Switching region used to wipe every
+    // ATR pin's count type, because each region offered a list of its own and a
+    // selection made under one was not a selection the next one had. The study
+    // options are the same four everywhere now (DEV-355), so a change of region
+    // has nothing to invalidate: what an analyst ticked stays ticked.
+    //
+    // The output filename is left alone for the same reason. Regions used to
+    // swap in a template of their own here, which meant a half-typed name could
+    // vanish on a change of region and an analyst met a different convention in
+    // each one. There is one template now (DEV-354), so there is nothing to
+    // swap: what is in the field is the analyst's, and it stays.
+    commit(`switching to ${next?.label ?? key}`, (d) => ({ ...d, region: key }));
   };
 
   // ── Places: uploading, keeping, and letting go ──────────────────────
@@ -3518,13 +3724,46 @@ export default function App() {
   };
 
   /**
-   * Upload files into Temporary Places.
+   * What the sidebar says about where an upload was filed, and what that
+   * means for keeping it.
+   *
+   * A file opened with nothing picked lands at the top of Temporary Places,
+   * and the line says what to do about that, as it always has. One filed into
+   * a folder is told so by name, since the row went somewhere the analyst may
+   * not be looking; and one filed under My Places — the heading or a folder
+   * in it — is kept the moment it lands, which is the analyst's explicit
+   * choice and worth saying, because nothing on screen shows it. `subject`
+   * is how the line refers to the file — "it" after a sentence that has just
+   * named it, or the file's name where nothing has.
+   */
+  const whereItLanded = (into: PlaceContainer, subject = "it"): string => {
+    const { home, parentId } = placementIn(doc, into);
+    const name = describeDestination(doc, into);
+    if (home === "mine") {
+      return parentId === null
+        ? "Kept in My Places — it will be here when you sign in again."
+        : `Filed under ${name} and kept — it will be here when you sign in again.`;
+    }
+    return parentId === null
+      ? `Drag ${subject} onto My Places to keep it.`
+      : `Filed under ${name}. Drag ${subject} onto My Places to keep it.`;
+  };
+
+  /**
+   * Upload files into the Places panel.
    *
    * Their contents go into the document like anything else — Temporary Places
    * is not a reference layer, and in Google Earth its contents are as editable
    * and as exportable as My Places'. What the file gets is a *row*: a folder
    * over the ids it brought, so the panel can group them, hide them, export
    * them, and follow them into My Places when the row is dragged there.
+   *
+   * The row goes where new work goes (see newItemsGoTo): the picked folder,
+   * the picked heading, or the top of Temporary Places with nothing picked —
+   * Earth's File ▸ Open. A file filed under My Places is kept as it lands.
+   * Where it goes is settled inside the step, against the document as it
+   * stands then, since a folder picked when the upload began may be gone by
+   * the time the parse comes back — see places.placementIn.
    *
    * Nothing is replaced. That is what retires the old "Replace what's on the
    * map?" question: a second file is a second row, not a decision about the
@@ -3538,6 +3777,9 @@ export default function App() {
    */
   const openPlaceFiles = async (picked: File[]) => {
     if (placesBusy) return;
+    // Read once, as the upload is asked for: the folder picked then is the
+    // one the analyst meant, whatever they click on while the parse runs.
+    const into = newItemsGoTo;
     setPlacesBusy(true);
     try {
       for (const file of picked) {
@@ -3569,18 +3811,23 @@ export default function App() {
             ...newCameras.map((item) => item.id),
             ...newIcons.map((item) => item.id),
           ];
+          // Built out here rather than inside the commit, which has to stay
+          // pure to be replayable — the id comes from a random uuid, and the
+          // clock moves. Where it is filed is the one part settled inside.
           const opened: PlaceFile = {
             id: newPlaceId(),
             name: file.name,
             openedAt: Date.now(),
-            home: "temporary",
+            ...placementIn(doc, into),
             items,
           };
           if (items.length === 0) {
             // Still a row: the file opened, it simply holds nothing this map
             // can draw. Dropping it silently would look exactly like an upload
             // that failed, and would leave nothing to close.
-            commit(`opening ${file.name}`, (d) => withFiles(d, [...d.files, opened]));
+            commit(`opening ${file.name}`, (d) =>
+              withFiles(d, [...d.files, { ...opened, ...placementIn(d, into) }]),
+            );
             setUploadState({
               loaded: false,
               busy: false,
@@ -3592,6 +3839,9 @@ export default function App() {
           }
           // The row and what it brought, in one step: undoing the open takes
           // the folder away with its contents rather than leaving it empty.
+          // No study area is made for a pin that arrives this way, TMC or not:
+          // an older export already carries its squares as polygons, and they
+          // are in `newPolygons` — a fresh one per pin would double them.
           commit(`opening ${file.name}`, (d) => ({
             ...d,
             pins: [...d.pins, ...numberOnto(d.pins, newPins)],
@@ -3599,8 +3849,26 @@ export default function App() {
             paths: [...d.paths, ...newPaths],
             cameras: [...d.cameras, ...newCameras],
             icons: [...d.icons, ...newIcons],
-            files: [...d.files, opened],
+            files: [...d.files, { ...opened, ...placementIn(d, into) }],
           }));
+          // What the file said was unticked opens unticked, as it would in
+          // Google Earth — a row per hidden placemark, against the file's
+          // own row ids. Not a step: it is how the file arrived, not an edit.
+          const inFile: PlaceContainer = { type: "file", id: opened.id };
+          const unticked = Object.fromEntries(
+            (
+              [
+                ["pins", newPins],
+                ["polygons", newPolygons],
+                ["paths", newPaths],
+                ["cameras", newCameras],
+                ["icons", newIcons],
+              ] as const
+            ).flatMap(([kind, list]) =>
+              list.filter((item) => item.visible === false).map((item) => [placeItemId(inFile, kind, item.id), false]),
+            ),
+          );
+          if (Object.keys(unticked).length > 0) setPlaceVis((was) => ({ ...was, ...unticked }));
           setFitItemIds(items);
           setFitItemsSignal((n) => n + 1);
           if (newPins.length > 0) setPanelOpen(true);
@@ -3619,7 +3887,7 @@ export default function App() {
             // Says where it went and what to do next. "Opened" is the word the
             // panel uses too, so the sidebar line and the row it produced read
             // as the same event.
-            message: `✓ Opened ${file.name} — ${held}. Drag it onto My Places to keep it.`,
+            message: `✓ Opened ${file.name} — ${held}. ${whereItLanded(into)}`,
           });
           toast("success", `Opened ${file.name} — ${held}.`);
           if (result.skipped > 0) {
@@ -3669,28 +3937,41 @@ export default function App() {
    * knows nothing of the checkboxes — finds the pin still hidden there too.
    */
   const dropPlaceRow = (draggedId: string, targetId: string) => {
-    const next = fileRowInto(doc, draggedId, targetId);
+    const next = movePlaceRow(doc, placesRows, draggedId, targetId);
     if (next === doc) return;
     const dragged = findNode(placesRows, draggedId);
     const target = findNode(placesRows, targetId);
     if (!dragged || !target) return;
     const homeBefore = rowHome(doc, draggedId);
-    const homeAfter = rowHome(next, draggedId);
+    const homeAfter = rowHome(next, targetId);
 
     commit(`moving ${dragged.label} to ${target.label}`, (d) => {
-      const moved = fileRowInto(d, draggedId, targetId);
-      return moved === d ? d : { ...d, files: moved.files, folders: moved.folders, looseTemporary: moved.looseTemporary };
+      return movePlaceRow(d, placesRows, draggedId, targetId);
     });
 
     // Where the row is now, by its new id, opened up to and picked — a move
     // that landed out of sight, inside a rolled-up folder, is a move nobody
     // can see happened.
     const item = placeItemOfNode(draggedId);
-    const rowId = item ? placeItemNodeId(next, item.kind, item.id) : draggedId;
-    if (item && rowId !== draggedId && placeVis[draggedId] === false) {
-      setPlaceVis((was) => ({ ...was, [rowId]: false }));
-    }
-    const nextRows = placesTree(next, placeDoc, PLACE_TREE_ICONS);
+    const parsed = parseNode(draggedId);
+    const destination = containerOfRow(targetId) ?? itemContainer(next, placeItemOfNode(targetId)!.id);
+    const rowId = item ? placeItemNodeId(next, item.kind, item.id)
+      : parsed?.type === "arrangement" ? placeArrangementId(destination, parsed.role, parsed.path)
+      : parsed?.type === "group" ? placeKindId(destination, parsed.kind)
+      : draggedId;
+    const visibility: LayerState = {};
+    const carryVisibility = (node: LayerNode) => {
+      const movedItem = placeItemOfNode(node.id);
+      if (movedItem && placeVis[node.id] !== undefined) {
+        visibility[placeItemNodeId(next, movedItem.kind, movedItem.id)] = placeVis[node.id];
+      }
+      node.children?.forEach(carryVisibility);
+    };
+    // A camera move can also anchor a path left behind to its displayed pin,
+    // changing that path's stored container and row id. Carry those checkboxes too.
+    placesRows.forEach(carryVisibility);
+    if (Object.keys(visibility).length > 0) setPlaceVis((was) => ({ ...was, ...visibility }));
+    const nextRows = placesTree(next, next, PLACE_TREE_ICONS);
     setCollapsedPlaces((was) => expandTo(nextRows, rowId, was));
     setPlacesPick(rowId);
 
@@ -3716,10 +3997,20 @@ export default function App() {
    * one (its line is unclickable scaffolding), so its card is what a click
    * reaches. A folder or a file is picked in the panel alone, and takes the
    * map's pick away with it — one thing is picked at a time, wherever it is.
+   *
+   * The picked folder, heading, file or group clicked again is let go of, the
+   * way Esc lets go of it: a picked folder is where new work lands (see
+   * newItemsGoTo), and the click that chose it is the natural way to choose
+   * nothing again. An item's row is not toggled — the map's pick leads there,
+   * and a second click on a pin's row is asking for its card again.
    */
   const pickPlaceRow = (node: LayerNode) => {
-    setPlacesPick(node.id);
     const item = placeItemOfNode(node.id);
+    if (!item && node.id === placesPick) {
+      setPlacesPick(null);
+      return;
+    }
+    setPlacesPick(node.id);
     if (!item) {
       clearMapSelection();
       return;
@@ -3812,25 +4103,40 @@ export default function App() {
   };
 
   /**
-   * "Delete" on a folder's row: everything in it, after a word of
-   * confirmation that names what goes.
+   * "Delete" on a folder of the arrangement — TMC, a client's "North
+   * Points", Polygons — or on the routes group: everything under it, after a
+   * word of confirmation that names what goes.
    *
-   * One step, so undo puts the whole folder back at once — and it comes back
-   * where it was, since the folder is derived from the items and the file
-   * that brought them, neither of which the delete touches beyond the items
-   * themselves. An empty folder would go without asking, though the tree never
-   * draws one: a group with nothing in it is no row at all.
+   * What is under it is read off the tree, since the arrangement is the
+   * tree's to say: a pin's row takes the area and camera filed under it, a
+   * camera's takes its path. One step, so undo puts the whole folder back at
+   * once — and it comes back where it was, since the folder is derived from
+   * the items, which the delete touches and nothing else. An empty folder
+   * would go without asking, though the tree never draws one: a folder with
+   * nothing in it is no row at all.
    */
-  const deletePlaceGroup = (node: LayerNode, group: { kind: PlaceKind; owner: PlaceContainer }) => {
-    const owner = findNode(placesRows, containerRowId(group.owner));
-    if (!owner) return;
-    const items = containerItems(placeDoc, group.kind, doc, group.owner);
-    const ids = new Set(items.map((item) => item.id));
-    const words = PLACE_KINDS.find((entry) => entry.kind === group.kind)!;
-    const what = `${ids.size} ${(ids.size === 1 ? words.one : words.many).toLowerCase()}`;
-    const where = group.owner.type === "heading" ? owner.label : `“${owner.label}”`;
+  const deleteArrangedRow = (node: LayerNode) => {
+    const ids = new Set(leafIds(node).flatMap((id) => placeItemOfNode(id)?.id ?? []));
+    // Named by what it holds — "2 pins, 1 area" — the way the scope picker
+    // names a folder, and by the container it is under.
+    const held: PlaceDoc = {
+      pins: pins.filter((item) => ids.has(item.id)),
+      polygons: polygons.filter((item) => ids.has(item.id)),
+      paths: paths.filter((item) => ids.has(item.id)),
+      cameras: cameras.filter((item) => ids.has(item.id)),
+      icons: icons.filter((item) => ids.has(item.id)),
+      routes: routes.filter((item) => ids.has(item.id)),
+    };
+    const what = describeContents(held) || "nothing";
+    // The nearest container over the row, skipping the arrangement's own
+    // folders — "study.kmz", not "Points".
+    const over = ancestorsOf(placesRows, node.id)
+      .reverse()
+      .find((ancestor) => containerOfRow(ancestor.id) !== null);
+    const where = over ? (containerOfRow(over.id)?.type === "heading" ? over.label : `“${over.label}”`) : "the map";
+    const isRoutes = placeGroupOfNode(node.id)?.kind === "routes";
     const apply = () => {
-      commitPins(`deleting ${what} from ${owner.label}`, (d) => withoutItems(d, ids));
+      commitPins(`deleting ${what} from ${over?.label ?? "the map"}`, (d) => withoutItems(d, ids));
       toast("info", `Deleted ${what} from ${where}.`);
     };
     if (ids.size === 0) {
@@ -3839,10 +4145,9 @@ export default function App() {
     }
     setConfirm({
       title: `Delete ${what}?`,
-      message:
-        group.kind === "routes"
-          ? `Delete “${node.label}” and the ${what} under ${where}? Their dots, lines and the ATR pins standing on them come off the map. Undo will bring them back.`
-          : `Delete “${node.label}” and the ${what} under ${where}? They come off the map, the list and the export. Undo will bring them back.`,
+      message: isRoutes
+        ? `Delete “${node.label}” and the ${what} under ${where}? Their dots, lines and the ATR pins standing on them come off the map. Undo will bring them back.`
+        : `Delete “${node.label}” and the ${what} under ${where}? They come off the map, the list and the export. Undo will bring them back.`,
       confirmLabel: "Delete",
       danger: true,
       onConfirm: apply,
@@ -3860,7 +4165,16 @@ export default function App() {
    */
   const deletePlaceFolder = (folder: PlaceFolder) => {
     const going = folderContents(doc, folder.id);
-    const held = scopeContents(placeFolderId(folder.id), doc, placeDoc);
+    // What is *filed* in the folder is what goes — not what the arrangement
+    // draws under its pins from elsewhere, which stays where it was filed.
+    const held: PlaceDoc = {
+      pins: pins.filter((item) => going.items.has(item.id)),
+      polygons: polygons.filter((item) => going.items.has(item.id)),
+      paths: paths.filter((item) => going.items.has(item.id)),
+      cameras: cameras.filter((item) => going.items.has(item.id)),
+      icons: icons.filter((item) => going.items.has(item.id)),
+      routes: routes.filter((item) => going.items.has(item.id)),
+    };
     const counts = [
       describeContents(held),
       going.files.size > 0 ? `${going.files.size} file${going.files.size === 1 ? "" : "s"}` : "",
@@ -3913,9 +4227,8 @@ export default function App() {
       deletePlaceItem(item);
       return;
     }
-    const group = placeGroupOfNode(node.id);
-    if (group) {
-      deletePlaceGroup(node, group);
+    if (isArrangedRow(node.id)) {
+      deleteArrangedRow(node);
       return;
     }
     const folderId = placeFolderOfNode(node.id);
@@ -3983,7 +4296,10 @@ export default function App() {
    * *of* — its file, or the document for the loose work under My Places — so
    * the name is saved wherever that is (see places.FolderNames). A file is
    * relabelled and nothing more: the file on disk is untouched, and the export
-   * scope picker, which lists files by name, follows. Each is one undo step.
+   * scope picker, which lists files by name, follows. One of the three study
+   * folders keeps its name on the document, where every ATR folder in the
+   * panel and the one in the file all read it (see naming.studyFolderName).
+   * Each is one undo step.
    *
    * The name arrives already trimmed, non-empty and different from the row's
    * — the panel sees to that — so nothing here has to check it again.
@@ -4012,6 +4328,19 @@ export default function App() {
           return;
       }
     }
+    // One of the app's own TMC, ATR and OTHER folders. Kept on the document
+    // rather than on a row, because the arrangement makes one of these
+    // wherever a type's pins are filed and all of them are the same folder —
+    // which is what stops a second ATR pin arriving under a second "ATR".
+    // Typing the bare type name back in clears the override and lets the
+    // automatic name (see naming.studyFolderName) take over again.
+    const studyType = studyFolderOfNode(node.id);
+    if (studyType) {
+      commit(`renaming ${node.label}`, (d) =>
+        withStudyFolders(d, withStudyFolderName(d.pins, d.studyFolders, studyType, name)),
+      );
+      return;
+    }
     const folderId = placeFolderOfNode(node.id);
     if (folderId) {
       // Folded into the step that made the folder when it is the step on
@@ -4027,38 +4356,6 @@ export default function App() {
           ),
         { coalesceKey: `folder:${folderId}`, keepLabel: true },
       );
-      return;
-    }
-    const group = placeGroupOfNode(node.id);
-    if (group) {
-      // Kept on whatever the group is a group of — see places.FolderNames.
-      const { kind, owner } = group;
-      commit(`renaming ${node.label}`, (d) => {
-        switch (owner.type) {
-          case "file":
-            return withFiles(
-              d,
-              d.files.map((file) =>
-                file.id === owner.id
-                  ? { ...file, folderNames: { ...file.folderNames, [kind]: name } }
-                  : file,
-              ),
-            );
-          case "folder":
-            return withFolders(
-              d,
-              d.folders.map((folder) =>
-                folder.id === owner.id
-                  ? { ...folder, folderNames: { ...folder.folderNames, [kind]: name } }
-                  : folder,
-              ),
-            );
-          default:
-            return owner.home === "mine"
-              ? { ...d, folderNames: { ...d.folderNames, [kind]: name } }
-              : { ...d, temporaryFolderNames: { ...d.temporaryFolderNames, [kind]: name } };
-        }
-      });
       return;
     }
     const fileId = fileIdFromNode(node.id);
@@ -4144,6 +4441,10 @@ export default function App() {
   };
 
   async function importCsv(file: File) {
+    // Where the list will be filed, read as the upload is asked for — the
+    // geocoding can run a while, and the folder picked at the start is the one
+    // the analyst meant. See openPlaceFiles.
+    const into = newItemsGoTo;
     setUploadState({ loaded: true, busy: true, error: false, message: `Reading ${file.name}…` });
     try {
       const { rows } = await parseCsvFile(file);
@@ -4205,26 +4506,34 @@ export default function App() {
         await sleep(200);
       }
       if (added.length > 0) {
-        // The list gets a row in Temporary Places, exactly as a KMZ does: it is
-        // a file somebody uploaded, and the panel is where uploaded files are
-        // listed, kept and let go. The row groups every pin the list placed,
-        // so keeping it keeps the whole list and closing it takes the whole
-        // list away — and a second list is a second row, not more loose pins.
-        // Built out here rather than inside the commit, which has to stay pure
-        // to be replayable — the id comes from a random uuid.
+        // The list gets a row in the Places panel, exactly as a KMZ does: it
+        // is a file somebody uploaded, and the panel is where uploaded files
+        // are listed, kept and let go. The row groups every pin the list
+        // placed, so keeping it keeps the whole list and closing it takes the
+        // whole list away — and a second list is a second row, not more loose
+        // pins. It goes where new work goes, settled inside the step as a
+        // KMZ's row is. Built out here rather than inside the commit, which
+        // has to stay pure to be replayable — the id comes from a random uuid.
+        //
+        // Every imported location is a TMC pin, and every TMC pin the app
+        // makes gets its study area: one square per pin, made here with the
+        // pins and filed in the list's row with them. Unlike a KMZ, a location
+        // list carries no squares of its own to double up.
+        const squares = added.map((pin) => newStudyArea(pin, config!.studyAreaSideMeters));
         const opened: PlaceFile = {
           id: newPlaceId(),
           name: file.name,
           openedAt: Date.now(),
-          home: "temporary",
-          items: added.map((pin) => pin.id),
+          ...placementIn(doc, into),
+          items: [...added.map((pin) => pin.id), ...squares.map((square) => square.id)],
         };
         commit(`adding ${added.length} location${added.length !== 1 ? "s" : ""}`, (d) => {
           let seq = nextSeq(d.pins, "TMC") - 1; // imported locations default to TMC
           return {
             ...d,
             pins: [...d.pins, ...added.map((p) => ({ ...p, seq: ++seq }))],
-            files: [...d.files, opened],
+            polygons: [...d.polygons, ...squares],
+            files: [...d.files, { ...opened, ...placementIn(d, into) }],
           };
         });
         setPanelOpen(true);
@@ -4246,7 +4555,7 @@ export default function App() {
         // the way the KMZ line does — a list that vanished from the sidebar
         // into a panel the analyst has not unrolled would look like an upload
         // that went nowhere.
-        message += ` Drag ${file.name} onto My Places to keep it.`;
+        message += ` ${whereItLanded(into, file.name)}`;
       }
       setUploadState({ loaded: added.length > 0, busy: false, error: failed.length > 0, message });
     } catch (err) {
@@ -4271,6 +4580,9 @@ export default function App() {
   };
 
   async function importRouteList(file: File) {
+    // Where the list will be filed, read as the upload is asked for — see
+    // openPlaceFiles.
+    const into = newItemsGoTo;
     setRouteUploadState({
       fileName: file.name,
       busy: true,
@@ -4387,18 +4699,19 @@ export default function App() {
       });
 
       if (addedRoutes.length > 0) {
-        // The route list gets a row in Temporary Places, exactly as a KMZ does.
-        // It is a file somebody uploaded, and the panel is where uploaded files
-        // are listed, kept and let go — a route list being a spreadsheet rather
-        // than a drawing is not a reason for it to be the one upload with
-        // nowhere to appear. The row groups the routes it produced *and* the
-        // ATR pin standing at each one's middle, so keeping it keeps the whole
-        // job and closing it takes the whole job away.
+        // The route list gets a row in the Places panel, exactly as a KMZ
+        // does. It is a file somebody uploaded, and the panel is where
+        // uploaded files are listed, kept and let go — a route list being a
+        // spreadsheet rather than a drawing is not a reason for it to be the
+        // one upload with nowhere to appear. The row groups the routes it
+        // produced *and* the ATR pin standing at each one's middle, so keeping
+        // it keeps the whole job and closing it takes the whole job away. It
+        // goes where new work goes, settled inside the step as a KMZ's row is.
         const opened: PlaceFile = {
           id: newPlaceId(),
           name: file.name,
           openedAt: Date.now(),
-          home: "temporary",
+          ...placementIn(doc, into),
           items: [...addedRoutes.map((r) => r.id), ...addedPins.map((p) => p.id)],
         };
         commit(`adding ${addedRoutes.length} route${addedRoutes.length !== 1 ? "s" : ""}`, (d) => {
@@ -4412,7 +4725,7 @@ export default function App() {
             ...d,
             pins: [...d.pins, ...addedPins.map((pin) => ({ ...pin, seq: ++seq }))],
             routes: [...d.routes, ...addedRoutes],
-            files: [...d.files, opened],
+            files: [...d.files, { ...opened, ...placementIn(d, into) }],
           };
         });
         setPanelOpen(true);
@@ -4438,6 +4751,13 @@ export default function App() {
           sharedLocations !== 1 ? "s are" : " is"
         } shared between routes - their dots were moved ${SPREAD_METRES}m apart so each stays visible.`;
       }
+      if (addedRoutes.length > 0) {
+        // Said only when the list went somewhere other than the top of
+        // Temporary Places, where every upload has always landed: into a
+        // folder, or under My Places, where it is kept as it lands.
+        const { home, parentId } = placementIn(doc, into);
+        if (home === "mine" || parentId !== null) message += ` ${whereItLanded(into, file.name)}`;
+      }
       setRouteUploadState((prev) => ({
         ...prev,
         busy: false,
@@ -4458,6 +4778,125 @@ export default function App() {
 
   // ── Generate ────────────────────────────────────────────────────────
   /**
+   * The request for one export: the items, each saying where in the tree it
+   * is filed and whether its row is ticked, and the tree itself.
+   *
+   * `scope` is the container whose tree is being written — its folders and
+   * files, as deep as they go, become the file's folders, and the container
+   * itself is the document. Null is a flat export: the items alone, arranged
+   * at the top of the document, which is what "Save place as…" on a single
+   * row writes. Either way the file is the arrangement the panel shows (see
+   * places.placesTree and arrangement.ts), because it is built from the same
+   * rules over the same items in the same order.
+   */
+  const exportRequestFor = (
+    scope: PlaceContainer | null,
+    items: PlaceDoc,
+    outName: string,
+  ): ExportRequest => {
+    const nodes: ExportNode[] = [];
+    if (scope) {
+      // Parent before child, in the order the panel lists them, so the file's
+      // folders come out in the panel's order.
+      const walk = (container: PlaceContainer, parent: string) => {
+        for (const entry of entriesUnder(doc, container)) {
+          const key = entry.type === "file" ? entry.file.id : entry.folder.id;
+          nodes.push({
+            key,
+            name: entry.type === "file" ? entry.file.name : entry.folder.name,
+            parent,
+          });
+          walk(entry.type === "file" ? { type: "file", id: key } : { type: "folder", id: key }, key);
+        }
+      };
+      walk(scope, "");
+    }
+    const known = new Set(nodes.map((node) => node.key));
+    const owners = itemOwners(doc);
+    // Where an item goes in the file: the node it is filed in, or the
+    // document itself for one filed in the scope container — or in nothing
+    // the file has a folder for, which a flat export is all of them.
+    const containerOf = (id: string): string => {
+      const at = owners.get(id);
+      return at && at.type !== "heading" && known.has(at.id) ? at.id : "";
+    };
+    const filed = <T extends { id: string }>(list: T[]): Exported<T>[] =>
+      list.map((item) => ({ ...item, container: containerOf(item.id), visible: !hiddenIds.has(item.id) }));
+    // Freeze each pin's previewed name into name_override so the exported KMZ
+    // matches the list exactly — the backend numbers positionally and can't
+    // reproduce sticky numbers or gaps on its own.
+    //
+    // Named from the *whole* document, then narrowed to the scope: a pin's
+    // number is its place in its type group across the map, not within
+    // whatever subset is being written, so numbering the subset would export
+    // TMC-001 for a pin the list calls TMC-004.
+    const finalNames = buildNames(pins);
+    const nameById = new Map(pins.map((pin, i) => [pin.id, finalNames[i]]));
+    // In the order the panel lists them, which is the order the file has.
+    const ordered = exportOrder(items);
+    return {
+      pins: filed(ordered.pins.map((p) => ({ ...p, nameOverride: nameById.get(p.id) ?? "" }))),
+      polygons: filed(ordered.polygons),
+      paths: filed(ordered.paths),
+      cameras: filed(ordered.cameras),
+      icons: filed(ordered.icons),
+      nodes,
+      // Named from the whole document for the same reason the pins are: the
+      // ATR folder's name says what the document's counters have in common,
+      // and the names frozen above were written against that answer. Working
+      // it out from the subset instead would put "Speed" in the folder name
+      // and on the one pin in it at the same time.
+      studyFolders: studyFolderNames(pins, doc.studyFolders),
+      region,
+      fileName: outName,
+      format: outFormat,
+    };
+  };
+
+  /** "8 TMC, 3 ATR, 2 cameras" — what went into a file, for the line under
+   *  the export button and the toast. The study counts are the headline, but
+   *  a map exported with no pins at all would otherwise report "0 TMC, 0 ATR"
+   *  and read as a failure, so the tally names whatever is actually in there. */
+  const describeExport = (items: PlaceDoc): string => {
+    const written = countByType(items.pins);
+    const tally = [
+      items.pins.length > 0 && `${written.TMC} TMC`,
+      items.pins.length > 0 && `${written.ATR} ATR`,
+      written.OTHER > 0 && `${written.OTHER} Other`,
+      items.paths.length > 0 && `${items.paths.length} path${items.paths.length !== 1 ? "s" : ""}`,
+      items.cameras.length > 0 &&
+        `${items.cameras.length} camera${items.cameras.length !== 1 ? "s" : ""}`,
+      items.icons.length > 0 && `${items.icons.length} icon${items.icons.length !== 1 ? "s" : ""}`,
+    ].filter((part): part is string => Boolean(part));
+    // Areas are not normally worth naming — they accompany the pins rather
+    // than being the point — but a file of nothing else needs saying.
+    if (tally.length === 0) {
+      tally.push(`${items.polygons.length} area${items.polygons.length !== 1 ? "s" : ""}`);
+    }
+    return tally.join(", ");
+  };
+
+  /** Write one export and hand it to the browser as a download. */
+  const runExport = async (request: ExportRequest, items: PlaceDoc) => {
+    setSuccessMessage("");
+    setGenerating(true);
+    try {
+      const blob = await generateKmz(request);
+      // The typed name with the chosen extension on it once, and nothing in it
+      // a filesystem would refuse — the same rule the backend names the
+      // attachment by, so the toast can promise the name the file actually has.
+      const saved = exportFileName(request.fileName, request.format);
+      downloadBlob(blob, saved);
+      setSuccessMessage(`✓ Saved as ${saved} — ${describeExport(items)}`);
+      toast("success", `${request.format.toUpperCase()} generated and downloaded.`);
+    } catch (err) {
+      toast("error", `Generate failed: ${errText(err)}`);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  /**
    * Export what is selected — Google Earth's "Save Place As".
    *
    * Earth exports the node picked in the Places panel and everything beneath
@@ -4466,66 +4905,48 @@ export default function App() {
    * row's label here already belongs to its checkbox — clicking "Pins (12)"
    * toggles the pins, which is what the row looks like it should do — and a
    * label that meant two things depending on where you clicked it would be
-   * worse than a control that says plainly what it will write.
+   * worse than a control that says plainly what it will write. (A row's own
+   * menu offers the same thing as "Save place as…" — see exportPlaceRow.)
    */
   async function handleGenerate() {
     if (!mapHasContent || !region) return;
-    setSuccessMessage("");
-    setGenerating(true);
-    try {
-      const outName = fileName.trim() || "Output";
-      const scoped = scopeContents(exportScope.id, doc, placeDoc);
-      // Freeze each pin's previewed name into name_override so the exported KMZ
-      // matches the list exactly — the backend numbers positionally and can't
-      // reproduce sticky numbers or gaps on its own.
-      //
-      // Named from the *whole* document, then narrowed to the scope: a pin's
-      // number is its place in its type group across the map, not within
-      // whatever subset is being written, so numbering the subset would export
-      // TMC-001 for a pin the list calls TMC-004.
-      const finalNames = buildNames(pins);
-      const nameById = new Map(pins.map((pin, i) => [pin.id, finalNames[i]]));
-      const named = scoped.pins.map((p) => ({ ...p, nameOverride: nameById.get(p.id) ?? "" }));
-      // Areas, paths, cameras and icons are all preserved verbatim in the export.
-      const blob = await generateKmz(
-        named,
-        scoped.polygons,
-        scoped.paths,
-        scoped.cameras,
-        scoped.icons,
-        region,
-        outName,
-        outFormat,
-      );
-      downloadBlob(blob, `${outName}.${outFormat}`);
-      // What went into the file. The study counts are the headline, but a map
-      // exported with no pins at all would otherwise report "0 TMC, 0 ATR" and
-      // read as a failure, so the tally names whatever is actually in there.
-      const written = countByType(scoped.pins);
-      const tally = [
-        scoped.pins.length > 0 && `${written.TMC} TMC`,
-        scoped.pins.length > 0 && `${written.ATR} ATR`,
-        written.OTHER > 0 && `${written.OTHER} Other`,
-        scoped.paths.length > 0 &&
-          `${scoped.paths.length} path${scoped.paths.length !== 1 ? "s" : ""}`,
-        scoped.cameras.length > 0 &&
-          `${scoped.cameras.length} camera${scoped.cameras.length !== 1 ? "s" : ""}`,
-        scoped.icons.length > 0 &&
-          `${scoped.icons.length} icon${scoped.icons.length !== 1 ? "s" : ""}`,
-      ].filter((part): part is string => Boolean(part));
-      // Areas are not normally worth naming — they accompany the pins rather
-      // than being the point — but a file of nothing else needs saying.
-      if (tally.length === 0) {
-        tally.push(`${scoped.polygons.length} area${scoped.polygons.length !== 1 ? "s" : ""}`);
-      }
-      setSuccessMessage(`✓ Saved as ${outName}.${outFormat} — ${tally.join(", ")}`);
-      toast("success", `${outFormat.toUpperCase()} generated and downloaded.`);
-    } catch (err) {
-      toast("error", `Generate failed: ${errText(err)}`);
-    } finally {
-      setGenerating(false);
-    }
+    const outName = fileName.trim() || "Output";
+    const scoped = scopeContents(exportScope.id, doc, placeDoc);
+    await runExport(exportRequestFor(containerOfRow(exportScope.id), scoped, outName), scoped);
   }
+
+  /**
+   * "Save place as…" from a row's menu — Earth's own entry, on every row.
+   *
+   * A heading, a file or a folder is written with its whole tree, as the
+   * export step would write it. Anything else — one pin, a folder of the
+   * arrangement — is written flat: the rows under it, arranged at the top of
+   * the document, which for one pin is the pin and whatever the panel files
+   * under it. The file is named after the row, the way Earth names one.
+   */
+  const exportPlaceRow = (node: LayerNode) => {
+    if (!region) {
+      toast("info", "Pick a region in the export step first — it decides how the pins are named.");
+      return;
+    }
+    const outName = safeFileStem(node.label, "Place");
+    const scope = containerOfRow(node.id);
+    if (scope) {
+      const scoped = scopeContents(node.id, doc, placeDoc);
+      void runExport(exportRequestFor(scope, scoped, outName), scoped);
+      return;
+    }
+    const ids = new Set(leafIds(node).flatMap((id) => placeItemOfNode(id)?.id ?? []));
+    const items: PlaceDoc = {
+      pins: pins.filter((item) => ids.has(item.id)),
+      polygons: polygons.filter((item) => ids.has(item.id)),
+      paths: paths.filter((item) => ids.has(item.id)),
+      cameras: cameras.filter((item) => ids.has(item.id)),
+      icons: icons.filter((item) => ids.has(item.id)),
+      routes: [],
+    };
+    void runExport(exportRequestFor(null, items, outName), items);
+  };
 
   // ── Map tools ───────────────────────────────────────────────────────
   // The armed path colour by name, for the prose the menu and the hint use —
@@ -4837,9 +5258,7 @@ export default function App() {
                   successMessage={successMessage}
                   onRegionChange={changeRegion}
                   onFileNameChange={setFileName}
-                  onResetFileName={() =>
-                    regionInfo && setFileName(regionInfo.filenameTemplate)
-                  }
+                  onResetFileName={() => setFileName(config.defaultFilenameTemplate)}
                   onBulkApply={bulkApply}
                   onGenerate={() => void handleGenerate()}
                   scopes={scopeChoices}
@@ -4880,10 +5299,6 @@ export default function App() {
                 <IconFolderPlus size={15} />
               </button>
             }>
-            <p className="workspace-panel-note">
-              Drag rows into folders, or onto My Places to keep them. Click a row to pick it,
-              double-click to rename it, right-click to go there, move it, make a folder or delete it.
-            </p>
             <PlacesPanel
               tree={placesRows}
               state={placeVis}
@@ -4900,6 +5315,7 @@ export default function App() {
               onRename={renamePlaceRow}
               onNewFolder={createPlaceFolder}
               renameRequest={placesRename}
+              onExport={exportPlaceRow}
             />
           </WorkspacePanel>
           <WorkspacePanel id="layers-panel" title="Layers" icon={<IconLayers size={15} />}
@@ -5152,6 +5568,7 @@ export default function App() {
               onRulerCursor={setRulerCursor}
               onRulerFinish={finishRuler}
               onRulerUndo={undoRulerPoint}
+              measuredRoute={measuredRoute}
               sidebarCollapsed={sidebarIsCollapsed}
               panelOpen={panelOpen}
               hoveredPinId={hoveredPinId}
@@ -5612,7 +6029,6 @@ export default function App() {
           icons={icons}
           iconShapes={config.iconShapes}
           routes={routes}
-          region={regionInfo}
           config={config}
           highlightId={highlightId}
           draggingId={draggingPinId}

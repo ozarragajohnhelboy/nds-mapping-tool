@@ -103,6 +103,13 @@ interface Props {
    * so the same row can be asked for twice running.
    */
   renameRequest?: { id: string; signal: number } | null;
+  /**
+   * "Save place as…" was picked from a row's menu — Google Earth's own entry,
+   * on every row it offers it on: write that row and everything under it as
+   * a file. Offered on rows marked `exportable`; a panel that passes nothing
+   * never grows the entry.
+   */
+  onExport?: (node: LayerNode) => void;
 }
 
 /**
@@ -123,6 +130,7 @@ interface RowHandlers {
   onActivate: ((node: LayerNode) => void) | null;
   onRename: ((node: LayerNode, name: string) => void) | null;
   onNewFolder: ((node: LayerNode | null) => void) | null;
+  onExport: ((node: LayerNode) => void) | null;
   /** A row was right-clicked: open its menu there. */
   onMenu: (node: LayerNode, at: { x: number; y: number }) => void;
   /** "Rename" was picked from a row's menu: turn its name into a field. */
@@ -204,7 +212,8 @@ function rowPropsFor(
 /** What a row is called to a screen reader: its label, with the count a group
  *  wears after it — "Pins (12)" — so the box and the name read the same. */
 const rowName = (node: LayerNode): string =>
-  node.count !== undefined ? `${node.label} (${node.count})` : node.label;
+  (node.count !== undefined ? `${node.label} (${node.count})` : node.label) +
+  (node.note ? ` — ${node.note}` : "");
 
 /** What a row's menu offers, in the order it lists them: going to the row on
  *  the map, renaming it, making a folder, then whichever of closing and
@@ -217,6 +226,10 @@ function menuItemsFor(node: LayerNode | null, handlers: RowHandlers): RowMenuIte
   if (node?.selectable && handlers.onActivate) {
     const activate = handlers.onActivate;
     items.push({ label: "Go to", onPick: () => activate(node) });
+  }
+  if (node?.exportable && handlers.onExport) {
+    const save = handlers.onExport;
+    items.push({ label: "Save place as…", onPick: () => save(node) });
   }
   if (node?.renamable && handlers.onRename) {
     items.push({ label: "Rename", onPick: () => handlers.onBeginRename(node) });
@@ -426,10 +439,22 @@ const LayerRow = memo(function LayerRowBody({
     wasRenaming.current = renaming;
   }, [renaming]);
 
-  const count = node.count !== undefined && (
+  const count = (
     <>
-      {" "}
-      <span className="layer-count">({node.count})</span>
+      {node.count !== undefined && (
+        <>
+          {" "}
+          <span className="layer-count">({node.count})</span>
+        </>
+      )}
+      {/* What the row is not — "not exported" on a route. Part of the row's
+          name, so the checkbox and the pick say it too. */}
+      {node.note && (
+        <>
+          {" "}
+          <span className="layer-note">— {node.note}</span>
+        </>
+      )}
     </>
   );
 
@@ -458,19 +483,23 @@ const LayerRow = memo(function LayerRowBody({
         ref={rowRef}
         className={`layer-row ${check === "off" ? "is-off" : ""} ${
           canDrag ? "is-draggable" : ""
-        } ${over ? "is-drop-over" : ""} ${selected ? "is-selected" : ""}`}
+        } ${over ? "is-drop-over" : ""} ${selected ? "is-selected" : ""} ${
+          node.muted ? "is-muted" : ""
+        }`}
         style={{ "--layer-depth": depth } as CSSProperties}
         draggable={canDrag || undefined}
         // A right-click picks the row, as it does in Google Earth and in every
         // file manager, and opens its menu there. A row with nothing to offer
         // gets the browser's own. Stopped here so the panel's empty-space
-        // menu, further out, does not open over this one.
+        // menu, further out, does not open over this one. The row already
+        // picked is left as it is: a pick repeated is how the app lets go of a
+        // row (see App.pickPlaceRow), and a right-click is not asking for that.
         onContextMenu={
           hasMenu
             ? (event: MouseEvent) => {
                 event.preventDefault();
                 event.stopPropagation();
-                if (selectable) onSelect(node);
+                if (selectable && !selected) onSelect(node);
                 handlers.onMenu(node, { x: event.clientX, y: event.clientY });
               }
             : undefined
@@ -562,14 +591,25 @@ const LayerRow = memo(function LayerRowBody({
               className="layer-pick"
               title={node.hint}
               aria-current={selected || undefined}
-              onClick={() => onSelect(node)}
+              // The second click of a double-click is not a second pick: it
+              // is on its way to the rename below, and a pick repeated on the
+              // picked row lets go of it (see App.pickPlaceRow) — which is a
+              // click, not half of one.
+              onClick={(event: MouseEvent) => {
+                if (event.detail > 1) return;
+                onSelect(node);
+              }}
               // A double-click on the name opens it for renaming — the same
               // field the menu's Rename opens, reached the way a file's name
-              // is in a file manager. A row that cannot be renamed keeps
-              // Earth's fly-to on the gesture instead.
+              // is in a file manager. The row is picked on the way, in case
+              // the first click let go of it. A row that cannot be renamed
+              // keeps Earth's fly-to on the gesture instead.
               onDoubleClick={
                 renamable
-                  ? () => handlers.onBeginRename(node)
+                  ? () => {
+                      if (!selected) onSelect(node);
+                      handlers.onBeginRename(node);
+                    }
                   : onActivate
                     ? () => onActivate(node)
                     : undefined
@@ -676,6 +716,7 @@ export function LayersPanel({
   onActivate,
   onRename,
   onNewFolder,
+  onExport,
   canDrop,
   renameRequest = null,
 }: Props): JSX.Element {
@@ -721,6 +762,7 @@ export function LayersPanel({
     onActivate,
     onRename,
     onNewFolder,
+    onExport,
     canDrop,
     onMenu: (node: LayerNode, at: { x: number; y: number }) => {
       menuAt.current = at;

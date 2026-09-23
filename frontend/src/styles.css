@@ -546,6 +546,14 @@ html[data-theme="dark"] .workspace-panel-action:hover { background: rgba(255, 25
 .tree-panel > .workspace-panel-body[hidden] { display: none; }
 .layers-tree-shell { flex: 1 1 auto; }
 
+/* A row the file leaves out — a route — faded, with the reason after its
+   name in the count's own voice, so it reads as information rather than as
+   a row that is broken. Still every bit a row: it picks, hides, renames and
+   deletes like the rest. */
+.layer-row.is-muted .layer-name,
+.layer-row.is-muted .layer-icon { opacity: 0.55; }
+.layer-note { color: var(--ink-faint); font-size: var(--fs-micro); font-style: italic; white-space: nowrap; }
+
 .sidebar-footer {
   position: relative;
   z-index: 3;
@@ -854,6 +862,9 @@ html[data-theme="dark"] .format-toggle-check { color: var(--amber-400); }
 .swatch { width: 24px; height: 24px; padding: 0; border: 2px solid var(--surface); border-radius: 50%; cursor: pointer; box-shadow: 0 0 0 1px var(--border-strong); transition: transform 160ms var(--ease-out), box-shadow 160ms; }
 .swatch:hover { transform: scale(1.12); }
 .swatch.selected { box-shadow: 0 0 0 2px var(--pine-800); }
+/* Dark pine on a dark card measured 1.3:1 — the picked swatch could not be told
+   from the rest. The light ink reads against every card the swatches sit on. */
+html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
 .success-message { margin-top: 12px; padding: 10px 11px; border: 1px solid #b9dfcf; border-radius: var(--radius-sm); background: var(--green-soft); color: #237a5a; font: var(--fs-xs)/1.55 var(--mono); overflow-wrap: anywhere; animation: reveal-up 0.3s var(--ease-out) both; }
 .export-success { display: flex; align-items: center; gap: 9px; animation: export-arrive 0.5s var(--ease-out) both; }
 .success-check { position: relative; display: grid; width: 25px; height: 25px; flex: 0 0 auto; place-items: center; border-radius: 50%; background: var(--green); color: #fff; }
@@ -1158,6 +1169,18 @@ html[data-theme="dark"] .format-toggle-check { color: var(--amber-400); }
     paint-order: stroke fill;
   }
 }
+/* The mileage at the middle of a measured drive — the route dots' chip, centred
+   on the line rather than hung off a dot, with a thread of the line's own
+   orange round it so the number reads as the line's. A stale one fades with
+   the line it labels: a reading from where the pin used to be. */
+.measured-route-label {
+  transform: translate(0, -50%);
+  box-shadow: inset 0 0 0 1px rgba(255, 122, 26, 0.55);
+}
+.measured-route-label.route-dot-label--dark {
+  box-shadow: inset 0 0 0 1px rgba(255, 122, 26, 0.7);
+}
+.measured-route-label.is-stale { opacity: 0.6; }
 @supports (paint-order: stroke) {
   .reference-map-label {
     text-shadow: none;
@@ -2334,9 +2357,19 @@ html[data-theme="dark"] .layer-check:indeterminate {
 .extra-field { min-width: 0; }
 .extra-field + .extra-field:not(.extra-grid .extra-field) { margin-top: 10px; }
 .pin-card .mini-input, .pin-card .mini-select { margin-top: 0; }
-.speed-toggle { display: flex; align-items: center; gap: 8px; margin-top: 11px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); cursor: pointer; }
-.speed-toggle input { width: 15px; min-height: 15px; height: 15px; accent-color: var(--green); }
-.speed-toggle.checked { color: #247b5c; font-weight: 500; }
+/* ATR study options (DEV-355): Volume / Class / Speed as one labelled group,
+   with "more than 2 lanes" standing apart from it. A row that wraps rather than
+   a grid — the three labels are short and of different lengths, and a column
+   each would leave the panel mostly empty. */
+.check-line { display: flex; align-items: center; gap: 7px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); cursor: pointer; }
+.check-line input { width: 15px; min-height: 15px; height: 15px; margin: 0; accent-color: var(--blue); }
+.check-line:has(input:checked) { color: var(--ink); font-weight: 500; }
+.check-group { display: flex; flex-wrap: wrap; gap: 7px 16px; }
+/* Its own line under the group, far enough down to read as a separate question. */
+.check-line-standalone { margin-top: 11px; }
+/* The ATR pin's color swatches (DEV-357), under the study options that set them. */
+.atr-color-field { margin-top: 12px; }
+.atr-color-field .swatch:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
 /* Export-name field — the pin's final KMZ name, styled as a first-class text
    input with a leading pin glyph so it reads as the card's primary control. */
 .name-field-group { margin-top: 12px; }

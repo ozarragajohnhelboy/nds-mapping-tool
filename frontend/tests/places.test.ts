@@ -4,13 +4,16 @@ import {
   clearTemporary,
   containerItems,
   containerOfRow,
+  describeDestination,
   describeFile,
   EMPTY_PLACE_DOC,
   EMPTY_SHELF,
   entriesUnder,
   exportScopes,
   fileIdFromNode,
+  fileItemsInto,
   fileRowInto,
+  movePlaceRow,
   folderContents,
   folderPlacement,
   folderWithDescendants,
@@ -23,9 +26,12 @@ import {
   itemHome,
   loadTemporary,
   MINE_LAYER,
+  newItemDestination,
   newPlaceId,
   parseNode,
   PLACE_ROOT,
+  placeArrangementId,
+  placementIn,
   placeFileId,
   placeFolderId,
   placeFolderOfNode,
@@ -40,7 +46,7 @@ import {
   scopeContents,
 } from "../src/places";
 import type { PlaceContainer, PlaceDoc, PlaceFile, PlaceFolder, PlaceShelf } from "../src/places";
-import { toggleLayer } from "../src/layers";
+import { ancestorsOf, findNode, layerCheck, toggleLayer } from "../src/layers";
 import type { LayerNode, LayerState } from "../src/layers";
 import { orderedPins, panelEntries } from "../src/panelOrder";
 import { newCamera, newPath, newPin, newPolygon, newRoute } from "../src/types";
@@ -65,6 +71,11 @@ const MINE: PlaceContainer = { type: "heading", home: "mine" };
 const TEMPORARY: PlaceContainer = { type: "heading", home: "temporary" };
 const inFile = (id: string): PlaceContainer => ({ type: "file", id });
 const inFolder = (id: string): PlaceContainer => ({ type: "folder", id });
+/** The arrangement's folders under a container: the type folder a pin made
+ *  here goes in, and the trailing folder a thing paired with nothing goes in. */
+const typeFolder = (owner: PlaceContainer, name: "TMC" | "ATR" | "OTHER") =>
+  placeArrangementId(owner, "type", [name]);
+const trailing = (owner: PlaceContainer, name: string) => placeArrangementId(owner, "trailing", [name]);
 
 /** placesTree wants artwork; the arithmetic under test never looks at it. */
 const NO_ICONS = {
@@ -116,16 +127,22 @@ describe("the shape of the panel", () => {
     expect(labels(temporary.children)).toEqual(["first.kmz", "second.kmz"]);
   });
 
-  it("opens a file onto what it brought, grouped by kind and counted", () => {
+  it("opens a file onto what it brought, arranged as the export arranges it and counted", () => {
     const [a, b] = [pin(), pin()];
     const line = path();
     const row = rootNamed(
       tree([file("mixed.kmz", [a.id, b.id, line.id])], doc({ pins: [a, b], paths: [line] })),
       PLACE_ROOT.temporary,
     ).children![0];
+    // Two pins made here go in the TMC folder; a path drawn where there is
+    // no camera goes to the trailing Paths folder — the file's own folders.
     expect(row.children?.map((node) => `${node.label} (${node.count})`)).toEqual([
-      "Pins (2)",
-      "Path (1)",
+      "TMC (2)",
+      "Paths (1)",
+    ]);
+    expect(row.children?.map((node) => node.id)).toEqual([
+      typeFolder(inFile("mixed.kmz"), "TMC"),
+      trailing(inFile("mixed.kmz"), "Paths"),
     ]);
     // And the file itself says how much is in it, for when it is rolled up.
     expect(row.count).toBe(3);
@@ -140,11 +157,13 @@ describe("the shape of the panel", () => {
     expect(row.children?.some((node) => node.label.startsWith("Area"))).toBe(false);
   });
 
-  it("counts the analyst's own loose work under My Places", () => {
+  it("arranges the analyst's own loose work under My Places the way the file will", () => {
     const mine = rootNamed(tree([], doc({ pins: [pin(), pin()], cameras: [camera()] })), PLACE_ROOT.mine);
+    // A camera named for no pin pairs with nothing, so it goes to the
+    // trailing Cameras folder, after the type folders.
     expect(mine.children?.map((node) => `${node.label} (${node.count})`)).toEqual([
-      "Pins (2)",
-      "Camera (1)",
+      "TMC (2)",
+      "Cameras (1)",
     ]);
   });
 
@@ -152,44 +171,17 @@ describe("the shape of the panel", () => {
     const [mineOwn, theirs] = [pin(), pin()];
     const rows = tree([file("client.kmz", [theirs.id])], doc({ pins: [mineOwn, theirs] }));
     const loose = rootNamed(rows, PLACE_ROOT.mine).children![0];
-    expect(`${loose.label} (${loose.count})`).toBe("Pin (1)");
+    expect(`${loose.label} (${loose.count})`).toBe("TMC (1)");
   });
 
   it("draws the loose work under Temporary Places — what was dragged onto the heading", () => {
     const [mineOwn, dropped] = [pin(), pin()];
     const rows = tree([], doc({ pins: [mineOwn, dropped] }), { looseTemporary: [dropped.id] });
-    expect(labels(rootNamed(rows, PLACE_ROOT.temporary).children)).toEqual(["Pin"]);
-    expect(labels(rootNamed(rows, PLACE_ROOT.mine).children)).toEqual(["Pin"]);
+    expect(labels(rootNamed(rows, PLACE_ROOT.temporary).children)).toEqual(["TMC"]);
+    expect(labels(rootNamed(rows, PLACE_ROOT.mine).children)).toEqual(["TMC"]);
     expect(rootNamed(rows, PLACE_ROOT.temporary).children![0].children![0].id).toBe(
       placeItemId(TEMPORARY, "pins", dropped.id),
     );
-  });
-
-  /**
-   * A renamed group keeps its name from the thing it is a folder of — the
-   * file, or the document for the loose work — and wears it whatever the
-   * count does; only a group never renamed reads "Pin" or "Pins" by its size.
-   */
-  it("names a file's group the way the file says it was renamed", () => {
-    const p = pin();
-    const rows = tree(
-      [file("client.kmz", [p.id], { folderNames: { pins: "Study points" } })],
-      doc({ pins: [p] }),
-    );
-    const group = rootNamed(rows, PLACE_ROOT.temporary).children![0].children![0];
-    expect(`${group.label} (${group.count})`).toBe("Study points (1)");
-  });
-
-  it("names a loose group the way its heading says, and leaves a file's alone", () => {
-    const [mineOwn, theirs, dropped] = [pin(), pin(), pin()];
-    const rows = tree([file("client.kmz", [theirs.id])], doc({ pins: [mineOwn, theirs, dropped] }), {
-      folderNames: { pins: "Counts" },
-      temporaryFolderNames: { pins: "Loose ends" },
-      looseTemporary: [dropped.id],
-    });
-    expect(rootNamed(rows, PLACE_ROOT.mine).children![0].label).toBe("Counts");
-    expect(labels(rootNamed(rows, PLACE_ROOT.temporary).children)).toEqual(["Loose ends", "client.kmz"]);
-    expect(rootNamed(rows, PLACE_ROOT.temporary).children![1].children![0].label).toBe("Pin");
   });
 
   it("puts a kept file under My Places rather than Temporary", () => {
@@ -217,9 +209,9 @@ describe("one row per item", () => {
   const groupOf = (node: LayerNode, label: string): LayerNode =>
     node.children!.find((child) => child.label === label)!;
 
-  it("lists every pin under its group, as a row that can be picked", () => {
+  it("lists every pin under its type folder, as a row that can be picked", () => {
     const [a, b] = [pin("First"), pin("Second")];
-    const pins = groupOf(rootNamed(tree([], doc({ pins: [a, b] })), PLACE_ROOT.mine), "Pins");
+    const pins = groupOf(rootNamed(tree([], doc({ pins: [a, b] })), PLACE_ROOT.mine), "TMC");
     expect(pins.children?.map((node) => node.id)).toEqual([
       placeItemId(MINE, "pins", a.id),
       placeItemId(MINE, "pins", b.id),
@@ -229,29 +221,158 @@ describe("one row per item", () => {
 
   it("names a pin the way its card is named, not by where it was dropped", () => {
     const p = { ...pin("Bon Air St"), seq: 4 };
-    const pins = groupOf(rootNamed(tree([], doc({ pins: [p] })), PLACE_ROOT.mine), "Pin");
+    const pins = groupOf(rootNamed(tree([], doc({ pins: [p] })), PLACE_ROOT.mine), "TMC");
     expect(pins.children![0].label).toBe("TMC-004");
     // The address is still there, as the tooltip — the card's "Source:" line.
     expect(pins.children![0].hint).toBe("Source: Bon Air St");
   });
 
-  it("keeps a client's own name on a pin that still wears it", () => {
+  it("keeps a client's own name on a pin that still wears it, at the top of its file", () => {
     const theirs = { ...pin("Junction 12"), type: "SOURCE" as const, sourceName: "Junction 12" };
     const row = rootNamed(tree([file("client.kmz", [theirs.id])], doc({ pins: [theirs] })), PLACE_ROOT.temporary)
       .children![0];
-    expect(groupOf(row, "Pin").children![0].label).toBe("Junction 12");
-    expect(groupOf(row, "Pin").children![0].hint).toBeUndefined();
+    // An uploaded pin that arrived in no folder sits at the top of the file,
+    // exactly where the export writes it — in no type folder.
+    expect(row.children![0].label).toBe("Junction 12");
+    expect(row.children![0].hint).toBeUndefined();
+    expect(row.children![0].id).toBe(placeItemId(inFile("client.kmz"), "pins", theirs.id));
   });
 
-  it("names the other kinds by their own labels", () => {
+  it("names the other kinds by their own labels, in the trailing folders they pair into", () => {
     const [ring, line, cam] = [area(), path(), camera()];
     const mine = rootNamed(
       tree([], doc({ polygons: [ring], paths: [line], cameras: [cam] })),
       PLACE_ROOT.mine,
     );
-    expect(groupOf(mine, "Area").children![0].label).toBe("An area");
-    expect(groupOf(mine, "Path").children![0].label).toBe("A path");
-    expect(groupOf(mine, "Camera").children![0].label).toBe("A camera");
+    expect(labels(mine.children)).toEqual(["Polygons", "Cameras"]);
+    expect(groupOf(mine, "Polygons").children![0].label).toBe("An area");
+    // A path drawn beside a camera follows the camera — the row after it.
+    expect(labels(groupOf(mine, "Cameras").children)).toEqual(["A camera", "A path"]);
+  });
+
+  it("files an area under the pin it encloses, a camera under the pin whose number it carries, and a path under its camera", () => {
+    const p = { ...pin("Main & 1st"), lat: 40.6, lon: -73.9, type: "ATR" as const, seq: 1 };
+    const ring = newPolygon(
+      [
+        { lat: 40.599, lon: -73.901 },
+        { lat: 40.601, lon: -73.901 },
+        { lat: 40.601, lon: -73.899 },
+        { lat: 40.599, lon: -73.899 },
+      ],
+      "Around",
+    );
+    const cam = newCamera(40.6001, -73.9001, "CAM-001");
+    const line = newPath([{ lat: 40.6002, lon: -73.9002 }, { lat: 40.6003, lon: -73.9003 }], "Beside");
+    const mine = rootNamed(
+      tree([], doc({ pins: [p], polygons: [ring], cameras: [cam], paths: [line] })),
+      PLACE_ROOT.mine,
+    );
+    const atr = groupOf(mine, "ATR");
+    const pinRow = atr.children![0];
+    expect(pinRow.label).toBe("ATR-001");
+    // The pin keeps a checkbox of its own beside its attachments', and
+    // starts rolled up like a folder — with a triangle, not a count.
+    expect(pinRow.selfLeaf).toBe(true);
+    expect(pinRow.collapsedByDefault).toBe(true);
+    expect(pinRow.count).toBeUndefined();
+    // One flat run under the pin: area, camera, the camera's path after it.
+    expect(labels(pinRow.children)).toEqual(["Around", "CAM-001", "Beside"]);
+    expect(pinRow.children!.every((row) => row.children === undefined)).toBe(true);
+    // Each attachment is still its own row, under its own container.
+    expect(pinRow.children![0].id).toBe(placeItemId(MINE, "polygons", ring.id));
+    expect(pinRow.children![2].id).toBe(placeItemId(MINE, "paths", line.id));
+    expect(labels(mine.children)).toEqual(["ATR"]);
+  });
+
+  it("draws an area under the pin it encloses wherever the two were filed — and keeps the area's own row id", () => {
+    // The pin inside an uploaded file, the area drawn with nothing picked and
+    // so loose under Temporary Places: the area follows the pin into the
+    // file's rows, as the export writes it, under its own row id.
+    const p = { ...pin("Main & 1st"), lat: 40.6, lon: -73.9, seq: 1 };
+    const ring = newPolygon(
+      [
+        { lat: 40.599, lon: -73.901 },
+        { lat: 40.601, lon: -73.901 },
+        { lat: 40.601, lon: -73.899 },
+        { lat: 40.599, lon: -73.899 },
+      ],
+      "Around",
+    );
+    const rows = tree([file("client.csv", [p.id])], doc({ pins: [p], polygons: [ring] }), {
+      looseTemporary: [ring.id],
+    });
+    const temporary = rootNamed(rows, PLACE_ROOT.temporary);
+    // No Polygons folder at the top of the heading: the area is with its pin.
+    expect(labels(temporary.children)).toEqual(["client.csv"]);
+    const pinRow = temporary.children![0].children![0].children![0];
+    expect(pinRow.label).toBe("TMC-001");
+    expect(labels(pinRow.children)).toEqual(["Around"]);
+    expect(pinRow.children![0].id).toBe(placeItemId(TEMPORARY, "polygons", ring.id));
+    // And the file's export takes the area with it, while the heading's is
+    // unchanged — the scope is what the panel shows under the row.
+    expect(scopeContents(placeFileId("client.csv"), shelf({ files: [file("client.csv", [p.id])], looseTemporary: [ring.id] }), doc({ pins: [p], polygons: [ring] })).polygons).toEqual([ring]);
+  });
+
+  it("keeps an item filed by hand in its container — it pairs only with what shares it", () => {
+    // ATR-001 loose at the top, TMC-001 inside a file, and a camera numbered
+    // 001 placed beside ATR-001 but dragged into the file: the file's own
+    // pin of that number claims it, not the nearer one outside.
+    const outside = { ...pin("Route 9"), lat: 40.6, lon: -73.9, type: "ATR" as const, seq: 1 };
+    const inside = { ...pin("Main & 1st"), lat: 40.7, lon: -73.8, seq: 1 };
+    const dragged = { ...newCamera(40.6001, -73.9001, "CAM-001"), placed: true };
+    const rows = tree([file("client.kmz", [inside.id, dragged.id])], doc({ pins: [outside, inside], cameras: [dragged] }), {
+      looseTemporary: [outside.id],
+    });
+    const temporary = rootNamed(rows, PLACE_ROOT.temporary);
+    expect(labels(temporary.children)).toEqual(["ATR", "client.kmz"]);
+    expect(temporary.children![0].children![0].children).toBeUndefined();
+    const fileTmc = temporary.children![1].children![0];
+    expect(labels(fileTmc.children![0].children)).toEqual(["CAM-001"]);
+
+    // Not placed, the same camera goes to the nearest pin of its number.
+    const free = { ...dragged, placed: false };
+    const freeRows = tree([file("client.kmz", [inside.id, free.id])], doc({ pins: [outside, inside], cameras: [free] }), {
+      looseTemporary: [outside.id],
+    });
+    const atr = rootNamed(freeRows, PLACE_ROOT.temporary).children![0];
+    expect(labels(atr.children![0].children)).toEqual(["CAM-001"]);
+  });
+
+  it("keeps an area under Temporary Places out from under a kept pin — the two headings are two documents", () => {
+    const p = { ...pin("Main & 1st"), lat: 40.6, lon: -73.9, seq: 1 };
+    const ring = newPolygon(
+      [
+        { lat: 40.599, lon: -73.901 },
+        { lat: 40.601, lon: -73.901 },
+        { lat: 40.601, lon: -73.899 },
+        { lat: 40.599, lon: -73.899 },
+      ],
+      "Around",
+    );
+    // The pin loose under My Places; the area loose under Temporary Places.
+    const rows = tree([], doc({ pins: [p], polygons: [ring] }), { looseTemporary: [ring.id] });
+    expect(labels(rootNamed(rows, PLACE_ROOT.mine).children)).toEqual(["TMC"]);
+    expect(labels(rootNamed(rows, PLACE_ROOT.mine).children![0].children![0].children)).toBeUndefined();
+    expect(labels(rootNamed(rows, PLACE_ROOT.temporary).children)).toEqual(["Polygons"]);
+  });
+
+  it("lists a route under its container, rolled up, faded and marked as not exported", () => {
+    const route = newRoute(
+      "Route 001",
+      { at: { lat: 0, lon: 0 }, label: "Main St", address: "1 Main St" },
+      { at: { lat: 1, lon: 1 }, label: "High St", address: "2 High St" },
+      [],
+      "",
+    );
+    const mine = rootNamed(tree([], doc({ routes: [route] })), PLACE_ROOT.mine);
+    const group = groupOf(mine, "Route");
+    expect(group.id).toBe(placeKindId(MINE, "routes"));
+    expect(group.muted).toBe(true);
+    expect(group.note).toBe("not exported");
+    expect(group.collapsedByDefault).toBe(true);
+    expect(group.exportable).toBeUndefined();
+    expect(group.children![0].muted).toBe(true);
+    expect(group.children![0].exportable).toBeUndefined();
   });
 
   it("names a route by its own name, with its two ends underneath", () => {
@@ -267,14 +388,15 @@ describe("one row per item", () => {
     expect(groupOf(mine, "Route").children![0].hint).toBe("Main St to High St");
   });
 
-  it("starts every group rolled up, and only the groups", () => {
+  it("starts every folder of the arrangement rolled up, and only those", () => {
     const p = pin();
     const rows = tree([file("a.kmz", [p.id])], doc({ pins: [p] }));
     const temporary = rootNamed(rows, PLACE_ROOT.temporary);
     const fileRow = temporary.children![0];
     expect(temporary.collapsedByDefault).toBeUndefined();
     expect(fileRow.collapsedByDefault).toBeUndefined();
-    expect(groupOf(fileRow, "Pin").collapsedByDefault).toBe(true);
+    expect(groupOf(fileRow, "TMC").collapsedByDefault).toBe(true);
+    expect(groupOf(fileRow, "TMC").children![0].collapsedByDefault).toBeUndefined();
   });
 
   it("lists pins in the order Location details lists them — a route's pins together", () => {
@@ -299,7 +421,7 @@ describe("one row per item", () => {
     const expected = orderedPins(panelEntries(contents.pins, contents.routes)).map((p) => p.origName);
     expect(expected).toEqual(["r1", "r2", "lone"]);
 
-    const pins = groupOf(rootNamed(tree([], contents), PLACE_ROOT.mine), "Pins");
+    const pins = groupOf(rootNamed(tree([], contents), PLACE_ROOT.mine), "ATR");
     expect(pins.children?.map((node) => node.hint)).toEqual(
       expected.map((name) => `Source: ${name}`),
     );
@@ -312,7 +434,7 @@ describe("one row per item", () => {
       tree([file("a.kmz", [second.id, first.id])], doc({ pins: [first, second] })),
       PLACE_ROOT.temporary,
     ).children![0];
-    expect(groupOf(row, "Pins").children?.map((node) => node.label)).toEqual(["TMC-001", "TMC-002"]);
+    expect(groupOf(row, "TMC").children?.map((node) => node.label)).toEqual(["TMC-001", "TMC-002"]);
   });
 });
 
@@ -514,22 +636,44 @@ describe("what the panel is hiding", () => {
     expect(hiddenItemIds(shelf(), doc({ pins: [a, b] }), state)).toEqual(new Set([a.id]));
   });
 
-  it("hides one file's pins from their group, without touching the file beside it", () => {
+  it("hides one file's pins from their type folder, without touching the file beside it", () => {
     const [a, b] = [pin(), pin()];
     const files = [file("a.kmz", [a.id]), file("b.kmz", [b.id])];
     const contents = doc({ pins: [a, b] });
     const group = rootNamed(tree(files, contents), PLACE_ROOT.temporary).children![0].children![0];
-    expect(group.id).toBe(placeKindId(inFile("a.kmz"), "pins"));
+    expect(group.id).toBe(typeFolder(inFile("a.kmz"), "TMC"));
     expect(hiddenItemIds(shelf({ files }), contents, toggleLayer(group, {}))).toEqual(new Set([a.id]));
   });
 
-  it("hides the analyst's loose pins from their group, without touching an uploaded file's", () => {
+  it("hides the analyst's loose pins from their type folder, without touching an uploaded file's", () => {
     const [loose, theirs] = [pin(), pin()];
     const files = [file("a.kmz", [theirs.id])];
     const contents = doc({ pins: [loose, theirs] });
     const group = rootNamed(tree(files, contents), PLACE_ROOT.mine).children![0];
-    expect(group.id).toBe(MINE_LAYER.pins);
+    expect(group.id).toBe(typeFolder(MINE, "TMC"));
     expect(hiddenItemIds(shelf({ files }), contents, toggleLayer(group, {}))).toEqual(new Set([loose.id]));
+  });
+
+  it("hides a pin and what is filed under it from the pin's own box, and the pin alone stays a row of its own", () => {
+    const p = { ...pin(), lat: 40.6, lon: -73.9 };
+    const ring = newPolygon(
+      [
+        { lat: 40.599, lon: -73.901 },
+        { lat: 40.601, lon: -73.901 },
+        { lat: 40.601, lon: -73.899 },
+        { lat: 40.599, lon: -73.899 },
+      ],
+      "Around",
+    );
+    const contents = doc({ pins: [p], polygons: [ring] });
+    const pinRow = rootNamed(tree([], contents), PLACE_ROOT.mine).children![0].children![0];
+    expect(pinRow.selfLeaf).toBe(true);
+    // The pin's box takes the area with it…
+    expect(hiddenItemIds(shelf(), contents, toggleLayer(pinRow, {}))).toEqual(new Set([p.id, ring.id]));
+    // …and the area's own box takes only the area, leaving the pin's row mixed.
+    const areaOnly = toggleLayer(pinRow.children![0], {});
+    expect(hiddenItemIds(shelf(), contents, areaOnly)).toEqual(new Set([ring.id]));
+    expect(layerCheck(pinRow, areaOnly)).toBe("mixed");
   });
 
   it("hides what is filed in a folder from the folder's row", () => {
@@ -686,7 +830,7 @@ describe("folders of the analyst's own", () => {
 
   it("keeps the loose work ahead of everything under My Places", () => {
     const tree = rows([folder("Kept", "k", { home: "mine" })], [], doc({ pins: [pin()] }));
-    expect(labels(rootNamed(tree, PLACE_ROOT.mine).children)).toEqual(["Pin", "Kept"]);
+    expect(labels(rootNamed(tree, PLACE_ROOT.mine).children)).toEqual(["TMC", "Kept"]);
   });
 
   it("nests a folder's folders under it, as deep as they go", () => {
@@ -704,7 +848,7 @@ describe("folders of the analyst's own", () => {
     expect(site.children![1].children).toEqual([]);
   });
 
-  it("draws what is filed in a folder under it, grouped by kind, ahead of its files and folders", () => {
+  it("draws what is filed in a folder under it, arranged, ahead of its files and folders", () => {
     const [p, c] = [pin(), camera()];
     const tree = rows(
       [folder("Site A", "a", { items: [p.id, c.id] }), folder("North", "n", { parentId: "a" })],
@@ -712,8 +856,8 @@ describe("folders of the analyst's own", () => {
       doc({ pins: [p], cameras: [c] }),
     );
     const site = rootNamed(tree, PLACE_ROOT.temporary).children![0];
-    expect(labels(site.children)).toEqual(["Pin", "Camera", "in.kmz", "North"]);
-    expect(site.children![0].id).toBe(placeKindId(inFolder("a"), "pins"));
+    expect(labels(site.children)).toEqual(["TMC", "Cameras", "in.kmz", "North"]);
+    expect(site.children![0].id).toBe(typeFolder(inFolder("a"), "TMC"));
     expect(site.children![0].children![0].id).toBe(placeItemId(inFolder("a"), "pins", p.id));
     // Filed in the folder, the pin is not loose work any more.
     expect(rootNamed(tree, PLACE_ROOT.mine).children).toEqual([]);
@@ -767,10 +911,10 @@ describe("folders of the analyst's own", () => {
       expect(placed(placeFolderId("n"))).toEqual({ home: "temporary", parentId: "n" });
     });
 
-    it("goes beside a picked item, file or group — into whatever stands over it", () => {
+    it("goes beside a picked item, file or folder of the arrangement — into whatever stands over it", () => {
       expect(placed(placeItemId(inFile("client.kmz"), "pins", p.id))).toEqual({ home: "temporary", parentId: null });
       expect(placed(placeFileId("client.kmz"))).toEqual({ home: "temporary", parentId: null });
-      expect(placed(MINE_LAYER.pins)).toEqual({ home: "mine", parentId: null });
+      expect(placed(typeFolder(MINE, "TMC"))).toEqual({ home: "mine", parentId: null });
     });
 
     it("falls back to Temporary Places for a row the tree no longer has", () => {
@@ -820,6 +964,125 @@ describe("folders of the analyst's own", () => {
       "Site A",
     ]);
     expect(entriesUnder(filed, inFile("top.kmz"))).toEqual([]);
+  });
+});
+
+/**
+ * Earth's rule for new work: what you make goes into the folder — or the
+ * file — you have picked; the filing is what a step does beside adding the
+ * item, so one undo takes both.
+ */
+describe("where new work lands", () => {
+  const p = pin();
+  const folders = [
+    folder("Site A", "a"),
+    folder("North", "n", { parentId: "a" }),
+    folder("Kept", "k", { home: "mine" }),
+  ];
+  const files = [file("client.kmz", [p.id])];
+  const filed = shelf({ files, folders });
+  const rows = placesTree(filed, doc({ pins: [p, pin()] }), NO_ICONS);
+  const lands = (id: string | null) => newItemDestination(rows, filed, id);
+
+  it("goes to the top of Temporary Places when nothing is picked — made, on the map, and not kept", () => {
+    expect(lands(null)).toEqual(TEMPORARY);
+  });
+
+  it("goes to the top of a picked heading", () => {
+    expect(lands(PLACE_ROOT.mine)).toEqual(MINE);
+    expect(lands(PLACE_ROOT.temporary)).toEqual(TEMPORARY);
+  });
+
+  it("goes into a picked folder, however deep, under either heading", () => {
+    expect(lands(placeFolderId("a"))).toEqual(inFolder("a"));
+    expect(lands(placeFolderId("n"))).toEqual(inFolder("n"));
+    expect(lands(placeFolderId("k"))).toEqual(inFolder("k"));
+  });
+
+  it("goes into a picked file — unlike a new folder, which a file cannot hold", () => {
+    expect(lands(placeFileId("client.kmz"))).toEqual(inFile("client.kmz"));
+    expect(folderPlacement(rows, folders, placeFileId("client.kmz"))).toEqual({ home: "temporary", parentId: null });
+  });
+
+  it("goes beside a picked item or folder of the arrangement — into the file, folder or heading it sits in", () => {
+    expect(lands(placeItemId(inFile("client.kmz"), "pins", p.id))).toEqual(inFile("client.kmz"));
+    expect(lands(typeFolder(inFile("client.kmz"), "TMC"))).toEqual(inFile("client.kmz"));
+    expect(lands(typeFolder(MINE, "TMC"))).toEqual(MINE);
+  });
+
+  it("falls back to Temporary Places for a row the tree no longer has", () => {
+    expect(lands(placeFolderId("gone"))).toEqual(TEMPORARY);
+  });
+
+  describe("filing what was made", () => {
+    it("lists it in the picked folder", () => {
+      const next = fileItemsInto(filed, inFolder("n"), ["x", "y"]);
+      expect(next.folders.find((entry) => entry.id === "n")!.items).toEqual(["x", "y"]);
+      expect(itemContainer(next, "x")).toEqual(inFolder("n"));
+      expect(itemHome(next, "x")).toBe("temporary");
+      expect(itemHome(fileItemsInto(filed, inFolder("k"), ["x"]), "x")).toBe("mine");
+    });
+
+    it("lists it as the loose work under Temporary Places", () => {
+      const next = fileItemsInto(filed, TEMPORARY, ["x"]);
+      expect(next.looseTemporary).toEqual(["x"]);
+      expect(itemContainer(next, "x")).toEqual(TEMPORARY);
+    });
+
+    it("lists nothing under My Places — loose there is what nothing claims", () => {
+      const next = fileItemsInto(filed, MINE, ["x"]);
+      expect(next).toBe(filed);
+      expect(itemContainer(next, "x")).toEqual(MINE);
+    });
+
+    it("lists it with what a file brought", () => {
+      const next = fileItemsInto(filed, inFile("client.kmz"), ["x"]);
+      expect(next.files[0].items).toEqual([p.id, "x"]);
+    });
+
+    it("hands the very same shelf back with nothing to file", () => {
+      expect(fileItemsInto(filed, inFolder("a"), [])).toBe(filed);
+    });
+
+    it("sends it to the top of Temporary Places when the folder has gone meanwhile", () => {
+      const next = fileItemsInto(filed, inFolder("gone"), ["x"]);
+      expect(next.looseTemporary).toEqual(["x"]);
+      expect(next.folders).toBe(filed.folders);
+    });
+
+    it("leaves the rest of the document as it was — the shelf is the document itself", () => {
+      const withRegion = { ...filed, region: "SOCAL" };
+      expect(fileItemsInto(withRegion, inFolder("a"), ["x"]).region).toBe("SOCAL");
+    });
+  });
+
+  describe("where a new file goes under a destination", () => {
+    it("names the folder and its heading", () => {
+      expect(placementIn(filed, inFolder("n"))).toEqual({ home: "temporary", parentId: "n" });
+      expect(placementIn(filed, inFolder("k"))).toEqual({ home: "mine", parentId: "k" });
+    });
+
+    it("names no folder at the top of a heading", () => {
+      expect(placementIn(filed, MINE)).toEqual({ home: "mine", parentId: null });
+      expect(placementIn(filed, TEMPORARY)).toEqual({ home: "temporary", parentId: null });
+    });
+
+    it("falls back to the top of Temporary Places for a folder that has gone", () => {
+      expect(placementIn(filed, inFolder("gone"))).toEqual({ home: "temporary", parentId: null });
+    });
+  });
+
+  describe("what the panel says the destination is", () => {
+    it("names the folder, the file or the heading", () => {
+      expect(describeDestination(filed, inFolder("a"))).toBe("Site A");
+      expect(describeDestination(filed, inFile("client.kmz"))).toBe("client.kmz");
+      expect(describeDestination(filed, MINE)).toBe("My Places");
+      expect(describeDestination(filed, TEMPORARY)).toBe("Temporary Places");
+    });
+
+    it("says Temporary Places for a folder that has gone", () => {
+      expect(describeDestination(filed, inFolder("gone"))).toBe("Temporary Places");
+    });
   });
 });
 
@@ -950,13 +1213,24 @@ describe("what a row offers", () => {
     }
   });
 
-  it("lets every file, folder and item be renamed", () => {
+  it("lets every file, folder and item be renamed — the three study folders included", () => {
     const group = fileRow.children![0];
     expect(fileRow.renamable).toBe(true);
+    // The app's own TMC folder. What the pins in it collect is the analyst's
+    // to say, and the name goes into the file (DEV-356).
     expect(group.renamable).toBe(true);
     expect(group.children![0].renamable).toBe(true);
     expect(mine.children![0].renamable).toBe(true);
     expect(mine.children![0].children![0].renamable).toBe(true);
+  });
+
+  it("leaves a client's own folder and a trailing one unrenamable — the file names those", () => {
+    const theirs = { ...pin("North Rd"), type: "SOURCE" as const, sourceName: "North Rd", sourceFolder: ["Points"] };
+    const loose = area();
+    const rows = tree([], doc({ pins: [theirs], polygons: [loose] }));
+    const under = rootNamed(rows, PLACE_ROOT.mine).children!;
+    expect(labels(under)).toEqual(["Points", "Polygons"]);
+    for (const node of under) expect(node.renamable).toBeUndefined();
   });
 
   it("lets a file be picked and closed, never deleted", () => {
@@ -982,18 +1256,18 @@ describe("what a row offers", () => {
     expect(mine.children![0].children![0].draggable).toBe(true);
     expect(fileRow.draggable).toBe(true);
     expect(folderRow.draggable).toBe(true);
-    expect(group.draggable).toBeUndefined();
-    expect(mine.children![0].draggable).toBeUndefined();
+    expect(group.draggable).toBe(true);
+    expect(mine.children![0].draggable).toBe(true);
   });
 
-  it("lets a folder, a file and a heading take a drop — never an item, never a group", () => {
+  it("lets folders, files, headings and pins take drops, but not generated groups", () => {
     const group = fileRow.children![0];
     expect(folderRow.dropTarget).toBe(true);
     expect(fileRow.dropTarget).toBe(true);
     expect(mine.dropTarget).toBe(true);
     expect(temporary.dropTarget).toBe(true);
     expect(group.dropTarget).toBeUndefined();
-    expect(group.children![0].dropTarget).toBeUndefined();
+    expect(group.children![0].dropTarget).toBe(true);
   });
 });
 
@@ -1005,7 +1279,6 @@ describe("remembering Temporary Places in this browser", () => {
       visibility: {},
       folders: [],
       looseTemporary: [],
-      folderNames: {},
     });
   });
 
@@ -1024,16 +1297,6 @@ describe("remembering Temporary Places in this browser", () => {
     saveTemporary(shelf({ files: [file("kept.kmz", [p.id], { home: "mine" })] }), doc({ pins: [p] }), {});
     expect(loadTemporary().files).toEqual([]);
     expect(loadTemporary().contents.pins).toEqual([]);
-  });
-
-  it("brings a file's renamed folders back with the file", () => {
-    const p = pin();
-    saveTemporary(
-      shelf({ files: [file("client.kmz", [p.id], { folderNames: { pins: "Study points" } })] }),
-      doc({ pins: [p] }),
-      {},
-    );
-    expect(loadTemporary().files[0].folderNames).toEqual({ pins: "Study points" });
   });
 
   it("brings the analyst's folders back, nesting and all — and only Temporary Places'", () => {
@@ -1067,25 +1330,20 @@ describe("remembering Temporary Places in this browser", () => {
     expect(back.looseTemporary).toEqual([dropped.id]);
   });
 
-  it("brings back what the heading's own groups were renamed to", () => {
-    const dropped = pin();
-    saveTemporary(
-      shelf({ looseTemporary: [dropped.id], temporaryFolderNames: { pins: "Loose ends" }, folderNames: { pins: "Mine" } }),
-      doc({ pins: [dropped] }),
-      {},
-    );
-    expect(loadTemporary().folderNames).toEqual({ pins: "Loose ends" });
-  });
-
-  it("reads a cache written before there were folders as having none", () => {
+  it("reads a cache written when groups could be renamed, and one from before there were folders", () => {
     saveTemporary(shelf({ files: [file("a.kmz", [])] }), EMPTY_PLACE_DOC, {});
     const raw = JSON.parse(localStorage.getItem("mappingTool_places")!);
+    // A cache from the build that let groups be renamed carried the names;
+    // nothing reads them now, and they are simply left where they lie.
+    raw.folderNames = { pins: "Loose ends" };
+    raw.files[0].folderNames = { pins: "Study points" };
+    localStorage.setItem("mappingTool_places", JSON.stringify(raw));
+    expect(loadTemporary().files.map((f) => f.name)).toEqual(["a.kmz"]);
+
     delete raw.folders;
     delete raw.folderNames;
     localStorage.setItem("mappingTool_places", JSON.stringify(raw));
-
     expect(loadTemporary().folders).toEqual([]);
-    expect(loadTemporary().folderNames).toEqual({});
     expect(loadTemporary().files.map((f) => f.name)).toEqual(["a.kmz"]);
   });
 
@@ -1222,5 +1480,118 @@ describe("when the cache will not hold everything", () => {
       {},
     );
     expect(loadTemporary().files.map((f) => f.name)).toEqual(["huge.kmz", "small.kmz"]);
+  });
+});
+
+describe("manual moves override the displayed arrangement", () => {
+  const setup = () => {
+    const atr = { ...newPin(1, 2, "ATR", "ylw"), type: "ATR" as const };
+    const camera = newCamera(1, 2, "CAM-001");
+    const line = newPath([{ lat: 1, lon: 2 }, { lat: 1.01, lon: 2 }], "Untitled Path");
+    const polygon = newPolygon([
+      { lat: 0, lon: 1 }, { lat: 0, lon: 3 },
+      { lat: 2, lon: 3 }, { lat: 2, lon: 1 },
+    ], "Area");
+    return {
+      ...doc({ pins: [atr], cameras: [camera], paths: [line], polygons: [polygon] }),
+      ...shelf({ files: [file("test coordinates.csv", [atr.id, camera.id, line.id, polygon.id])] }),
+    };
+  };
+  const rows = (d: PlaceDoc & PlaceShelf) => placesTree(d, d, NO_ICONS);
+  const target = placeFileId("test coordinates.csv");
+
+  it.each(["cameras", "paths", "polygons"] as const)("detaches %s even when dropped onto its existing file", (kind) => {
+    const before = setup();
+    const id = before[kind][0].id;
+    const rowId = placeItemNodeId(before, kind, id);
+    expect(ancestorsOf(rows(before), rowId).some((n) => n.label === "ATR-001")).toBe(true);
+    const next = movePlaceRow(before, rows(before), rowId, target);
+    expect(next).not.toBe(before);
+    expect(next[kind][0].manualPlacement).toBe(true);
+    expect(findNode(rows(next), target)?.children?.some((n) => n.id === rowId)).toBe(true);
+    expect(before[kind][0].manualPlacement).toBeUndefined();
+    expect(movePlaceRow(next, rows(next), rowId, target)).toBe(next);
+    saveTemporary(next, next, {});
+    const restored = loadTemporary();
+    expect(restored.contents[kind][0].manualPlacement).toBe(true);
+    expect(findNode(placesTree(restored, restored.contents, NO_ICONS), target)?.children?.some((n) => n.id === rowId)).toBe(true);
+  });
+
+  it.each(["file", "pin", "heading"])("moves only the camera to a %s and leaves its path under the original pin", (destination) => {
+    const initial = setup();
+    const tmc = newPin(5, 6, "Target", "ylw");
+    const before = {
+      ...initial,
+      pins: [...initial.pins, tmc],
+      files: [...initial.files, file("target.csv", [tmc.id])],
+    };
+    const cameraId = placeItemNodeId(before, "cameras", before.cameras[0].id);
+    const pinId = placeItemNodeId(before, "pins", tmc.id);
+    const to = destination === "pin" ? pinId : destination === "file" ? placeFileId("target.csv") : PLACE_ROOT.mine;
+    const next = movePlaceRow(before, rows(before), cameraId, to);
+    const pathId = placeItemNodeId(next, "paths", before.paths[0].id);
+    expect(ancestorsOf(rows(next), pathId).at(-1)?.label).toBe("ATR-001");
+    expect(next.paths[0].manualParentPinId).toBe(before.pins[0].id);
+    expect(itemContainer(next, before.paths[0].id)).toEqual(inFile("test coordinates.csv"));
+    expect(next.paths[0].points).toEqual(before.paths[0].points);
+    expect(scopeContents(target, next, next).paths).toHaveLength(1);
+    if (destination === "pin") {
+      expect(ancestorsOf(rows(next), placeItemNodeId(next, "cameras", before.cameras[0].id)).at(-1)?.id).toBe(pinId);
+      expect(next.cameras[0].manualParentPinId).toBe(tmc.id);
+      const renamed = { ...next, pins: next.pins.map((pin) => ({ ...pin, nameOverride: "Different number 999" })) };
+      expect(ancestorsOf(rows(renamed), placeItemNodeId(renamed, "cameras", before.cameras[0].id)).at(-1)?.id).toBe(pinId);
+      const detached = movePlaceRow(next, rows(next), placeItemNodeId(next, "cameras", before.cameras[0].id), placeFileId("target.csv"));
+      expect(detached.cameras[0].manualParentPinId).toBeUndefined();
+      expect(ancestorsOf(rows(detached), placeItemNodeId(detached, "cameras", before.cameras[0].id)).at(-1)?.id).toBe(placeFileId("target.csv"));
+    }
+  });
+
+  it.each(["cameras", "paths", "polygons"] as const)("keeps explicit %s parents across save/load, then follows the parent when its folder moves", (kind) => {
+    const before = setup();
+    const itemId = placeItemNodeId(before, kind, before[kind][0].id);
+    const pinId = placeItemNodeId(before, "pins", before.pins[0].id);
+    const next = movePlaceRow(before, rows(before), itemId, pinId);
+    expect(next[kind][0].manualParentPinId).toBe(before.pins[0].id);
+    saveTemporary(next, next, {});
+    const restored = loadTemporary();
+    expect(restored.contents[kind][0].manualParentPinId).toBe(before.pins[0].id);
+    const kept = movePlaceRow(next, rows(next), target, PLACE_ROOT.mine);
+    expect(ancestorsOf(rows(kept), placeItemNodeId(kept, kind, before[kind][0].id)).at(-1)?.id).toBe(pinId);
+  });
+
+  it("moves ATR with every displayed descendant, including items stored outside its file", () => {
+    const initial = setup();
+    const before = {
+      ...initial,
+      files: [file("test coordinates.csv", [initial.pins[0].id]), file("destination.csv", [])],
+      looseTemporary: [initial.cameras[0].id, initial.paths[0].id, initial.polygons[0].id],
+    };
+    const source = typeFolder(inFile("test coordinates.csv"), "ATR");
+    expect(findNode(rows(before), source)?.draggable).toBe(true);
+    const next = movePlaceRow(before, rows(before), source, placeFileId("destination.csv"));
+    expect(next.files[0].items).toEqual([]);
+    expect(new Set(next.files[1].items)).toEqual(new Set([
+      initial.pins[0].id, initial.cameras[0].id, initial.paths[0].id, initial.polygons[0].id,
+    ]));
+    expect(next.looseTemporary).toEqual([]);
+    expect(findNode(rows(next), source)).toBeNull();
+    const moved = findNode(rows(next), typeFolder(inFile("destination.csv"), "ATR"));
+    expect(moved?.count).toBe(4);
+    expect(moved?.children?.[0].children).toHaveLength(3);
+    expect(scopeContents(placeFileId("destination.csv"), next, next).cameras).toEqual(next.cameras);
+  });
+
+  it("moves an entire file with automatically attached items when crossing headings", () => {
+    const initial = setup();
+    const before = {
+      ...initial,
+      files: [file("test coordinates.csv", [initial.pins[0].id])],
+      looseTemporary: [initial.cameras[0].id, initial.paths[0].id, initial.polygons[0].id],
+    };
+    const next = movePlaceRow(before, rows(before), target, PLACE_ROOT.mine);
+    expect(next.files[0].home).toBe("mine");
+    expect(next.files[0].items).toHaveLength(4);
+    expect(next.looseTemporary).toEqual([]);
+    expect(findNode(rows(next), target)?.count).toBe(4);
   });
 });

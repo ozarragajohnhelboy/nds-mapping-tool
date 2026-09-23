@@ -1,12 +1,16 @@
 """Naming rules ported from buildName() in mapping_tool_v3.0.html."""
 import pytest
 
+from app.constants import DEFAULT_FILENAME_TEMPLATE
 from app.models import Pin
 from app.naming import (
     build_name,
     build_names,
-    normalize_atr_duration,
+    export_filename,
+    safe_file_stem,
     seq_in_name,
+    study_folder_name,
+    study_folder_names,
     visible_seq,
 )
 
@@ -21,7 +25,8 @@ def make(type_="TMC", **kwargs) -> Pin:
         ("ATR-001", 1),
         ("CAM-001", 1),
         # The study settings trailing the stem are not the number.
-        ("ATR-012 48-HR VOLUME", 12),
+        ("ATR-012 Volume Class", 12),
+        ("ATR-012 Volume Class Speed (Large)", 12),
         ("TMC-007 6HR (2 PERSON)", 7),
         # Nothing to read: the export pairs a camera with a pin by this number,
         # so "no number" has to stay distinguishable from "number zero".
@@ -71,7 +76,7 @@ def test_tmc_duration_is_trimmed_and_blank_ignored():
 
 
 def test_other_is_prefix_and_counter_only():
-    pin = make("OTHER", tmc_duration="6HR", atr_subtype_select="24-HR VOLUME")
+    pin = make("OTHER", tmc_duration="6HR", atr_volume=True, atr_large=True)
     assert build_name([pin], 0) == "OTHER-001"
 
 
@@ -87,25 +92,203 @@ def test_other_suffix_ignores_leading_dash():
     assert build_name([make("OTHER", label="ASBW", other_suffix="-ABC")], 0) == "ASBW-ABC"
 
 
-def test_atr_subtype_only():
-    pin = make("ATR", atr_subtype_select="24-HR VOLUME")
-    assert build_name([pin], 0) == "ATR-001 24-HR VOLUME"
+# ── ATR study options (DEV-355) ─────────────────────────────────────────────
+# Four checkboxes in place of the old duration and region-specific count type:
+# Volume, Class and Speed, plus "more than 2 lanes". Every combination of them
+# is enumerated below — that is the whole naming rule, and the frontend's
+# "buildNames — ATR study options" block asserts the identical table.
 
 
-@pytest.mark.parametrize("raw", ["48", "48-", "48HR", "48 HR", "48-HR", " 48-hr "])
-def test_atr_custom_duration_replaces_subtype_prefix(raw):
-    pin = make("ATR", atr_subtype_select="24-HR VOLUME CLASS (2 MACHINES)",
-               atr_duration_custom=raw)
-    assert build_name([pin], 0) == "ATR-001 48-HR VOLUME CLASS (2 MACHINES)"
+def atr_name(pin: Pin) -> str:
+    """This pin's name, with the ATR folder speaking for none of its options.
+
+    The table below is the rule for what one pin's *own* name carries. A pin
+    alone in the ATR folder has every option it is ticked for hoisted into the
+    folder's name instead (DEV-356), so a second counter with nothing ticked
+    stands beside it here: the two share nothing, the folder has nothing to
+    say, and each pin carries its own words. The hoisting itself is tested
+    under "the ATR folder speaks for its pins" further down.
+    """
+    return build_names([pin, make("ATR")])[0]
 
 
-def test_atr_custom_duration_without_subtype_forms_volume():
-    pin = make("ATR", atr_duration_custom="72")
-    assert build_name([pin], 0) == "ATR-001 72-HR VOLUME"
+ATR_COMBINATIONS = [
+    # (volume, klass, speed, large, name)
+    (False, False, False, False, "ATR-001"),
+    (True, False, False, False, "ATR-001 Volume"),
+    (False, True, False, False, "ATR-001 Class"),
+    (False, False, True, False, "ATR-001 Speed"),
+    (True, True, False, False, "ATR-001 Volume Class"),
+    (True, False, True, False, "ATR-001 Volume Speed"),
+    (False, True, True, False, "ATR-001 Class Speed"),
+    (True, True, True, False, "ATR-001 Volume Class Speed"),
+    (False, False, False, True, "ATR-001 (Large)"),
+    (True, False, False, True, "ATR-001 Volume (Large)"),
+    (False, True, False, True, "ATR-001 Class (Large)"),
+    (False, False, True, True, "ATR-001 Speed (Large)"),
+    (True, True, False, True, "ATR-001 Volume Class (Large)"),
+    (True, False, True, True, "ATR-001 Volume Speed (Large)"),
+    (False, True, True, True, "ATR-001 Class Speed (Large)"),
+    (True, True, True, True, "ATR-001 Volume Class Speed (Large)"),
+]
 
 
-def test_atr_no_duration_no_subtype():
-    assert build_name([make("ATR")], 0) == "ATR-001"
+@pytest.mark.parametrize("volume,klass,speed,large,expected", ATR_COMBINATIONS)
+def test_every_combination_of_atr_study_options(volume, klass, speed, large, expected):
+    pin = make("ATR", atr_volume=volume, atr_class=klass, atr_speed=speed, atr_large=large)
+    assert atr_name(pin) == expected
+
+
+def test_a_new_atr_pin_starts_with_nothing_ticked():
+    """The defaults are all four off, so a fresh pin is simply "ATR-001"."""
+    pin = make("ATR")
+    assert (pin.atr_volume, pin.atr_class, pin.atr_speed, pin.atr_large) == (
+        False, False, False, False,
+    )
+    assert build_name([pin], 0) == "ATR-001"
+
+
+def test_study_options_keep_their_order_however_they_were_ticked():
+    """The order is the rule's, not the analyst's — two counters doing the same
+    study have to produce the same name."""
+    ticked_backwards = make("ATR", atr_speed=True, atr_class=True, atr_volume=True)
+    assert atr_name(ticked_backwards) == "ATR-001 Volume Class Speed"
+
+
+def test_large_is_the_only_bracketed_option_and_comes_last():
+    pin = make("ATR", atr_class=True, atr_speed=True, atr_large=True)
+    name = atr_name(pin)
+    assert name == "ATR-001 Class Speed (Large)"
+    assert name.count("(") == 1
+    assert name.endswith("(Large)")
+
+
+def test_study_options_follow_the_pin_s_own_number():
+    pins = [make("ATR"), make("ATR", atr_volume=True), make("ATR", atr_large=True)]
+    assert build_names(pins) == ["ATR-001", "ATR-002 Volume", "ATR-003 (Large)"]
+
+
+def test_study_options_follow_a_custom_label():
+    pin = make("ATR", label="ASBW", atr_volume=True, atr_speed=True)
+    assert atr_name(pin) == "ASBW-001 Volume Speed"
+
+
+def test_study_options_are_appended_to_a_kept_client_name():
+    pin = make("ATR", source_name="Bon Air St", atr_volume=True, atr_large=True)
+    assert atr_name(pin) == "Bon Air St Volume (Large)"
+
+
+def test_the_pin_s_color_says_nothing_about_its_name():
+    """atr_color_key picks the pushpin; the study options write the words.
+
+    Ticking Speed turns a pin green in the browser (DEV-357), but the two are
+    still different questions: a color picked by hand renames nothing, and a
+    green pin with nothing ticked is still plain ATR-001.
+    """
+    assert atr_name(make("ATR", atr_color_key="grn")) == "ATR-001"
+    assert atr_name(make("ATR", atr_color_key="purple")) == "ATR-001"
+    assert atr_name(make("ATR", atr_speed=True)) == "ATR-001 Speed"
+    assert atr_name(make("ATR", atr_speed=True, atr_color_key="purple")) == "ATR-001 Speed"
+
+
+# ── The ATR folder speaks for its pins (DEV-356) ────────────────────────────
+# What every counter in the ATR folder is measuring is said once, by the
+# folder, and left off the pins inside it — the client's own convention, where
+# "ATR (Volume Class)" holds ATR-001 to ATR-004 and only the odd one out
+# carries a word of its own. frontend/tests/studyFolders.test.ts asserts the
+# same rules on the other side.
+
+
+def test_the_folder_says_what_every_counter_shares_and_the_pins_say_the_rest():
+    """The example from the client's naming convention, rule for rule."""
+    pins = [
+        make("ATR", atr_volume=True, atr_class=True),
+        make("ATR", atr_volume=True, atr_class=True),
+        make("ATR", atr_volume=True, atr_class=True),
+        make("ATR", atr_volume=True, atr_class=True, atr_speed=True),
+    ]
+    assert study_folder_name(pins, "ATR") == "ATR (Volume Class)"
+    assert build_names(pins) == ["ATR-001", "ATR-002", "ATR-003", "ATR-004 Speed"]
+
+
+def test_one_counter_differing_puts_the_word_back_on_every_other_pin():
+    """An intersection, not a majority: nine doing Volume and Class and one
+    doing Volume alone leaves the folder able to say only Volume."""
+    pins = [make("ATR", atr_volume=True, atr_class=True) for _ in range(9)]
+    pins.append(make("ATR", atr_volume=True))
+    assert study_folder_name(pins, "ATR") == "ATR (Volume)"
+    assert build_names(pins)[0] == "ATR-001 Class"
+    assert build_names(pins)[9] == "ATR-010"
+
+
+def test_a_folder_of_counters_that_share_nothing_says_nothing():
+    pins = [make("ATR", atr_volume=True), make("ATR", atr_speed=True)]
+    assert study_folder_name(pins, "ATR") == "ATR"
+    assert build_names(pins) == ["ATR-001 Volume", "ATR-002 Speed"]
+
+
+def test_large_is_never_hoisted_however_many_share_it():
+    """It describes the road, not the count, so it stays on the location."""
+    pins = [make("ATR", atr_volume=True, atr_large=True) for _ in range(3)]
+    assert study_folder_name(pins, "ATR") == "ATR (Volume)"
+    assert build_names(pins) == ["ATR-001 (Large)", "ATR-002 (Large)", "ATR-003 (Large)"]
+
+
+def test_a_counter_in_a_client_s_own_folder_is_spoken_for_by_nobody():
+    """It is not in the ATR folder, so it neither narrows what that folder can
+    say nor loses a word to it."""
+    pins = [
+        make("ATR", atr_volume=True, atr_class=True),
+        make("ATR", atr_volume=True, atr_class=True),
+        make("ATR", source_name="North Rd", source_folder=["Points"], atr_speed=True),
+    ]
+    assert study_folder_name(pins, "ATR") == "ATR (Volume Class)"
+    assert build_names(pins) == ["ATR-001", "ATR-002", "North Rd Speed"]
+
+
+def test_a_pin_the_analyst_filed_by_hand_is_spoken_for_by_nobody():
+    pins = [
+        make("ATR", atr_volume=True, atr_class=True),
+        make("ATR", atr_volume=True, manual_placement=True),
+    ]
+    assert study_folder_name(pins, "ATR") == "ATR (Volume Class)"
+    assert build_names(pins) == ["ATR-001", "ATR-002 Volume"]
+
+
+def test_the_tmc_and_other_folders_are_named_after_their_type():
+    """Only ATR gathers anything: a TMC duration is free text and "(2 PERSON)"
+    describes one junction, so neither is something a folder can say once."""
+    pins = [make("TMC", tmc_duration="6HR"), make("TMC", tmc_duration="6HR"), make("OTHER")]
+    assert study_folder_names(pins) == {"TMC": "TMC", "ATR": "ATR", "OTHER": "OTHER"}
+    assert build_names(pins) == ["TMC-001 6HR", "TMC-002 6HR", "OTHER-001"]
+
+
+def test_a_document_with_no_atr_pins_has_a_plain_atr_folder():
+    assert study_folder_name([make("TMC")], "ATR") == "ATR"
+    assert study_folder_name([], "ATR") == "ATR"
+
+
+def test_a_typed_name_replaces_the_one_the_app_keeps_up_to_date():
+    """And is used verbatim, spaces, brackets and all — which is how a duration
+    the app knows nothing about gets into the folder name."""
+    pins = [make("ATR", atr_volume=True, atr_class=True, atr_speed=True) for _ in range(3)]
+    names = {"ATR": "ATR (48 Hr Volume Class Speed)"}
+    assert study_folder_name(pins, "ATR", names) == "ATR (48 Hr Volume Class Speed)"
+    # And the pins are unchanged by it: what they leave out is decided by the
+    # checkboxes, not by what the folder happens to be called.
+    assert build_names(pins) == ["ATR-001", "ATR-002", "ATR-003"]
+
+
+def test_a_typed_name_is_taken_for_any_of_the_three_folders():
+    pins = [make("TMC"), make("ATR"), make("OTHER")]
+    names = {"TMC": "Turning counts", "ATR": "Tube counts", "OTHER": "Everything else"}
+    assert study_folder_names(pins, names) == names
+
+
+def test_a_blank_typed_name_is_no_name_at_all():
+    pins = [make("ATR", atr_volume=True)]
+    assert study_folder_name(pins, "ATR", {"ATR": "   "}) == "ATR (Volume)"
+    assert study_folder_name(pins, "ATR", {"ATR": ""}) == "ATR (Volume)"
 
 
 def test_name_override_is_used_verbatim():
@@ -115,8 +298,8 @@ def test_name_override_is_used_verbatim():
 def test_name_override_short_circuits_type_extras():
     pin = make("TMC", name_override="Main & 5th", tmc_duration="48HR", persons=3)
     assert build_name([pin], 0) == "Main & 5th"
-    atr = make("ATR", name_override="Count 7", atr_duration_custom="72",
-               atr_subtype_select="24-HR VOLUME")
+    atr = make("ATR", name_override="Count 7", atr_volume=True, atr_class=True,
+               atr_speed=True, atr_large=True)
     assert build_name([atr], 0) == "Count 7"
     other = make("OTHER", name_override="Gate B", label="X", other_suffix="Z")
     assert build_name([other], 0) == "Gate B"
@@ -129,15 +312,6 @@ def test_blank_name_override_falls_back_to_auto_name():
 def test_name_override_does_not_disturb_numbering():
     pins = [make("TMC", name_override="Custom"), make("TMC")]
     assert build_names(pins) == ["Custom", "TMC-002"]
-
-
-@pytest.mark.parametrize(
-    ("raw", "expected"),
-    [("48", "48-HR"), ("48-", "48-HR"), ("48-HR", "48-HR"), ("48hr", "48-HR"),
-     ("72 HRS", "72-HR"), ("", ""), ("  ", ""), ("-HR", "")],
-)
-def test_normalize_atr_duration(raw, expected):
-    assert normalize_atr_duration(raw) == expected
 
 
 # ── The client's own Custom ID ──────────────────────────────────────────────
@@ -168,9 +342,9 @@ def test_custom_id_takes_its_place_in_the_run():
 
 def test_the_study_settings_follow_the_id():
     """The id belongs to the location; the settings describe the study of it."""
-    pin = make("ATR", custom_id="821007", atr_duration_custom="48",
-               atr_subtype_select="24-HR VOLUME CLASS")
-    assert build_name([pin], 0) == "ATR-001 821007 48-HR VOLUME CLASS"
+    pin = make("ATR", custom_id="821007", atr_volume=True, atr_class=True,
+               atr_large=True)
+    assert atr_name(pin) == "ATR-001 821007 Volume Class (Large)"
 
 
 def test_a_tmc_wears_its_id_ahead_of_its_duration_and_persons():
@@ -210,7 +384,7 @@ def test_a_custom_id_rides_along_on_a_name_override():
 
 @pytest.mark.parametrize("typed", [
     "ATR-004 821007",
-    "ATR-004 821007 48-HR VOLUME",
+    "ATR-004 821007 Volume Class",
     # A hyphen is an edge as much as a space is.
     "ATR-821007",
 ])
@@ -260,3 +434,64 @@ def test_a_bracketed_id_is_never_read_as_the_pin_number():
     assert visible_seq(make("ATR", custom_id="ABC-12345", source_name="Bon Air St"),
                        "Bon Air St ABC-12345") is None
     assert visible_seq(make("TMC", custom_id="ABC-12345"), "TMC-001 ABC-12345") == 1
+
+
+# ── The output filename ─────────────────────────────────────────────────────
+# Mirrored by safeFileStem/exportFileName in frontend/src/naming.ts, which
+# names the download. These cases are the contract both sides keep.
+
+
+def test_the_shared_template_survives_being_made_safe():
+    """Reset, then export without typing: the name is the template, readable.
+
+    Only the (City/State) slash may move, and it becomes a hyphen — every other
+    character of the convention has to come through untouched, or "the same
+    template everywhere" stops meaning the same filename everywhere.
+    """
+    assert safe_file_stem(DEFAULT_FILENAME_TEMPLATE) == (
+        "MAP_(Firm)_(Client Name)_(City-State)_(Dates)_v#"
+    )
+
+
+@pytest.mark.parametrize(
+    "typed,expected",
+    [
+        # A completed name comes through as typed.
+        ("MAP_Kimley_Acme_Austin-TX_2026-09-22_v1",
+         "MAP_Kimley_Acme_Austin-TX_2026-09-22_v1"),
+        # The city and state as somebody would write them: the separator has to
+        # become one a filesystem will take, not disappear into the words.
+        ("MAP_Kimley_Acme_Austin/TX_2026-09-22_v1",
+         "MAP_Kimley_Acme_Austin-TX_2026-09-22_v1"),
+        # Windows' other refusals, and a whole path pasted in.
+        ('MAP_A:B*C?D"E<F>G|H', "MAP_A-B-C-D-E-F-G-H"),
+        ("C:\\Users\\me\\MAP_Acme_v1", "C-Users-me-MAP_Acme_v1"),
+        # Saved under a trailing dot or space, Windows drops it silently — so
+        # the name the analyst reads back is not the one they typed.
+        ("MAP_Acme_v1. ", "MAP_Acme_v1"),
+        # Nothing to name it after.
+        ("", "Output"),
+        ("   ", "Output"),
+    ],
+)
+def test_a_typed_name_becomes_a_filename(typed, expected):
+    assert safe_file_stem(typed) == expected
+
+
+@pytest.mark.parametrize(
+    "typed,export_format,expected",
+    [
+        ("MAP_Acme_v1", "kmz", "MAP_Acme_v1.kmz"),
+        ("MAP_Acme_v1", "kml", "MAP_Acme_v1.kml"),
+        # Typed with the extension already on it — once is once.
+        ("MAP_Acme_v1.kmz", "kmz", "MAP_Acme_v1.kmz"),
+        ("MAP_Acme_v1.KMZ", "kmz", "MAP_Acme_v1.kmz"),
+        # Typed for one format, exported as the other: the extension is the
+        # format actually being written, and there is still only one of it.
+        ("MAP_Acme_v1.kmz", "kml", "MAP_Acme_v1.kml"),
+        # A version is the end of the name, not an extension — ".v2" stays.
+        ("MAP_Acme.v2", "kmz", "MAP_Acme.v2.kmz"),
+    ],
+)
+def test_the_extension_goes_on_exactly_once(typed, export_format, expected):
+    assert export_filename(typed, export_format) == expected

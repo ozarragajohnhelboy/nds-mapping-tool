@@ -34,7 +34,7 @@ from app.constants import (
 )
 from app.kml_io import parse_kml_text, parse_kmz_bytes
 from app.kmz_builder import build_kml, build_kmz
-from app.models import LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
+from app.models import ExportPin, LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
 from app.naming import build_names
 
 FLOAT_RE = re.compile(r"-?\d+\.\d+")
@@ -84,14 +84,19 @@ def test_a_kept_client_name_still_takes_the_study_settings():
         Pin(lat=40.0, lon=-73.0, source_name="Bon Air St", type="TMC",
             tmc_duration="6HR", persons=2),
         Pin(lat=40.1, lon=-73.1, source_name="W 9th St", type="ATR",
-            atr_subtype_select="24-HR VOLUME"),
+            atr_volume=True, atr_class=True),
+        # A second counter with nothing ticked, so the ATR folder has nothing
+        # the two share to say for them and the options above stay on the pin
+        # they belong to (DEV-356).
+        Pin(lat=40.15, lon=-73.15, source_name="Front St", type="ATR"),
         Pin(lat=40.2, lon=-73.2, source_name="Live Oak Rd", type="OTHER"),
         Pin(lat=40.3, lon=-73.3, source_name="Emma St", type="OTHER",
             other_suffix="212"),
     ]
     assert build_names(pins) == [
         "Bon Air St 6HR (2 PERSON)",
-        "W 9th St 24-HR VOLUME",
+        "W 9th St Volume Class",
+        "Front St",
         "Live Oak Rd",  # no automatic "-001" bolted onto a client's name
         "Emma St-212",  # …but a suffix somebody typed is still theirs
     ]
@@ -115,8 +120,8 @@ def test_kmz_is_valid_zip_with_doc_kml():
 
 def test_atr_and_other_folders_and_styles():
     pins = [
-        Pin(lat=40.0, lon=-73.0, type="ATR", speed_request=False),
-        Pin(lat=40.1, lon=-73.1, type="ATR", speed_request=True),
+        Pin(lat=40.0, lon=-73.0, type="ATR", atr_color_key="red"),
+        Pin(lat=40.1, lon=-73.1, type="ATR", atr_color_key="grn"),
         Pin(lat=40.2, lon=-73.2, type="OTHER", other_color_key="pink"),
     ]
     kml = build_kml(pins)
@@ -128,6 +133,40 @@ def test_atr_and_other_folders_and_styles():
     # full style block always present, even for unused types
     for style_id in ("tmcPin", "atrPinRed", "atrPinGreen", "otherPin-wht"):
         assert f'<Style id="{style_id}">' in kml
+    # …except purple, which nothing here wears (see the next test).
+    assert "atrPinPurple" not in kml
+
+
+def test_a_purple_atr_pin_is_written_in_the_purple_pushpin():
+    """The third ATR color (DEV-357). Its style is written only when a pin wears
+    it, so a document without one keeps the style block it has always had."""
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="ATR", atr_color_key="purple", atr_class=True),
+        Pin(lat=40.1, lon=-73.1, type="ATR"),
+    ]
+    kml = build_kml(pins)
+    assert (
+        '<Style id="atrPinPurple"><IconStyle><scale>1.0</scale>'
+        "<Icon><href>http://maps.google.com/mapfiles/kml/pushpin/purple-pushpin.png</href>"
+        "</Icon></IconStyle>"
+    ) in kml
+    assert '<Placemark id="atr-pin-001"><name>ATR-001 Class</name><styleUrl>#atrPinPurple</styleUrl>' in kml
+    # A pin nobody gave a color to is red, as every ATR pin used to be.
+    assert '<Placemark id="atr-pin-002"><name>ATR-002</name><styleUrl>#atrPinRed</styleUrl>' in kml
+    # The three ATR styles sit together, in the order the style block keeps.
+    assert kml.index('id="atrPinRed"') < kml.index('id="atrPinGreen"') < kml.index('id="atrPinPurple"')
+
+
+def test_only_an_atr_pin_brings_the_purple_style_in():
+    """An OTHER pin can be purple too, but it has a style of its own — and a
+    pin that is not ATR any more is not wearing its ATR color."""
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="OTHER", other_color_key="purple"),
+        Pin(lat=40.1, lon=-73.1, type="TMC", atr_color_key="purple"),
+    ]
+    kml = build_kml(pins)
+    assert "atrPinPurple" not in kml
+    assert "<styleUrl>#otherPin-purple</styleUrl>" in kml
 
 
 def test_source_pins_keep_their_name_color_and_description():
@@ -252,9 +291,11 @@ def test_generated_kml_roundtrips_complete_editor_state():
             orig_name="Original ATR",
             type="ATR",
             label="COUNT",
-            atr_subtype_select="24-HR VOLUME CLASS SPEED (4 MACHINES)",
-            atr_duration_custom="216-HR",
-            speed_request=True,
+            atr_volume=True,
+            atr_class=True,
+            atr_speed=True,
+            atr_large=True,
+            atr_color_key="purple",
         ),
         Pin(
             lat=40.3,
@@ -273,18 +314,121 @@ def test_generated_kml_roundtrips_complete_editor_state():
     assert [pin.model_dump() for pin in restored] == [pin.model_dump() for pin in pins]
 
 
-def test_tmc_pin_exports_as_point_only_no_polygon():
-    """The app must never auto-generate a study-area polygon for a TMC pin."""
+# ── Study areas ─────────────────────────────────────────────────────────
+# The yellow square round a TMC pin. The v3 macro drew one for every TMC pin at
+# export; the app draws it the moment a pin becomes TMC, as a polygon in the
+# document linked to its pin by pin_id, and the export writes what it is
+# handed. Everything here is about that link: it is the pairing, and nothing
+# is generated for a pin that arrives without one.
+
+
+def study_area(
+    pin_id: str, lat: float, lon: float, half: float = 0.0004, name: str = "Untitled Polygon"
+) -> MapPolygon:
+    """The square the frontend makes for a TMC pin: four corners round the pin,
+    open (the map keeps the closure implicit), carrying the pin's id."""
+    ring = [
+        LatLon(lat=lat + half, lon=lon + half),
+        LatLon(lat=lat + half, lon=lon - half),
+        LatLon(lat=lat - half, lon=lon - half),
+        LatLon(lat=lat - half, lon=lon + half),
+    ]
+    return MapPolygon(name=name, ring=ring, pin_id=pin_id)
+
+
+def test_a_tmc_pin_exports_with_exactly_one_square():
+    """The file a client opens: the pin, then its study area, inside TMC."""
+    pin = ExportPin(id="tmc-a", lat=40.6, lon=-73.9)
+    kml = build_kml([pin], [study_area("tmc-a", 40.6, -73.9)])
+    assert kml.count("<Polygon>") == 1
+    assert '<Style id="mapPoly">' in kml
+    assert kml.count("<name>Untitled Polygon</name>") == 1
+    # Directly after its pin — the very next placemark — and inside the TMC
+    # folder rather than a trailing Polygons one.
+    pin_at = kml.index('<Placemark id="tmc-pin-001">')
+    square_at = kml.index("<Placemark><name>Untitled Polygon</name>")
+    assert pin_at < square_at
+    assert kml.index("</Placemark>", pin_at) + len("</Placemark>") == square_at
+    assert kml.index("<Folder><name>TMC</name>") < pin_at
+    assert "<Folder><name>Polygons</name>" not in kml
+    assert "<styleUrl>#mapPoly</styleUrl>" in kml
+    # Closed back to its first corner, so Google Earth strokes all four sides.
+    corners = ring_coords(kml)
+    assert len(corners) == 5 and corners[0] == corners[-1]
+
+
+def test_a_tmc_pin_without_a_square_exports_as_a_point_alone():
+    """The export writes squares, it does not make them: a pin whose square
+    was deleted, or one uploaded from an older export whose squares came in as
+    plain polygons, is a point and nothing else."""
     kml = build_kml([Pin(lat=40.6, lon=-73.9)])
     assert '<Placemark id="tmc-pin-001">' in kml
     assert "<Polygon>" not in kml
-    assert "tmc-poly" not in kml
     assert "Untitled Polygon" not in kml
     assert 'id="mapPoly"' not in kml  # no polygon style when there are none
 
 
+def test_a_renamed_study_area_keeps_its_name():
+    pin = ExportPin(id="tmc-a", lat=40.6, lon=-73.9)
+    kml = build_kml([pin], [study_area("tmc-a", 40.6, -73.9, name="Main & Broad study area")])
+    assert kml.count("<Polygon>") == 1
+    assert "<name>Main & Broad study area</name>".replace("&", "&amp;") in kml
+    assert "Untitled Polygon" not in kml
+
+
+def test_a_study_area_follows_its_pin_by_link_not_by_geometry():
+    """The square is the pin's wherever the two have ended up. Here it has
+    been resized until its pin stands outside it and another pin stands
+    inside — and it is still written under its own pin."""
+    pins = [
+        ExportPin(id="tmc-a", lat=40.6, lon=-73.9),
+        ExportPin(id="tmc-b", lat=40.7, lon=-73.8),  # inside the square below
+    ]
+    kml = build_kml(pins, [study_area("tmc-a", 40.7, -73.8)])
+    assert kml.count("<Polygon>") == 1
+    assert kml.index('<Placemark id="tmc-pin-001"') < kml.index("<Polygon>")
+    assert kml.index("<Polygon>") < kml.index('<Placemark id="tmc-pin-002"')
+
+
+def test_a_study_area_is_written_ahead_of_an_area_drawn_round_its_pin():
+    """Directly after its pin means before anything else the pin owns, even
+    an area that was drawn earlier and so sits earlier in the list."""
+    pin = ExportPin(id="tmc-a", lat=40.6, lon=-73.9)
+    drawn_first = MapPolygon(name="Site boundary", ring=[
+        LatLon(lat=40.5, lon=-74.0), LatLon(lat=40.5, lon=-73.8),
+        LatLon(lat=40.7, lon=-73.8), LatLon(lat=40.7, lon=-74.0),
+    ])
+    kml = build_kml([pin], [drawn_first, study_area("tmc-a", 40.6, -73.9)])
+    assert kml.count("<Polygon>") == 2
+    assert kml.index("<name>Untitled Polygon</name>") < kml.index("<name>Site boundary</name>")
+    assert "<Folder><name>Polygons</name>" not in kml
+
+
+def test_a_study_area_whose_pin_is_not_exported_pairs_with_nothing():
+    """Linked, not guessed: exporting a folder that holds the square but not
+    its pin writes the square in the trailing Polygons folder, not under the
+    unrelated pin that happens to stand inside it."""
+    bystander = ExportPin(id="tmc-b", lat=40.6, lon=-73.9)
+    kml = build_kml([bystander], [study_area("tmc-a", 40.6, -73.9)])
+    assert kml.count("<Polygon>") == 1
+    assert kml.index("<Folder><name>Polygons</name>") < kml.index("<Polygon>")
+
+
+def test_a_study_area_survives_a_round_trip_as_a_plain_polygon():
+    """An older export's squares come back as polygons the app draws and keeps
+    — not as squares linked to anything, which is why opening one never makes
+    a second square for the pin."""
+    pin = ExportPin(id="tmc-a", lat=40.6, lon=-73.9)
+    kml = build_kml([pin], [study_area("tmc-a", 40.6, -73.9)])
+    _pins, restored, _paths, _cameras, _icons, skipped = parse_kml_text(kml)
+    assert skipped == 0
+    assert len(restored) == 1
+    assert restored[0].name == "Untitled Polygon"
+    assert restored[0].pin_id == ""
+
+
 def test_uploaded_polygons_are_preserved_on_export():
-    """Uploaded overlays are re-emitted verbatim; the app still adds none itself."""
+    """Uploaded overlays are re-emitted verbatim; the export adds none itself."""
     ring = [
         LatLon(lat=40.6, lon=-73.9),
         LatLon(lat=40.6, lon=-73.8),
@@ -342,11 +486,27 @@ def test_a_ring_that_already_closes_is_not_closed_again():
     assert corners[0] == corners[-1] == "-74,40,0"
 
 
-def test_every_exported_area_is_named_untitled_polygon():
-    """The app's own "Area N" labels are for its list, not for Google Earth."""
-    kml = build_kml([Pin(lat=40.6, lon=-73.9)], [drawn("Area 1"), drawn("Area 2")])
+def test_an_area_exports_under_its_own_name_and_an_unnamed_one_as_untitled_polygon():
+    """What the Places panel calls an area is what Google Earth calls it: the
+    name it was given, or Earth's own default for one nobody has named."""
+    kml = build_kml(
+        [Pin(lat=40.6, lon=-73.9)],
+        [drawn("Site A boundary"), drawn(""), drawn("   ")],
+    )
+    assert "<name>Site A boundary</name>" in kml
     assert kml.count("<name>Untitled Polygon</name>") == 2
-    assert "Area 1" not in kml and "Area 2" not in kml
+
+
+def test_a_path_exports_under_its_own_name_too():
+    kml = build_kml(
+        [],
+        paths=[
+            MapPath(name="Kerb line", points=[LatLon(lat=40, lon=-74), LatLon(lat=40.1, lon=-74)]),
+            MapPath(name="", points=[LatLon(lat=40, lon=-74), LatLon(lat=40.1, lon=-74)]),
+        ],
+    )
+    assert "<name>Kerb line</name>" in kml
+    assert kml.count("<name>Untitled Path</name>") == 1
 
 
 def test_polygon_around_a_pin_is_filed_directly_under_that_pin():
@@ -402,9 +562,9 @@ def test_nested_and_loose_polygons_both_survive_a_round_trip():
     _pins, restored, _paths, _cameras, _icons, skipped = parse_kml_text(kml)
     assert skipped == 0
     # Rings survive intact, plus the closing corner the export writes to make
-    # Google Earth draw the last side. The names do not survive: both come back
-    # as exported.
-    assert [p.name for p in restored] == ["Untitled Polygon"] * 2
+    # Google Earth draw the last side — and so do the names, now that the file
+    # calls an area what the panel calls it.
+    assert [p.name for p in restored] == ["Area 1", "Area 2"]
     assert [(p.lat, p.lon) for p in restored[0].ring] == [
         (p.lat, p.lon) for p in [*SQUARE, SQUARE[0]]
     ]
@@ -427,7 +587,8 @@ def test_paths_export_as_an_open_linestring():
     assert "<coordinates>-73.5,40.5,0 -73.4,40.6,0</coordinates>" in kml
     # Never closed back to the start — that would be a ring, not a path.
     assert "<LinearRing>" not in kml
-    assert "<name>Untitled Path</name>" in kml
+    # Under the name the panel gives it.
+    assert "<name>Path 1</name>" in kml
 
 
 def test_a_path_left_alone_draws_green_the_way_it_always_has():
@@ -670,7 +831,7 @@ def test_a_camera_and_the_path_beside_it_are_filed_under_their_pin():
         "ATR",
         "ATR-001",
         "CAM-001",
-        "Untitled Path",
+        "Path 1",
     ]
 
 
@@ -712,7 +873,7 @@ def test_a_path_follows_the_camera_it_was_drawn_nearest_to():
         "CAM-001",
         "ATR-002",
         "CAM-002",
-        "Untitled Path",
+        "Path 1",
     ]
 
 
@@ -729,7 +890,7 @@ def test_a_path_drawn_where_there_is_no_camera_falls_back_to_the_paths_folder():
         "ATR",
         "ATR-001",
         "Paths",
-        "Untitled Path",
+        "Path 1",
     ]
 
 
@@ -764,7 +925,7 @@ def test_a_route_is_left_whole_by_the_arrangement():
         "Routes",
         "Route 001",
         "Main St-001",
-        "Untitled Path",
+        "Route 001",
         "Cameras",
         "CAM-001",
     ]
@@ -906,3 +1067,90 @@ def test_an_icon_does_not_unlock_the_pin_folders():
     for folder in ("TMC", "ATR", "OTHER"):
         assert f"<Folder><name>{folder}</name>" not in kml
     assert "<Folder><name>Icons</name>" in kml
+
+
+# ── Study folder names (DEV-356) ────────────────────────────────────────────
+# The three folders the app files its own pins into are named by the analyst,
+# and the ATR folder is named by the app until they do — see
+# naming.study_folder_name. The names arrive on the request because they are
+# worked out over the whole document while only part of it may be written.
+
+
+def test_the_analysts_name_for_a_study_folder_is_what_the_file_says():
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="TMC"),
+        Pin(lat=40.1, lon=-73.1, type="ATR"),
+        Pin(lat=40.2, lon=-73.2, type="OTHER"),
+    ]
+    kml = build_kml(
+        pins,
+        study_folders={
+            "TMC": "Turning counts",
+            "ATR": "ATR (48 Hr Volume Class Speed)",
+            "OTHER": "Everything else",
+        },
+    )
+    assert "<Folder><name>Turning counts</name>" in kml
+    assert "<Folder><name>ATR (48 Hr Volume Class Speed)</name>" in kml
+    assert "<Folder><name>Everything else</name>" in kml
+    # And the folder it replaced is not in the file twice over.
+    assert "<Folder><name>ATR</name>" not in kml
+
+
+def test_a_renamed_study_folder_keeps_its_place_in_the_document():
+    """TMC → ATR → OTHER is the order whatever the three are called — the name
+    is a label, and the arrangement goes by the study type."""
+    pins = [
+        Pin(lat=40.2, lon=-73.2, type="OTHER"),
+        Pin(lat=40.1, lon=-73.1, type="ATR"),
+        Pin(lat=40.0, lon=-73.0, type="TMC"),
+    ]
+    kml = build_kml(pins, study_folders={"TMC": "Zed", "ATR": "Alpha", "OTHER": "Mid"})
+    assert kml.index("<Folder><name>Zed</name>") < kml.index("<Folder><name>Alpha</name>")
+    assert kml.index("<Folder><name>Alpha</name>") < kml.index("<Folder><name>Mid</name>")
+
+
+def test_a_study_folder_name_is_xml_escaped():
+    pins = [Pin(lat=40.0, lon=-73.0, type="ATR")]
+    kml = build_kml(pins, study_folders={"ATR": 'A & <"B">'})
+    assert "<Folder><name>A &amp; &lt;&quot;B&quot;&gt;</name>" in kml
+
+
+def test_a_client_folder_of_the_same_name_is_left_as_the_client_named_it():
+    """Their file's own "ATR" folder is theirs. The two are one folder, and it
+    reads as the client wrote it rather than taking the analyst's label."""
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="SOURCE", source_name="North Rd", source_folder=["ATR"]),
+        Pin(lat=40.1, lon=-73.1, type="ATR"),
+    ]
+    kml = build_kml(pins, study_folders={"ATR": "Tube counts"})
+    assert "<Folder><name>ATR</name>" in kml
+    assert "<Folder><name>Tube counts</name>" not in kml
+
+
+def test_a_nested_client_folder_named_for_a_study_type_is_theirs_too():
+    pins = [
+        Pin(
+            lat=40.0,
+            lon=-73.0,
+            type="SOURCE",
+            source_name="North Rd",
+            source_folder=["ATR", "North"],
+        ),
+    ]
+    kml = build_kml(pins, study_folders={"ATR": "Tube counts"})
+    assert "<Folder><name>ATR</name><open>1</open><Folder><name>North</name>" in kml
+    assert "Tube counts" not in kml
+
+
+def test_a_caller_that_sends_no_names_gets_the_ones_the_app_keeps_up_to_date():
+    """Otherwise the words the pins leave out would be lost altogether: the
+    folder has to say what build_names stopped the pins from saying."""
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="ATR", atr_volume=True, atr_class=True),
+        Pin(lat=40.1, lon=-73.1, type="ATR", atr_volume=True, atr_class=True, atr_speed=True),
+    ]
+    kml = build_kml(pins)
+    assert "<Folder><name>ATR (Volume Class)</name>" in kml
+    assert "<name>ATR-001</name>" in kml
+    assert "<name>ATR-002 Speed</name>" in kml

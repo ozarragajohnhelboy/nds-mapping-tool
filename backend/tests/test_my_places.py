@@ -67,9 +67,11 @@ def a_pin(**over) -> dict:
         "nameOverride": "",
         "persons": 1,
         "tmcDuration": "",
-        "atrSubtypeSelect": "",
-        "atrDurationCustom": "",
-        "speedRequest": False,
+        "atrVolume": False,
+        "atrClass": False,
+        "atrSpeed": False,
+        "atrLarge": False,
+        "atrColorKey": "red",
         "otherColorKey": "ylw",
         "otherSuffix": "",
         "sourceName": "",
@@ -244,7 +246,6 @@ def test_kept_file_rows_survive_a_sign_out(client):
             "name": "client.kmz",
             "openedAt": 17,
             "items": ["p1"],
-            "folderNames": {},
             "parentId": None,
         }
     ]
@@ -271,33 +272,6 @@ def test_where_everything_is_filed_survives_a_sign_out(client):
     assert document["folders"][0]["items"] == ["p2"]
 
 
-def test_renamed_folders_survive_a_sign_out(client):
-    """A group renamed in the Places panel keeps its name on whatever it is a
-    folder of — the file, or the document for the loose work — so both come
-    back as they were left, and a group never renamed comes back with nothing
-    to say about it."""
-    client.put(
-        "/api/my-places",
-        json={
-            "pins": [a_pin(id="p1"), a_pin(id="p2")],
-            "files": [
-                {
-                    "id": "f1",
-                    "name": "client.kmz",
-                    "openedAt": 17,
-                    "items": ["p1"],
-                    "folderNames": {"pins": "Study points"},
-                }
-            ],
-            "folderNames": {"pins": "Counts"},
-        },
-    )
-
-    document = client.get("/api/my-places").json()["document"]
-    assert document["files"][0]["folderNames"] == {"pins": "Study points"}
-    assert document["folderNames"] == {"pins": "Counts"}
-
-
 def test_the_analysts_folders_survive_a_sign_out(client):
     """A folder is a name and the folder it sits in; both have to come back
     for the browser to draw the nesting again."""
@@ -313,23 +287,99 @@ def test_the_analysts_folders_survive_a_sign_out(client):
 
     document = client.get("/api/my-places").json()["document"]
     assert document["folders"] == [
-        {"id": "a", "name": "Site A", "parentId": None, "createdAt": 1, "items": [], "folderNames": {}},
-        {"id": "n", "name": "North", "parentId": "a", "createdAt": 2, "items": [], "folderNames": {}},
+        {"id": "a", "name": "Site A", "parentId": None, "createdAt": 1, "items": []},
+        {"id": "n", "name": "North", "parentId": "a", "createdAt": 2, "items": []},
     ]
 
 
-def test_a_document_saved_before_folders_could_be_renamed_still_loads(client, store):
-    """Rows written by an earlier build carry no folder names at all; they read
-    as never renamed rather than failing to load."""
+def test_a_document_saved_when_groups_could_be_renamed_still_loads(client, store):
+    """Rows written while the panel let its groups be renamed carry a
+    `folderNames` map on the document and on each file. The panel's folders
+    are the file's own now, named as the file names them, so the map is
+    dropped on the way in rather than failing the load — and a row written
+    before folders existed at all reads as having none."""
     store.rows["nds-26013"] = {
         "pins": [a_pin(id="p1")],
-        "files": [{"id": "f1", "name": "client.kmz", "openedAt": 17, "items": ["p1"]}],
+        "files": [
+            {
+                "id": "f1",
+                "name": "client.kmz",
+                "openedAt": 17,
+                "items": ["p1"],
+                "folderNames": {"pins": "Study points"},
+            }
+        ],
+        "folderNames": {"pins": "Counts"},
     }
 
     document = client.get("/api/my-places").json()["document"]
-    assert document["folderNames"] == {}
-    assert document["files"][0]["folderNames"] == {}
+    assert "folderNames" not in document
+    assert "folderNames" not in document["files"][0]
     assert document["folders"] == []
+
+
+def test_the_study_folder_names_are_kept_with_the_document(client):
+    """The one field here that is not scoped to My Places: those folders belong
+    to the document, and this row is the only place their names are kept
+    (DEV-356)."""
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [a_pin(id="p1")],
+            "studyFolders": {"ATR": "ATR (48 Hr Volume Class Speed)"},
+        },
+    )
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["studyFolders"] == {"ATR": "ATR (48 Hr Volume Class Speed)"}
+
+
+def test_a_document_saved_before_study_folders_could_be_renamed_still_loads(client, store):
+    """No names kept means every study folder is called after its type, which
+    is exactly what an empty map means."""
+    store.rows["nds-26013"] = {"pins": [a_pin(id="p1")]}
+
+    document = client.get("/api/my-places").json()["document"]
+    assert document["studyFolders"] == {}
+
+
+def test_each_atr_pin_keeps_the_color_it_was_given(client):
+    """Red, green and purple, one per pin — none of them in step with another
+    (DEV-357)."""
+    colors = ["purple", "red", "grn"]
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [
+                a_pin(id=f"p{i}", type="ATR", atrColorKey=color)
+                for i, color in enumerate(colors)
+            ]
+        },
+    )
+
+    pins = client.get("/api/my-places").json()["document"]["pins"]
+    assert [pin["atrColorKey"] for pin in pins] == colors
+
+
+def test_a_row_saved_before_atr_colors_keeps_the_colors_it_showed(client, store):
+    """Written when the only choice was South Central's speed toggle, which
+    turned a pin green: the pins come back the colors they were, and the next
+    save writes a color and no longer the flag."""
+    legacy = []
+    for pin_id, speed in (("green", True), ("red", False)):
+        pin = a_pin(id=pin_id, type="ATR", speedRequest=speed)
+        del pin["atrColorKey"]
+        legacy.append(pin)
+    store.rows["nds-26013"] = {"pins": legacy}
+
+    document = client.get("/api/my-places").json()["document"]
+    assert [pin["atrColorKey"] for pin in document["pins"]] == ["grn", "red"]
+    assert all("speedRequest" not in pin for pin in document["pins"])
+
+    client.put("/api/my-places", json=document)
+    _username, saved = store.saves[-1]
+    assert [pin["atrColorKey"] for pin in saved["pins"]] == ["grn", "red"]
+    assert all("speedRequest" not in pin for pin in saved["pins"])
 
 
 def test_routes_are_kept_now(client):

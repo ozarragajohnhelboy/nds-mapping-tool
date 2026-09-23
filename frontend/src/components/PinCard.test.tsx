@@ -4,21 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { PinCard } from "./PinCard";
 import { buildAppNames, buildNames } from "../naming";
 import { newPin } from "../types";
-import type { OtherPreset, Pin, PricingDistance, RegionInfo } from "../types";
+import type { OtherPreset, Pin, PricingDistance } from "../types";
 
 const presets: OtherPreset[] = [
   { key: "red", label: "Red", hex: "#E74C3C" },
   { key: "wht", label: "White", hex: "#F2F2F2" },
 ];
-
-const region: RegionInfo = {
-  key: "FL_SE",
-  label: "FL & SE",
-  atrSubtypes: ["24-HR VOLUME"],
-  filenameTemplate: "MAP",
-  hideAtrDuration: false,
-  allowSpeedToggle: false,
-};
 
 /** A pin as an upload from a client's own KMZ leaves it. */
 const uploaded = (overrides: Partial<Pin> = {}): Pin => ({
@@ -40,7 +31,6 @@ const card = (pin: Pin, overrides: Partial<CardProps> = {}): CardProps => ({
   pin,
   name: buildNames([pin])[0],
   appName: buildAppNames([pin])[0],
-  region,
   presets,
   defaultOtherKey: "purple",
   highlighted: false,
@@ -96,7 +86,8 @@ describe("PinCard — a pin uploaded from a client's file", () => {
     await openDetails();
 
     expect(screen.queryByLabelText("Duration")).not.toBeInTheDocument();
-    expect(screen.queryByText("Count type")).not.toBeInTheDocument();
+    expect(screen.queryByText("Study options")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: "More than 2 lanes" })).not.toBeInTheDocument();
     expect(screen.queryByText("Pin color")).not.toBeInTheDocument();
   });
 

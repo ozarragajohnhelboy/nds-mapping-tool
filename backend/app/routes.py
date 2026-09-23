@@ -23,6 +23,7 @@ from .constants import (
     ICON_SHAPES,
     OTHER_PIN_PRESETS,
     REGIONS,
+    STUDY_AREA_SIDE_M,
 )
 from .database import (
     clear_my_places,
@@ -32,6 +33,7 @@ from .database import (
 )
 from .kml_io import ParseError, parse_location_file, parse_route_file, parse_upload
 from .kmz_builder import build_kml, build_kmz
+from .naming import export_filename
 from .models import (
     GenerateRequest,
     MyPlacesDocument,
@@ -88,9 +90,16 @@ def config() -> dict:
         "version": APP_VERSION,
         "googleMapsApiKey": settings.google_maps_api_key,
         "defaultRegion": DEFAULT_REGION,
+        # One template, served once, for every region — a region has no
+        # filename convention of its own to send (DEV-354).
         "defaultFilenameTemplate": DEFAULT_FILENAME_TEMPLATE,
         "defaultOtherKey": DEFAULT_OTHER_KEY,
         "otherPinPresets": OTHER_PIN_PRESETS,
+        # How big the study-area square round a TMC pin is, in metres a side.
+        # The browser draws the square, so it needs the number, and it takes it
+        # from here rather than carrying one of its own: a size that lived in
+        # two places would be two sizes the day one of them was edited.
+        "studyAreaSideMeters": STUDY_AREA_SIDE_M,
         # What an export may be written as, and which one the picker opens on.
         # Served for the reason the lists above are: the browser offers the
         # choice and the backend acts on it, so a format either side knew about
@@ -104,17 +113,7 @@ def config() -> dict:
         "iconShapes": ICON_SHAPES,
         "defaultIconShape": DEFAULT_ICON_SHAPE,
         "defaultIconColor": DEFAULT_ICON_COLOR,
-        "regions": [
-            {
-                "key": r["key"],
-                "label": r["label"],
-                "atrSubtypes": r["atr_subtypes"],
-                "filenameTemplate": r["filename_template"],
-                "hideAtrDuration": r["hide_atr_duration"],
-                "allowSpeedToggle": r["allow_speed_toggle"],
-            }
-            for r in REGIONS
-        ],
+        "regions": [{"key": r["key"], "label": r["label"]} for r in REGIONS],
     }
 
 
@@ -297,13 +296,19 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
         payload.cameras,
         payload.paths,
         payload.icons,
+        payload.nodes,
+        payload.study_folders,
     )
     content = (
         build_kmz(*args)
         if export_format == "kmz"
         else build_kml(*args).encode("utf-8")
     )
-    filename = f"{payload.file_name or 'Output'}.{export_format}"
+    # The name the analyst typed, made safe to save under and given the chosen
+    # extension once — see naming.export_filename. The browser names the
+    # download by the same rule, so the attachment and the file on their disk
+    # are the same name.
+    filename = export_filename(payload.file_name, export_format)
     _record_file_activity(
         request,
         filename=filename,

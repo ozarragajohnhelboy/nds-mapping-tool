@@ -12,7 +12,9 @@
  * Only leaves are stored. A folder has no state of its own: "Roads" is on
  * because Highways, Arterial, Local and Road names are, and asking it directly
  * would mean keeping that answer in step with four others by hand. See
- * `layerCheck`.
+ * `layerCheck`. The one row that is both — a pin with the rows the export
+ * files under it — is a leaf that also has children (`selfLeaf`), and its
+ * own entry sits beside theirs.
  *
  * None of this is content. Every row here is Google's map data, not the
  * analyst's work — the pins, areas, paths and cameras are untouched by any of
@@ -106,6 +108,31 @@ export interface LayerNode {
    * layer, whose name is Google's rather than the analyst's.
    */
   renamable?: boolean;
+  /**
+   * The row is a thing of its own *and* has rows beneath it — a pin in the
+   * Places panel with the area, camera and path the export files under it.
+   * Its own id is a leaf with a checkbox state of its own, beside its
+   * children's: ticking the row writes the pin and everything under it, and
+   * the row reads mixed when the pin is showing and its area is not. Without
+   * this a row with children is a folder, which stores nothing.
+   */
+  selfLeaf?: boolean;
+  /**
+   * The row is drawn faded, with `note` after its name, for something the
+   * panel lists but the file leaves out — a route, which is a working drawing
+   * and never exported. The row still works: it can be picked, hidden,
+   * renamed and deleted; it is only said, plainly, to be going nowhere.
+   */
+  muted?: boolean;
+  note?: string;
+  /**
+   * The row, and everything under it, can be written out as a file of its own
+   * — "Save place as…" in its menu, Google Earth's entry on every row of its
+   * Places panel. Every row the export has a shape for: an item, a folder of
+   * the arrangement, a file, a folder, a heading. Never a route, which the
+   * file leaves out, and never a basemap layer.
+   */
+  exportable?: boolean;
   children?: LayerNode[];
 }
 
@@ -247,10 +274,13 @@ export function isLayerOn(state: LayerState, id: string): boolean {
   return state[id] !== false;
 }
 
-/** A node's leaves, depth first — the rows a click on it actually writes. */
+/** A node's leaves, depth first — the rows a click on it actually writes. A
+ *  row that is a leaf of its own as well as a group (`selfLeaf`) counts
+ *  itself first, then what is under it. */
 export function leafIds(node: LayerNode): string[] {
   if (!node.children?.length) return [node.id];
-  return node.children.flatMap(leafIds);
+  const beneath = node.children.flatMap(leafIds);
+  return node.selfLeaf ? [node.id, ...beneath] : beneath;
 }
 
 /**

@@ -1,15 +1,26 @@
 """Domain constants ported 1:1 from mapping_tool_v3.0.html.
 
 This module is the single source of truth: the frontend fetches all of it at
-boot via GET /api/config, so region lists, subtype presets, pin colors and
-filename templates can never drift between client and server.
+boot via GET /api/config, so region lists, subtype presets, pin colors and the
+output filename template can never drift between client and server.
 """
 
-# Style for preserved (uploaded) polygon overlays re-emitted on export. KML
-# colors are AABBGGRR. Yellow border + translucent yellow fill, matching how
-# the study-area squares looked in older exports.
+# Style every polygon is written in on export — the study-area square the app
+# draws round a TMC pin, an area drawn by hand, and one carried in from an
+# upload alike. KML colors are AABBGGRR. Yellow border + translucent yellow
+# fill: the v3 macro's tmcPoly style, so the squares look like the ones in
+# older exports.
 KML_POLY_FILL = "4d00ffff"
 KML_POLY_BORDER = "ff00ffff"
+
+# The study area the app draws round every TMC pin: an axis-aligned square
+# this many metres a side, centred on the pin. Smaller than the v3 macro's box
+# (generateCoords() put the corners 50 m out, about 70.7 m a side) — 30 m is
+# what DEV-346 settled on. One number, served through GET /api/config and read
+# by the frontend at boot, which is what builds the square
+# (frontend/src/studyArea.ts): the two cannot disagree about its size because
+# only one of them has a number for it.
+STUDY_AREA_SIDE_M = 30
 
 # Paths (Google Earth's "Add Path") draw as an open line in a color picked per
 # path in the app, out of the same palette an OTHER pin picks from — the keys
@@ -47,79 +58,45 @@ EXPORT_MEDIA_TYPES = {
 }
 DEFAULT_EXPORT_FORMAT = "kmz"
 
-DEFAULT_FILENAME_TEMPLATE = "MAP-[mm.dd.yyyy] [client name]- [email subject] [city, state]"
-SOUTH_CENTRAL_FILENAME_TEMPLATE = "MAP_(Firm)_(Client)_(City, State)_(yyyy-mm-dd)_v#"
+# The output filename every export starts from, in every region.
+#
+# Regions used to word this differently — South Central named its fields in
+# parentheses and dated them yyyy-mm-dd, everywhere else used brackets and
+# mm.dd.yyyy — so an analyst working two regions had two conventions to keep
+# straight and a folder of exports that sorted differently depending on who
+# made them. DEV-354 settled on one, and this is it: same wording, same
+# capitalisation, same underscores, same field order, wherever the job is. The
+# regions below deliberately have no template of their own to drift from it.
+#
+# The parenthesised words are placeholders to type over — the firm, the client,
+# the city and state the study is in, the date or dates it covers — and the
+# name ends in a version: a lowercase "v" and the analyst's number ("v1",
+# "v2"), ahead of the extension the export puts on.
+#
+# (City/State) names the location field. That slash lives in the placeholder,
+# not in the file: a name is made filename-safe on the way out, which turns a
+# slash — the placeholder's own, or one typed in "Austin/TX" — into a hyphen,
+# so the city and state end up separated by something a filesystem will take.
+# See naming.safe_file_stem.
+DEFAULT_FILENAME_TEMPLATE = "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#"
 
-# Preset ATR subtype options per region (users may also free-type a duration).
-_FL_SE_SUBTYPES = [
-    "24-HR VOLUME",
-    "24-HR VOLUME (1 MACHINE)",
-    "24-HR VOLUME (2 MACHINES)",
-    "24-HR APPROACH VOLUME (1 MACHINE)",
-    "24-HR VOLUME CLASS (2 MACHINES)",
-    "24-HR VOLUME CLASS (1 MACHINE MULTICLASS)",
-    "24-HR VOLUME SPEED (2 MACHINES)",
-    "24-HR VOLUME SPEED (1 MACHINE MULTICLASS)",
-    "24-HR VOLUME CLASS SPEED (2 MACHINES)",
-    "24-HR VOLUME CLASS SPEED (1 MACHINE MULTICLASS)",
-]
-
-_NE_MIDATL_SUBTYPES = [
-    "24-HR VOLUME",
-    "24-HR VOLUME (1 MACHINE)",
-    "24-HR VOLUME (2 MACHINES)",
-    "24-HR VOLUME CLASS (2 MACHINES)",
-    "24-HR VOLUME CLASS (1 MACHINE MULTICLASS)",
-    "24-HR VOLUME SPEED (2 MACHINES)",
-    "24-HR VOLUME SPEED (1 MACHINE MULTICLASS)",
-    "24-HR VOLUME CLASS SPEED (2 MACHINES)",
-    "24-HR VOLUME CLASS SPEED (1 MACHINE MULTICLASS)",
-]
-
-# hide_atr_duration: regions with no formal count-type presets and no
-# custom-duration naming convention (v3 hid the Duration field for these).
-# allow_speed_toggle: the red/green "speed requested" toggle is South Central only.
+# A region no longer decides how an ATR pin is named. It used to carry a list of
+# count-type presets — ten of them in FL & SE, one in SoCal, none at all in NoCal
+# — so the same count was named differently depending on which region the map
+# was for, and in two regions could not be named at all. DEV-355 replaced the
+# whole list with the four checkboxes every region now shows (see
+# naming.ATR_STUDY_OPTIONS), which is why nothing about ATR naming is stored
+# here any more.
+#
+# Nor its color. South Central used to be the one region with a red/green
+# "speed requested" toggle; DEV-357 gave every ATR pin in every region a color
+# of its own instead (ATR_PIN_STYLES below), so a region is now just a name.
 REGIONS = [
-    {
-        "key": "NOCAL",
-        "label": "NoCal",
-        "atr_subtypes": [],
-        "filename_template": DEFAULT_FILENAME_TEMPLATE,
-        "hide_atr_duration": True,
-        "allow_speed_toggle": False,
-    },
-    {
-        "key": "SOCAL",
-        "label": "SoCal",
-        "atr_subtypes": ["24-HR VOLUME"],
-        "filename_template": DEFAULT_FILENAME_TEMPLATE,
-        "hide_atr_duration": False,
-        "allow_speed_toggle": False,
-    },
-    {
-        "key": "FL_SE",
-        "label": "FL & SE",
-        "atr_subtypes": _FL_SE_SUBTYPES,
-        "filename_template": DEFAULT_FILENAME_TEMPLATE,
-        "hide_atr_duration": False,
-        "allow_speed_toggle": False,
-    },
-    {
-        "key": "NE_MIDATL",
-        "label": "NE & Mid Atlantic",
-        "atr_subtypes": _NE_MIDATL_SUBTYPES,
-        "filename_template": DEFAULT_FILENAME_TEMPLATE,
-        "hide_atr_duration": False,
-        "allow_speed_toggle": False,
-    },
-    {
-        "key": "SOUTH_CENTRAL",
-        "label": "South Central",
-        "atr_subtypes": [],
-        "filename_template": SOUTH_CENTRAL_FILENAME_TEMPLATE,
-        "hide_atr_duration": True,
-        "allow_speed_toggle": True,
-    },
+    {"key": "NOCAL", "label": "NoCal"},
+    {"key": "SOCAL", "label": "SoCal"},
+    {"key": "FL_SE", "label": "FL & SE"},
+    {"key": "NE_MIDATL", "label": "NE & Mid Atlantic"},
+    {"key": "SOUTH_CENTRAL", "label": "South Central"},
 ]
 
 REGION_KEYS = [r["key"] for r in REGIONS]
@@ -140,6 +117,23 @@ OTHER_PIN_PRESETS = [
 
 OTHER_PIN_KEYS = [p["key"] for p in OTHER_PIN_PRESETS]
 DEFAULT_OTHER_KEY = "purple"
+
+# ATR pins wear one of three stock pushpins, chosen per pin (DEV-357): green for
+# a count that collects Speed, red for Volume, purple for Classification. The
+# browser sets it from the study options as they are ticked — Speed wins over
+# the other two, because a speed count is set up differently in the field, and
+# Volume wins over Class — and the analyst can pick another by hand. Either way
+# the pin carries the key it ended up with, and this is the style each key is
+# exported under. The red and green ids are the ones every export has always
+# written, and the ones an older export's placemarks are read back by.
+ATR_PIN_STYLES = {
+    "red": "atrPinRed",
+    "grn": "atrPinGreen",
+    "purple": "atrPinPurple",
+}
+# What an ATR pin wears until somebody says otherwise: red, which is what every
+# ATR pin was before there was a choice.
+DEFAULT_ATR_COLOR = "red"
 
 # What an unclassified (SOURCE) pin draws with when its uploaded file used an
 # icon we can't place — Google Earth's own default pushpin.

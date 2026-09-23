@@ -1,7 +1,7 @@
 // Type-only, so the two modules can name each other's shapes without either
 // loading the other: places.ts is built over these types, and the saved
 // document below carries a piece of the panel's model back.
-import type { FolderNames } from "./places";
+import type { AtrStudyOption, StudyFolderNames, StudyFolderType } from "./naming";
 
 /** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
  *  KMZ/KML that still wears that file's name, pushpin color and folder until an
@@ -143,6 +143,26 @@ export interface PricingDistance {
    */
   steps?: RouteStep[];
   /**
+   * The shape of the drive, road for road, from origin to destination — what
+   * the map draws so the mileage can be checked against the road it was
+   * measured along.
+   *
+   * As OSRM sends it: an encoded polyline (Google's algorithm, five decimals),
+   * rather than the points it decodes to. A drive to a hub two hundred miles
+   * off is ten thousand points, and this browser remembers a Temporary pin's
+   * reading with the rest of the pin — the string is a fifth of the size of
+   * the same points written out, and it is decoded in a moment, only where it
+   * is drawn (see pricingDistance.measuredRouteLine).
+   *
+   * Absent on a straight-line reading, which has no road to follow, and on
+   * every reading taken before the app asked for the shape. Kept with the
+   * reading for the reason the steps are: undo puts back the whole
+   * measurement, and a line that outlived its mileage would be drawing a route
+   * nothing on screen still claims. Never sent to the server or into the
+   * export, because the reading it belongs to never is.
+   */
+  geometry?: string;
+  /**
    * Where the pin stood when the reading was taken.
    *
    * Kept because a pin moves after it is measured — dragged onto the right
@@ -206,9 +226,23 @@ export interface Pin {
   nameOverride: string;
   persons: number;
   tmcDuration: string;
-  atrSubtypeSelect: string;
-  atrDurationCustom: string;
-  speedRequest: boolean;
+  /** What is being measured at this ATR, as three independent options in place
+   *  of the region-specific "count type" list and free-text duration they
+   *  replace (DEV-355). The name writes whichever are ticked in one fixed
+   *  order — "ATR-001 Volume Class Speed" — so two counters doing the same
+   *  study read the same way whichever region the map is for. */
+  atrVolume: boolean;
+  atrClass: boolean;
+  atrSpeed: boolean;
+  /** More than 2 lanes, which reaches the name as a trailing "(Large)". Not one
+   *  of the study options above: it describes the road rather than the count,
+   *  so it is ticked apart from them and always written last. */
+  atrLarge: boolean;
+  /** Which pushpin this ATR pin wears on the map and in the export: red, green
+   *  or purple (DEV-357). Ticking a study option sets it (see atrColorForStudy)
+   *  and the Pin color swatches override it; it is the pin's own, so no other
+   *  pin moves with it, and it is never written into the name. */
+  atrColorKey: AtrColorKey;
   otherColorKey: string;
   /** Optional suffix override after the dash, used only for OTHER pins. */
   otherSuffix: string;
@@ -231,6 +265,28 @@ export interface Pin {
    *  map, shown on its card. Undefined until somebody takes one, and cleared
    *  from the card's own control. */
   pricingDistance?: PricingDistance;
+  /**
+   * What the placemark's checkbox said in the file it came from, and what
+   * the export writes back as the placemark's <visibility> — false for a row
+   * that was unticked, in Google Earth or in the Places panel. Only ever read
+   * on the way in (an uploaded file's unticked rows open unticked) and set on
+   * the way out; in between, the panel's own checkbox state is the truth and
+   * this is not kept up to date. Absent means ticked.
+   */
+  visible?: boolean;
+  /**
+   * Filed by hand — dragged into a folder or file, moved there from its menu,
+   * or made with a row picked — so the export's arrangement keeps it in the
+   * folder it is in rather than sending it after the pin it pairs with in
+   * some other folder (see arrangement.ts). Absent means it landed where new
+   * work lands by default, and is free to follow its pin anywhere under its
+   * heading. Saved with the item, since the filing it protects is.
+   */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Pin as returned by POST /api/parse (no client id yet). */
@@ -247,6 +303,26 @@ export interface MapPolygon {
   id: string;
   name: string;
   ring: LatLon[];
+  /**
+   * The pin this polygon is the study area of, by client id — set on the
+   * square the app draws round a pin when it becomes TMC, and on nothing
+   * else. The link is what ties the two together from then on: the square
+   * moves with the pin, hides with it, goes with it, and exports directly
+   * after it, however it has since been resized (see studyArea.ts). Unlike a
+   * camera's `pinId` this one does reach the backend, because the export
+   * pairs the square with its pin by it rather than by which pin happens to
+   * stand inside. Absent on an area drawn by hand and on one uploaded from a
+   * file — an older export's squares come in as ordinary polygons.
+   */
+  pinId?: string;
+  /** See Pin.visible. */
+  visible?: boolean;
+  /** See Pin.placed. */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Polygon as returned by POST /api/parse (no client id yet). */
@@ -305,6 +381,14 @@ export interface MapPath {
   /** Generated routes can carry hundreds of vertices. When locked, the map
    *  draws the line without edit handles and skips vertex-change listeners. */
   locked?: boolean;
+  /** See Pin.visible. */
+  visible?: boolean;
+  /** See Pin.placed. */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Path as returned by POST /api/parse (no client id yet). */
@@ -404,6 +488,14 @@ export interface MapCamera {
    *  per level (["CAM"]). Carried into the export so a client gets their own
    *  folder tree back. Empty for cameras placed in the app. */
   sourceFolder: string[];
+  /** See Pin.visible. */
+  visible?: boolean;
+  /** See Pin.placed. */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Camera as returned by POST /api/parse (no client id, and no pin of ours). */
@@ -458,18 +550,33 @@ export interface MapIcon {
    *  per level. Carried into the export so a client gets their own folder tree
    *  back. Empty for icons placed in the app, which are filed together. */
   sourceFolder: string[];
+  /** See Pin.visible. */
+  visible?: boolean;
+  /** See Pin.placed. */
+  placed?: boolean;
+  /** Explicit row move: stay directly in the chosen container, overriding automatic grouping. */
+  manualPlacement?: boolean;
+  /** Explicit parent chosen in Places, independent of camera numbering or geometry. */
+  manualParentPinId?: string;
 }
 
 /** Icon as returned by POST /api/parse (no client id yet). */
 export type ServerIcon = Omit<MapIcon, "id">;
 
+/**
+ * A region: a key and what to call it, and nothing that varies by one.
+ *
+ * It deliberately carries no output filename template: that convention is one
+ * and the same everywhere (AppConfig.defaultFilenameTemplate), so switching
+ * region cannot introduce a second one. Nor does it carry ATR count types any
+ * more — DEV-355 replaced those per-region lists with the study checkboxes
+ * every region shows, so a region no longer decides how a pin is named at all.
+ * And no longer South Central's red/green speed toggle: every ATR pin in every
+ * region picks its own color now (DEV-357, see Pin.atrColorKey).
+ */
 export interface RegionInfo {
   key: string;
   label: string;
-  atrSubtypes: string[];
-  filenameTemplate: string;
-  hideAtrDuration: boolean;
-  allowSpeedToggle: boolean;
 }
 
 export interface OtherPreset {
@@ -492,9 +599,16 @@ export interface AppConfig {
   version: string;
   googleMapsApiKey: string;
   defaultRegion: string;
+  /** The output filename every region starts from and resets to —
+   *  "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#". One template for the
+   *  whole app, which is why it hangs here and not off a region. */
   defaultFilenameTemplate: string;
   defaultOtherKey: string;
   otherPinPresets: OtherPreset[];
+  /** How long each side of a TMC pin's study-area square is, in metres. The
+   *  backend's STUDY_AREA_SIDE_M, read here rather than typed out again so
+   *  the square is one size everywhere. See studyArea.ts. */
+  studyAreaSideMeters: number;
   /** The icon picker's catalogue, in the order it shows them. */
   iconShapes: IconShape[];
   defaultIconShape: string;
@@ -601,11 +715,18 @@ export interface MyPlacesDocument {
    * puts the same items back under the same names.
    */
   files: MyPlacesFile[];
-  /** What the loose groups under My Places have been renamed to, by kind —
-   *  the document's own folders, kept the way a file keeps its own. */
-  folderNames: FolderNames;
   /** The folders the analyst made under My Places, nesting and all. */
   folders: MyPlacesFolder[];
+  /**
+   * The analyst's own names for the TMC, ATR and OTHER folders.
+   *
+   * The one field here that is not scoped to My Places: those folders belong
+   * to the document rather than to either heading, and this row is the only
+   * place their names are kept. Absent for a document written before they
+   * could be renamed, which is a document where every one of them is called
+   * after its type.
+   */
+  studyFolders?: StudyFolderNames;
 }
 
 /** One kept folder, as the server stores it. Mirrors places.PlaceFolder minus
@@ -617,7 +738,6 @@ export interface MyPlacesFolder {
   createdAt: number;
   /** Client ids of the items filed in it. */
   items?: string[];
-  folderNames?: FolderNames;
 }
 
 /** One kept file row, as the server stores it. Mirrors places.PlaceFile minus
@@ -627,7 +747,6 @@ export interface MyPlacesFile {
   name: string;
   openedAt: number;
   items: string[];
-  folderNames?: FolderNames;
   /** The folder it was dragged into, if any. */
   parentId?: string | null;
 }
@@ -638,6 +757,46 @@ export interface MyPlacesFile {
 export interface MyPlaces {
   saved: boolean;
   document: MyPlacesDocument | null;
+}
+
+/**
+ * One folder of the analyst's tree, as the export writes it — a folder made
+ * in the Places panel or an uploaded file's row, each a <Folder> named after
+ * it. Mirrors ExportNode in backend/app/models.py. Listed parent before
+ * child, in the order the panel shows them; `parent` is another node's key,
+ * or "" for the document itself.
+ */
+export interface ExportNode {
+  key: string;
+  name: string;
+  parent: string;
+}
+
+/** An exported item: the thing itself, which node of the tree it is filed in
+ *  ("" for the document), and whether its row is ticked. */
+export type Exported<T> = T & { container: string; visible: boolean };
+
+/**
+ * What POST /api/generate is handed: the items to write, each saying where it
+ * is filed and whether it is showing, and the tree they are filed in. The
+ * file comes back arranged exactly as the Places panel shows it — see
+ * arrangement.ts, and kmz_builder.py on the other side.
+ */
+export interface ExportRequest {
+  pins: Exported<Pin>[];
+  polygons: Exported<MapPolygon>[];
+  paths: Exported<MapPath>[];
+  cameras: Exported<MapCamera>[];
+  icons: Exported<MapIcon>[];
+  nodes: ExportNode[];
+  /** What the app's own TMC, ATR and OTHER folders are called in this file —
+   *  resolved names, not the analyst's overrides, because they are worked out
+   *  over the whole document while only part of it may be being written (see
+   *  naming.studyFolderNames). */
+  studyFolders: Record<StudyFolderType, string>;
+  region: string;
+  fileName: string;
+  format: ExportFormat;
 }
 
 export const TYPE_ACCENTS: Record<PinType, string> = {
@@ -659,6 +818,95 @@ export const TYPE_LABELS: Record<PinType, string> = {
   OTHER: "OTHER",
   SOURCE: "unassigned",
 };
+
+/**
+ * The pushpins an ATR pin can wear (DEV-357): Google Earth's stock red, green
+ * and purple, by the keys the export's styles are looked up by. Mirrors
+ * ATR_PIN_STYLES in backend/app/constants.py.
+ */
+export type AtrColorKey = "red" | "grn" | "purple";
+
+export interface AtrColor {
+  key: AtrColorKey;
+  /** What its Pin color swatch is called. */
+  label: string;
+  /** What the swatch and the pin's card are drawn in: close to the pushpin,
+   *  and for red and green the same shades ATR cards have always worn. */
+  hex: string;
+  /** The study option this is the color of. */
+  study: AtrStudyOption;
+}
+
+/**
+ * The ATR colors, in the order the Pin color swatches offer them — which is
+ * also the order they are claimed in when more than one study is ticked.
+ * Speed comes first because a speed count is set up differently in the field,
+ * so a pin collecting it has to read as one whatever else it collects.
+ */
+export const ATR_COLORS: readonly AtrColor[] = [
+  { key: "grn", label: "Green", hex: "#3db87a", study: "atrSpeed" },
+  { key: "red", label: "Red", hex: "#e05555", study: "atrVolume" },
+  { key: "purple", label: "Purple", hex: "#8e44ad", study: "atrClass" },
+];
+
+/** What an ATR pin wears until something says otherwise: every new ATR pin,
+ *  and one with none of its studies ticked. Red, which is what every ATR pin
+ *  was before there was a choice. */
+export const DEFAULT_ATR_COLOR: AtrColorKey = "red";
+
+const isAtrColorKey = (value: unknown): value is AtrColorKey =>
+  ATR_COLORS.some((color) => color.key === value);
+
+/**
+ * The color an ATR pin's ticked study options call for — what ticking or
+ * unticking one of them sets the pin to. Speed wins over everything, Volume
+ * over Class, and nothing ticked is red:
+ *
+ *   Volume Class Speed → green     Speed  → green
+ *   Volume Speed       → green     Volume → red
+ *   Class Speed        → green     Class  → purple
+ *   Volume Class       → red       none   → red
+ *
+ * "More than 2 lanes" has no say: it describes the road, not the count.
+ */
+export function atrColorForStudy(p: Pick<Pin, AtrStudyOption>): AtrColorKey {
+  return ATR_COLORS.find(({ study }) => p[study])?.key ?? DEFAULT_ATR_COLOR;
+}
+
+/** A pin as a build from before DEV-357 kept it: no color of its own, and
+ *  South Central's "speed requested" flag, which turned the pin green. */
+type LegacyAtrPin = Pin & { speedRequest?: unknown };
+
+/**
+ * The color an ATR pin is wearing — its own `atrColorKey`, read through one
+ * door so the map, the card and the swatches cannot disagree. A pin written
+ * before ATR colors existed still draws as it did: green where it carries the
+ * old speed flag, red everywhere else.
+ */
+export function atrPinColor(pin: Pin): AtrColorKey {
+  if (isAtrColorKey(pin.atrColorKey)) return pin.atrColorKey;
+  return (pin as LegacyAtrPin).speedRequest === true ? "grn" : DEFAULT_ATR_COLOR;
+}
+
+/** What an ATR color draws as on a card and a swatch. */
+export function atrColorHex(key: AtrColorKey): string {
+  return ATR_COLORS.find((color) => color.key === key)?.hex ?? TYPE_ACCENTS.ATR;
+}
+
+/**
+ * A pin with its ATR color settled, for one arriving from storage an older
+ * build wrote — this browser's Temporary Places, or a server that has not
+ * caught up yet. It keeps the color it was showing (see atrPinColor) and sheds
+ * the old flag, which has said all it had to say. The very same pin back when
+ * there is nothing to settle.
+ */
+export function withAtrColor(pin: Pin): Pin {
+  const legacy = pin as LegacyAtrPin;
+  if (isAtrColorKey(pin.atrColorKey) && !("speedRequest" in legacy)) return pin;
+  const settled: LegacyAtrPin = { ...pin, atrColorKey: atrPinColor(pin) };
+  delete settled.speedRequest;
+  return settled;
+}
 
 /** The app's id factory. Exported because a document restored from the server
  *  may carry rows written before ids were stored, and those need one to be
@@ -685,9 +933,13 @@ export function newPin(
     nameOverride: "",
     persons: 1,
     tmcDuration: "",
-    atrSubtypeSelect: "",
-    atrDurationCustom: "",
-    speedRequest: false,
+    // Every study option starts unticked, so a new ATR pin is simply "ATR-001"
+    // until an analyst says what is being counted there.
+    atrVolume: false,
+    atrClass: false,
+    atrSpeed: false,
+    atrLarge: false,
+    atrColorKey: DEFAULT_ATR_COLOR,
     otherColorKey: defaultOtherKey,
     otherSuffix: "",
     sourceName: "",
@@ -701,7 +953,11 @@ export function newPin(
  * Switch a pin to another study type, dropping the settings that belonged to
  * the old one. The label and name override are cleared so the name falls back
  * to the new type (an ATR pin left named "asd-1" would still export that way);
- * the duration / count-type / suffix fields are cleared for the same reason.
+ * the duration / study-option / suffix fields are cleared for the same reason.
+ * The ATR color goes with the study options it follows: a pin becoming ATR
+ * starts at the color its options call for — red, like any new ATR pin — and
+ * only a pin that stays ATR (the bulk "set to ATR" run over pins that already
+ * are) keeps the one it had.
  * `otherColorKey` survives — it is only a color preference, and OTHER needs
  * a valid key whenever the pin comes back to that type. So does everything the
  * pin was uploaded with (name, color, folder, description): that is where the
@@ -709,16 +965,22 @@ export function newPin(
  * the client's name until somebody deliberately types a new one.
  */
 export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin {
+  const study = {
+    atrVolume: type === "ATR" && pin.atrVolume,
+    atrClass: type === "ATR" && pin.atrClass,
+    atrSpeed: type === "ATR" && pin.atrSpeed,
+    atrLarge: type === "ATR" && pin.atrLarge,
+  };
   return {
     ...pin,
     type,
     label: "",
     nameOverride: "",
-    speedRequest: false,
     persons: type === "TMC" ? pin.persons : 1,
     tmcDuration: type === "TMC" ? pin.tmcDuration : "",
-    atrSubtypeSelect: type === "ATR" ? pin.atrSubtypeSelect : "",
-    atrDurationCustom: type === "ATR" ? pin.atrDurationCustom : "",
+    ...study,
+    atrColorKey:
+      type === "ATR" && pin.type === "ATR" ? atrPinColor(pin) : atrColorForStudy(study),
     otherSuffix: type === "OTHER" ? pin.otherSuffix : "",
     otherColorKey: pin.otherColorKey || defaultOtherKey,
   };
@@ -730,7 +992,7 @@ export function preferAppNameForClassifiedImport(pin: Pin, appName: string): Pin
 }
 
 export function withClientId(pin: ServerPin): Pin {
-  return {
+  return withAtrColor({
     ...pin,
     otherSuffix: pin.otherSuffix ?? "",
     customId: pin.customId ?? "",
@@ -740,7 +1002,7 @@ export function withClientId(pin: ServerPin): Pin {
     sourceFolder: pin.sourceFolder ?? [],
     description: pin.description ?? "",
     id: newId(),
-  };
+  });
 }
 
 /**
@@ -967,13 +1229,13 @@ export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
   if (pin.type === "SOURCE") return pushpinUrl(pin.sourceColorKey || SOURCE_FALLBACK_KEY);
   if (pin.type === "OTHER") return pushpinUrl(pin.otherColorKey || defaultOtherKey);
   if (pin.type === "TMC") return pushpinUrl("ylw");
-  return pushpinUrl(pin.speedRequest ? "grn" : "red");
+  return pushpinUrl(atrPinColor(pin));
 }
 
 /** Accent color for a pin's card border / legend chip. */
 export function pinAccentHex(pin: Pin, presets: OtherPreset[], defaultOtherKey: string): string {
   if (pin.type === "TMC") return TYPE_ACCENTS.TMC;
-  if (pin.type === "ATR") return pin.speedRequest ? "#3db87a" : "#e05555";
+  if (pin.type === "ATR") return atrColorHex(atrPinColor(pin));
   if (pin.type === "SOURCE") {
     // Match the marker on the map, so the card and the pin read as one thing.
     return presets.find((p) => p.key === pin.sourceColorKey)?.hex ?? TYPE_ACCENTS.SOURCE;

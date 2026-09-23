@@ -28,7 +28,8 @@
  * own.
  */
 import { useCallback, useReducer } from "react";
-import type { FolderNames, PlaceFile, PlaceFolder } from "./places";
+import type { StudyFolderNames } from "./naming";
+import type { PlaceFile, PlaceFolder } from "./places";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
 /** Everything an undoable edit can touch. */
@@ -54,24 +55,24 @@ export interface MapDoc {
    *  as loose work under My Places, kept and saved, which is not what was
    *  undone. Opening a file and keeping one are steps for the same reason. */
   files: PlaceFile[];
-  /** What the analyst has renamed the loose groups under My Places to — the
-   *  document's own folders, named the way a file names its own (see
-   *  places.FolderNames). In here because a rename is an edit like any other,
-   *  and one undo has to put the old name back. */
-  folderNames: FolderNames;
   /** The folders the analyst has made in the Places panel, nesting and all
    *  (see places.PlaceFolder). In the document because making one, naming
    *  it, filing things in it and deleting it are edits somebody will want to
    *  take back. */
   folders: PlaceFolder[];
-  /** The items dragged onto the Temporary Places heading itself — the loose
-   *  work under that heading, which nothing else records. See
-   *  places.PlaceShelf, of which these four fields and `files` are the
-   *  document's copy. */
+  /** The loose work under the Temporary Places heading, which nothing else
+   *  records: what was dragged onto the heading, and what was made — a pin
+   *  dropped, an area drawn — with nothing picked in the Places panel (see
+   *  places.newItemDestination). In the document because making a thing and
+   *  filing it are one step, and one undo takes both away. See
+   *  places.PlaceShelf, of which these three fields are the document's
+   *  copy. */
   looseTemporary: string[];
-  /** What the loose groups under Temporary Places have been renamed to — the
-   *  other heading's `folderNames`. */
-  temporaryFolderNames: FolderNames;
+  /** The analyst's own names for the TMC, ATR and OTHER folders (see
+   *  naming.StudyFolderNames). In the document because renaming one is an
+   *  edit like any other and undo has to reach it — and because the name goes
+   *  into the file, so it is content rather than a way of looking at things. */
+  studyFolders: StudyFolderNames;
   /** The project's region key. In here because switching region clears every
    *  pin's count type — putting the pins back without the region that emptied
    *  them would leave the list wearing one region's settings under another's
@@ -89,10 +90,9 @@ export const EMPTY_DOC: MapDoc = {
   icons: [],
   routes: [],
   files: [],
-  folderNames: {},
   folders: [],
   looseTemporary: [],
-  temporaryFolderNames: {},
+  studyFolders: {},
   region: "",
 };
 
@@ -229,6 +229,9 @@ export const withFiles = (doc: MapDoc, files: PlaceFile[]): MapDoc =>
 
 export const withFolders = (doc: MapDoc, folders: PlaceFolder[]): MapDoc =>
   folders === doc.folders ? doc : { ...doc, folders };
+
+export const withStudyFolders = (doc: MapDoc, studyFolders: StudyFolderNames): MapDoc =>
+  studyFolders === doc.studyFolders ? doc : { ...doc, studyFolders };
 
 export interface MapHistory {
   doc: MapDoc;

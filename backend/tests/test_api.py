@@ -107,10 +107,19 @@ def test_config_exposes_domain_constants(client):
     assert [r["key"] for r in body["regions"]] == [
         "NOCAL", "SOCAL", "FL_SE", "NE_MIDATL", "SOUTH_CENTRAL",
     ]
-    south = body["regions"][-1]
-    assert south["allowSpeedToggle"] is True
-    assert south["filenameTemplate"].startswith("MAP_(Firm)")
+    # A region is only a name now. The one thing South Central used to have of
+    # its own, the red/green speed toggle, became a color every ATR pin picks
+    # in every region (DEV-357).
+    assert all(set(r) == {"key", "label"} for r in body["regions"])
+    # One filename convention, served once for the whole app. A region that
+    # carried a template of its own would be a second convention waiting to
+    # happen, so none of them has the field at all (DEV-354).
+    assert body["defaultFilenameTemplate"] == "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#"
+    assert all("filenameTemplate" not in r for r in body["regions"])
     assert len(body["otherPinPresets"]) == 8
+    # The size of the square round a TMC pin, metres a side: the browser
+    # builds the square from this number and nothing else.
+    assert body["studyAreaSideMeters"] == 30
     assert body["exportFormats"] == ["kmz", "kml"]
     assert body["defaultExportFormat"] == "kmz"
     assert "googleMapsApiKey" in body
@@ -254,7 +263,7 @@ def test_generate_endpoint_returns_kmz(client):
             {"lat": 40.6, "lon": -73.9, "origName": "A", "type": "TMC",
              "tmcDuration": "6HR", "persons": 2},
             {"lat": 40.7, "lon": -73.8, "origName": "B", "type": "ATR",
-             "speedRequest": True, "atrDurationCustom": "48"},
+             "atrColorKey": "grn", "atrVolume": True, "atrClass": True},
         ],
         "region": "SOUTH_CENTRAL",
         "fileName": "My Map",
@@ -266,8 +275,72 @@ def test_generate_endpoint_returns_kmz(client):
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         kml = archive.read("doc.kml").decode("utf-8")
     assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
-    assert "<name>ATR-001 48-HR VOLUME</name>" in kml
+    # The one counter in the file is doing Volume and Class, so its folder says
+    # so and the pin does not have to (DEV-356). A caller that sends no folder
+    # names — as this payload does — gets them worked out here, so the words
+    # are never lost between the two.
+    assert "<name>ATR (Volume Class)</name>" in kml
+    assert "<name>ATR-001</name>" in kml
     assert "#atrPinGreen" in kml
+
+
+def test_generate_endpoint_writes_each_atr_pin_in_its_own_color(client):
+    """Red, green and purple, one per pin — and a pin sent by a tab opened
+    before ATR colors existed (DEV-357), which says only whether speed was
+    requested, still comes out the color it was showing."""
+    payload = {
+        "pins": [
+            {"lat": 40.6, "lon": -73.9, "origName": "A", "type": "ATR", "atrColorKey": "purple"},
+            {"lat": 40.7, "lon": -73.8, "origName": "B", "type": "ATR", "atrColorKey": "red"},
+            {"lat": 40.8, "lon": -73.7, "origName": "C", "type": "ATR", "speedRequest": True},
+            {"lat": 40.9, "lon": -73.6, "origName": "D", "type": "ATR", "speedRequest": False},
+        ],
+        "region": "NOCAL",
+        "fileName": "My Map",
+        "exportFormat": "kml",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    kml = response.content.decode("utf-8")
+    assert '<name>ATR-001</name><styleUrl>#atrPinPurple</styleUrl>' in kml
+    assert '<name>ATR-002</name><styleUrl>#atrPinRed</styleUrl>' in kml
+    assert '<name>ATR-003</name><styleUrl>#atrPinGreen</styleUrl>' in kml
+    assert '<name>ATR-004</name><styleUrl>#atrPinRed</styleUrl>' in kml
+    assert "pushpin/purple-pushpin.png" in kml
+
+
+def test_generate_endpoint_exports_an_unknown_atr_color_as_red(client):
+    """A color this build has no pushpin for falls back to red rather than
+    failing the whole export."""
+    payload = {
+        "pins": [{"lat": 40.6, "lon": -73.9, "origName": "A", "type": "ATR", "atrColorKey": "teal"}],
+        "region": "NOCAL",
+        "fileName": "My Map",
+        "exportFormat": "kml",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    assert '<name>ATR-001</name><styleUrl>#atrPinRed</styleUrl>' in response.content.decode("utf-8")
+
+
+def test_generate_endpoint_carries_the_study_folder_names_through(client):
+    """What the analyst called the ATR folder in Places is what the file says
+    — resolved in the browser over the whole document, since this request may
+    be one folder of it (DEV-356)."""
+    payload = {
+        "pins": [
+            {"lat": 40.6, "lon": -73.9, "origName": "A", "type": "ATR",
+             "nameOverride": "ATR-001", "atrVolume": True, "atrClass": True},
+        ],
+        "studyFolders": {"ATR": "ATR (48 Hr Volume Class)"},
+        "region": "SOUTH_CENTRAL",
+        "fileName": "My Map",
+        "exportFormat": "kml",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    assert "<Folder><name>ATR (48 Hr Volume Class)</name>" in response.text
+    assert "<Folder><name>ATR</name>" not in response.text
 
 
 def test_generate_endpoint_returns_plain_kml_when_asked(client):
@@ -290,6 +363,38 @@ def test_generate_endpoint_returns_plain_kml_when_asked(client):
     kml = response.content.decode("utf-8")
     assert kml.startswith("<?xml")
     assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
+
+
+@pytest.mark.parametrize("export_format", ["kmz", "kml"])
+def test_generate_names_the_download_after_the_output_filename(client, export_format):
+    """The name the analyst typed, filename-safe, with the extension once.
+
+    The template's (City/State) placeholder carries a slash, and so does a
+    location typed as "Austin/TX" — left in, the attachment names a folder that
+    isn't there. And a name already ending in an extension must not pick up a
+    second one, whichever format is being written.
+    """
+    payload = {
+        "pins": [{"lat": 40.6, "lon": -73.9, "origName": "A", "type": "TMC"}],
+        "region": "SOUTH_CENTRAL",
+        "fileName": f"MAP_Kimley_Acme_Austin/TX_2026-09-22_v2.{export_format}",
+        "exportFormat": export_format,
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.status_code == 200
+    disposition = response.headers["content-disposition"]
+    assert disposition.endswith(f"MAP_Kimley_Acme_Austin-TX_2026-09-22_v2.{export_format}")
+    assert "%2F" not in disposition and "/" not in disposition.split("''")[-1]
+
+
+def test_generate_falls_back_when_the_output_filename_is_blank(client):
+    payload = {
+        "pins": [{"lat": 40.6, "lon": -73.9, "origName": "A", "type": "TMC"}],
+        "region": "SOUTH_CENTRAL",
+        "fileName": "   ",
+    }
+    response = client.post("/api/generate", json=payload)
+    assert response.headers["content-disposition"].endswith("Output.kmz")
 
 
 def test_generate_kml_and_kmz_carry_the_same_document(client):

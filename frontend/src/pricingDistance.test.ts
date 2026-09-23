@@ -1,12 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  decodePolyline,
   describeStep,
   formatMiles,
   formatStepDistance,
   isPricingDistanceStale,
+  measuredRouteLine,
   measurePricingDistance,
   METRES_PER_MILE,
   pinPlaceText,
+  pointAlong,
   pricingDistanceText,
   refPlaceText,
   STALE_AFTER_METRES,
@@ -31,6 +34,15 @@ const distance = (over: Partial<PricingDistance> = {}): PricingDistance => ({
   pinAt: STUDY,
   ...over,
 });
+
+/** Google's own worked example of the polyline encoding: three points, and
+ *  the string their documentation encodes them to. */
+const GOOGLE_EXAMPLE = "_p~iF~ps|U_ulLnnqC_mqNvxq`@";
+const GOOGLE_EXAMPLE_POINTS: LatLon[] = [
+  { lat: 38.5, lon: -120.2 },
+  { lat: 40.7, lon: -120.95 },
+  { lat: 43.252, lon: -126.453 },
+];
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -169,7 +181,7 @@ describe("measurePricingDistance", () => {
     expect(measured.refAt).toEqual(HARTFORD);
   });
 
-  it("asks the router for the length alone, not the line", async () => {
+  it("asks the router for the road's whole shape, as an encoded polyline", async () => {
     // Typed with the one argument it is called with, so `calls[0][0]` below is
     // a URL rather than an index into an empty tuple.
     const fetchMock = vi.fn(async (url: string) => {
@@ -178,7 +190,10 @@ describe("measurePricingDistance", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     await measurePricingDistance(STUDY, { name: "Hartford", ...HARTFORD });
-    expect(fetchMock.mock.calls[0][0]).toContain("overview=false");
+    // Full, not simplified: the line is drawn to be checked against the
+    // streets at the zoom an analyst reads a kerb at.
+    expect(fetchMock.mock.calls[0][0]).toContain("overview=full");
+    expect(fetchMock.mock.calls[0][0]).toContain("geometries=polyline");
   });
 
   it("falls back to the straight line, and says so, when the router will not answer", async () => {
@@ -425,14 +440,14 @@ describe("measurePricingDistance — the route it brings back", () => {
     { distance: 0, name: "S Wilmington St", maneuver: { type: "arrive", modifier: "right" } },
   ];
 
-  it("asks for the turns on the same request as the mileage", async () => {
+  it("asks for the turns and the shape on the same request as the mileage", async () => {
     const fetchMock = osrmDrives(127.1, RALEIGH_STEPS);
     await measurePricingDistance(STUDY, { name: "Hartford", ...HARTFORD });
-    // One request, carrying both halves of the question — and still not the
-    // route's own geometry, which nothing here draws.
+    // One request, carrying all three parts of the answer: how far, which
+    // way, and the road the line is drawn along.
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock.mock.calls[0][0]).toContain("steps=true");
-    expect(fetchMock.mock.calls[0][0]).toContain("overview=false");
+    expect(fetchMock.mock.calls[0][0]).toContain("overview=full");
   });
 
   it("brings the turns back in the words the panel shows", async () => {
@@ -482,6 +497,145 @@ describe("measurePricingDistance — the route it brings back", () => {
     osrmDrives(127.1, RALEIGH_STEPS);
     const measured = await measurePricingDistance(STUDY, { name: "Hartford", ...HARTFORD });
     expect("refPinId" in measured).toBe(false);
+  });
+
+  it("keeps the road's shape with the reading, as the router encoded it", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          routes: [{ distance: 127.1, geometry: GOOGLE_EXAMPLE, legs: [{ steps: RALEIGH_STEPS }] }],
+        }),
+      })),
+    );
+    const measured = await measurePricingDistance(STUDY, { name: "Hartford", ...HARTFORD });
+    expect(measured.geometry).toBe(GOOGLE_EXAMPLE);
+  });
+
+  it("has no shape to keep when the router sent none, or when it fell to the straight line", async () => {
+    osrmDrives(127.1, RALEIGH_STEPS);
+    const unshaped = await measurePricingDistance(STUDY, { name: "Hartford", ...HARTFORD });
+    expect("geometry" in unshaped).toBe(false);
+
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, json: async () => ({}) })));
+    const straight = await measurePricingDistance(STUDY, { name: "Hartford", ...HARTFORD });
+    expect("geometry" in straight).toBe(false);
+  });
+});
+
+describe("decodePolyline", () => {
+  it("reads Google's worked example back into its three points", () => {
+    const points = decodePolyline(GOOGLE_EXAMPLE);
+    expect(points).toHaveLength(3);
+    points.forEach((point, i) => {
+      expect(point.lat).toBeCloseTo(GOOGLE_EXAMPLE_POINTS[i].lat, 5);
+      expect(point.lon).toBeCloseTo(GOOGLE_EXAMPLE_POINTS[i].lon, 5);
+    });
+  });
+
+  it("reads nothing out of nothing", () => {
+    expect(decodePolyline("")).toEqual([]);
+  });
+
+  it("keeps what it could read of a string cut short, rather than throwing", () => {
+    // The first point is whole; the second is missing its longitude.
+    const points = decodePolyline("_p~iF~ps|U_ulL");
+    expect(points).toHaveLength(1);
+    expect(points[0].lat).toBeCloseTo(38.5, 5);
+    expect(points[0].lon).toBeCloseTo(-120.2, 5);
+  });
+});
+
+describe("pointAlong", () => {
+  const a: LatLon = { lat: 40, lon: -75 };
+  const b: LatLon = { lat: 41, lon: -75 };
+  const c: LatLon = { lat: 41, lon: -74 };
+
+  it("is the middle of a single leg at one half", () => {
+    const mid = pointAlong([a, b], 0.5);
+    expect(mid.lat).toBeCloseTo(40.5, 6);
+    expect(mid.lon).toBeCloseTo(-75, 6);
+  });
+
+  it("walks by length, not by vertex — halfway along two unequal legs lands on the longer", () => {
+    // A degree of latitude is ~111 km; a degree of longitude at 41° is ~84 km,
+    // so the halfway point by length is still on the first leg.
+    const mid = pointAlong([a, b, c], 0.5);
+    expect(mid.lon).toBeCloseTo(-75, 6);
+    expect(mid.lat).toBeGreaterThan(40.8);
+    expect(mid.lat).toBeLessThan(41);
+  });
+
+  it("answers the ends for the ends, and a lone point for itself", () => {
+    expect(pointAlong([a, b], 0)).toEqual(a);
+    expect(pointAlong([a, b], 1)).toEqual(b);
+    expect(pointAlong([a], 0.5)).toEqual(a);
+  });
+});
+
+describe("measuredRouteLine — what the map draws for a reading", () => {
+  it("follows the road's shape, from the pin to the hub, with the two ends pinned to the points measured", () => {
+    const line = measuredRouteLine(distance({ geometry: GOOGLE_EXAMPLE }));
+    expect(line.by).toBe("road");
+    // The pin, the three points the router sent, then the hub: the router
+    // snaps its ends to the nearest road, and the short legs from each pin to
+    // that road are part of the honest picture.
+    expect(line.points).toHaveLength(5);
+    expect(line.points[0]).toEqual(STUDY);
+    expect(line.points[1].lat).toBeCloseTo(38.5, 5);
+    expect(line.points[4]).toEqual(HARTFORD);
+  });
+
+  it("runs the other way for a drive asked for out of the hub", () => {
+    const line = measuredRouteLine(distance({ geometry: GOOGLE_EXAMPLE, run: "ref-to-pin" }));
+    expect(line.points[0]).toEqual(HARTFORD);
+    expect(line.points[line.points.length - 1]).toEqual(STUDY);
+  });
+
+  it("does not repeat an end the shape already reaches", () => {
+    // A shape whose first point *is* the pin — the router snapped nowhere.
+    const line = measuredRouteLine(
+      distance({ pinAt: { lat: 38.5, lon: -120.2 }, geometry: GOOGLE_EXAMPLE }),
+    );
+    expect(line.points).toHaveLength(4);
+    expect(line.points[0].lat).toBeCloseTo(38.5, 5);
+  });
+
+  it("is a straight dashed line between the two points when there was no drive", () => {
+    const line = measuredRouteLine(distance({ by: "line" }));
+    expect(line.by).toBe("line");
+    expect(line.points).toEqual([STUDY, HARTFORD]);
+    // Labelled in the reading's own words.
+    expect(line.label).toBe("24.6 mi straight line");
+  });
+
+  it("is the two ends alone for a road reading the router sent no shape for", () => {
+    const line = measuredRouteLine(distance());
+    expect(line.by).toBe("road");
+    expect(line.points).toEqual([STUDY, HARTFORD]);
+  });
+
+  it("carries the mileage as the card prints it, at the line's middle", () => {
+    const line = measuredRouteLine(distance({ by: "line" }));
+    expect(line.label).toBe("24.6 mi straight line");
+    expect(line.midpoint.lat).toBeCloseTo((STUDY.lat + HARTFORD.lat) / 2, 2);
+    expect(line.midpoint.lon).toBeCloseTo((STUDY.lon + HARTFORD.lon) / 2, 2);
+  });
+
+  it("says so when the reading is stale, and stays the route from where the pin was", () => {
+    const line = measuredRouteLine(distance(), true);
+    expect(line.stale).toBe(true);
+    expect(line.label).toBe("24.6 mi by road · pin moved");
+    expect(line.points[0]).toEqual(STUDY);
+  });
+
+  it("draws the same line to a hub as to a pin — it is the same reading", () => {
+    const toHub = measuredRouteLine(distance({ geometry: GOOGLE_EXAMPLE }));
+    const toPin = measuredRouteLine(
+      distance({ geometry: GOOGLE_EXAMPLE, refName: "TMC-002", refPinId: "far" }),
+    );
+    expect(toPin.points).toEqual(toHub.points);
   });
 });
 

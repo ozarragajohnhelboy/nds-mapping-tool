@@ -35,15 +35,17 @@ describe("newPin", () => {
     });
   });
 
-  it("defaults to a one-person TMC with no label or subtype", () => {
+  it("defaults to a one-person TMC with no label and no study options", () => {
     expect(newPin(0, 0, "", "blue")).toMatchObject({
       type: "TMC",
       label: "",
       persons: 1,
       tmcDuration: "",
-      atrSubtypeSelect: "",
-      atrDurationCustom: "",
-      speedRequest: false,
+      atrVolume: false,
+      atrClass: false,
+      atrSpeed: false,
+      atrLarge: false,
+      atrColorKey: "red",
       otherSuffix: "",
     });
   });
@@ -78,9 +80,11 @@ describe("withClientId", () => {
     nameOverride: "",
     persons: 1,
     tmcDuration: "",
-    atrSubtypeSelect: "",
-    atrDurationCustom: "",
-    speedRequest: true,
+    atrVolume: true,
+    atrClass: false,
+    atrSpeed: true,
+    atrLarge: true,
+    atrColorKey: "purple",
     otherColorKey: "red",
     otherSuffix: "",
     sourceName: "",
@@ -119,15 +123,19 @@ describe("retypePin", () => {
   it("drops the settings that belonged to the old study", () => {
     const atr = base({
       type: "ATR",
-      atrSubtypeSelect: "24-HR VOLUME",
-      atrDurationCustom: "72-HR",
-      speedRequest: true,
+      atrVolume: true,
+      atrClass: true,
+      atrSpeed: true,
+      atrLarge: true,
+      atrColorKey: "purple",
     });
     expect(retypePin(atr, "TMC", "blue")).toMatchObject({
       type: "TMC",
-      atrSubtypeSelect: "",
-      atrDurationCustom: "",
-      speedRequest: false,
+      atrVolume: false,
+      atrClass: false,
+      atrSpeed: false,
+      atrLarge: false,
+      atrColorKey: "red",
     });
 
     const tmc = base({ type: "TMC", tmcDuration: "6HR", persons: 4 });
@@ -147,6 +155,21 @@ describe("retypePin", () => {
   it("keeps the settings that still apply to the new study", () => {
     const pin = base({ type: "TMC", tmcDuration: "6HR", persons: 3 });
     expect(retypePin(pin, "TMC", "blue")).toMatchObject({ tmcDuration: "6HR", persons: 3 });
+
+    const atr = base({
+      type: "ATR",
+      atrVolume: true,
+      atrSpeed: true,
+      atrLarge: true,
+      atrColorKey: "purple",
+    });
+    expect(retypePin(atr, "ATR", "blue")).toMatchObject({
+      atrVolume: true,
+      atrClass: false,
+      atrSpeed: true,
+      atrLarge: true,
+      atrColorKey: "purple",
+    });
   });
 
   it("keeps the colour preference and fills in the default when unset", () => {
@@ -240,9 +263,12 @@ describe("pinIconUrl", () => {
     expect(pinIconUrl(base({ type: "TMC" }), "blue")).toBe(pushpinUrl("ylw"));
   });
 
-  it("uses red for ATR, green when a speed study is requested", () => {
-    expect(pinIconUrl(base({ type: "ATR", speedRequest: false }), "blue")).toBe(pushpinUrl("red"));
-    expect(pinIconUrl(base({ type: "ATR", speedRequest: true }), "blue")).toBe(pushpinUrl("grn"));
+  it("uses the ATR pin's own red, green or purple", () => {
+    expect(pinIconUrl(base({ type: "ATR", atrColorKey: "red" }), "blue")).toBe(pushpinUrl("red"));
+    expect(pinIconUrl(base({ type: "ATR", atrColorKey: "grn" }), "blue")).toBe(pushpinUrl("grn"));
+    expect(pinIconUrl(base({ type: "ATR", atrColorKey: "purple" }), "blue")).toBe(
+      pushpinUrl("purple"),
+    );
   });
 
   it("uses the pin's own colour for OTHER", () => {
@@ -266,9 +292,12 @@ describe("pinAccentHex", () => {
     expect(pinAccentHex(base({ type: "TMC" }), presets, "blue")).toBe(TYPE_ACCENTS.TMC);
   });
 
-  it("switches the ATR accent to green for a speed request", () => {
-    expect(pinAccentHex(base({ type: "ATR", speedRequest: false }), presets, "blue")).toBe("#e05555");
-    expect(pinAccentHex(base({ type: "ATR", speedRequest: true }), presets, "blue")).toBe("#3db87a");
+  it("draws an ATR pin's card in its own color", () => {
+    expect(pinAccentHex(base({ type: "ATR", atrColorKey: "red" }), presets, "blue")).toBe("#e05555");
+    expect(pinAccentHex(base({ type: "ATR", atrColorKey: "grn" }), presets, "blue")).toBe("#3db87a");
+    expect(pinAccentHex(base({ type: "ATR", atrColorKey: "purple" }), presets, "blue")).toBe(
+      "#8e44ad",
+    );
   });
 
   it("looks an OTHER pin's colour up in the presets", () => {

@@ -1,0 +1,76 @@
+{
+  "_comment": [
+    "One document run through both sides of the export arrangement:",
+    "backend/tests/test_arrangement.py builds the KML from it and",
+    "frontend/tests/arrangement.test.ts builds the Places tree from it, and",
+    "both are checked against arrangement_expected.json. Every rule the export",
+    "files by has something here to file: type folders, an area under the pin",
+    "it encloses, a camera under the pin whose number it carries, a path under",
+    "the camera it was drawn nearest to, the trailing folders for what pairs",
+    "with nothing, an uploaded file's own nesting, a document-level uploaded",
+    "pin, an area filed in one folder that encloses a pin in another — it",
+    "follows the pin, since the pairing reaches across the whole document —",
+    "and a path filed in a folder with no camera, which goes to the nearest",
+    "camera wherever that is. One area was filed by hand (placed) in a folder",
+    "whose pin it does not enclose: it stays in that folder's Polygons rather",
+    "than following the pin it does enclose elsewhere. Pins carry their export",
+    "names as nameOverride, exactly as the app freezes them before generating.",
+    "Two study areas — squares linked to a pin by pinId — check that the link",
+    "is the pairing: one is linked to TMC-002 in Site A but filed at the top",
+    "and drawn round ATR-002 instead (resized and dragged off), and it is",
+    "still written directly after TMC-002, ahead of the area that encloses",
+    "that pin; the other names a pin that is not in the document, and goes to",
+    "the Polygons folder although it encloses TMC-001 — linked, not guessed.",
+    "The ATR and OTHER folders carry names the analyst typed (DEV-356): both",
+    "ATR folders read the one name wherever they fall, TMC is left with the",
+    "name the app gives it, and every folder keeps its place in the order."
+  ],
+  "studyFolders": {
+    "ATR": "ATR (48 Hr Volume Class)",
+    "OTHER": "Everything else"
+  },
+  "nodes": [
+    { "key": "site-a", "name": "Site A", "parent": "" },
+    { "key": "north", "name": "North", "parent": "site-a" },
+    { "key": "client", "name": "client.kmz", "parent": "site-a" },
+    { "key": "empty", "name": "Empty", "parent": "" }
+  ],
+  "pins": [
+    { "id": "p-tmc1", "container": "", "lat": 40.6, "lon": -73.9, "type": "TMC", "origName": "Main & Broad", "nameOverride": "TMC-001" },
+    { "id": "p-atr1", "container": "", "lat": 40.61, "lon": -73.91, "type": "ATR", "origName": "Route 9", "nameOverride": "ATR-001" },
+    { "id": "p-atr2", "container": "", "lat": 40.62, "lon": -73.92, "type": "ATR", "origName": "Route 9A", "nameOverride": "ATR-002" },
+    { "id": "p-oth1", "container": "", "lat": 40.63, "lon": -73.93, "type": "OTHER", "origName": "Depot", "nameOverride": "OTHER-001" },
+    { "id": "p-tmc2", "container": "site-a", "lat": 40.7, "lon": -73.8, "type": "TMC", "origName": "Site A gate", "nameOverride": "TMC-002" },
+    { "id": "p-atr3", "container": "north", "lat": 40.71, "lon": -73.81, "type": "ATR", "origName": "North Rd", "nameOverride": "ATR-003" },
+    { "id": "p-src1", "container": "client", "lat": 40.8, "lon": -73.7, "type": "SOURCE", "origName": "Main & 1st", "sourceName": "Main & 1st", "sourceFolder": ["Points", "North Points"] },
+    { "id": "p-src2", "container": "client", "lat": 40.81, "lon": -73.71, "type": "SOURCE", "origName": "Main & 2nd", "sourceName": "Main & 2nd", "sourceFolder": ["Points"] },
+    { "id": "p-src3", "container": "client", "lat": 40.82, "lon": -73.72, "type": "SOURCE", "origName": "Loose point", "sourceName": "Loose point", "sourceFolder": [] },
+    { "id": "p-src4", "container": "client", "lat": 40.83, "lon": -73.73, "type": "TMC", "origName": "Main & 3rd", "sourceName": "Main & 3rd", "nameOverride": "Main & 3rd", "sourceFolder": ["Points", "South Points"] }
+  ],
+  "polygons": [
+    { "id": "g-tmc1", "container": "", "name": "TMC-001 square", "ring": [ { "lat": 40.599, "lon": -73.901 }, { "lat": 40.601, "lon": -73.901 }, { "lat": 40.601, "lon": -73.899 }, { "lat": 40.599, "lon": -73.899 } ] },
+    { "id": "g-loose", "container": "", "name": "Untitled Polygon", "ring": [ { "lat": 40.9, "lon": -73.5 }, { "lat": 40.9, "lon": -73.49 }, { "lat": 40.91, "lon": -73.49 } ] },
+    { "id": "g-src1", "container": "client", "name": "Client area", "ring": [ { "lat": 40.799, "lon": -73.701 }, { "lat": 40.801, "lon": -73.701 }, { "lat": 40.801, "lon": -73.699 }, { "lat": 40.799, "lon": -73.699 } ] },
+    { "id": "g-across", "container": "north", "name": "Area over TMC-002", "ring": [ { "lat": 40.699, "lon": -73.801 }, { "lat": 40.701, "lon": -73.801 }, { "lat": 40.701, "lon": -73.799 }, { "lat": 40.699, "lon": -73.799 } ] },
+    { "id": "g-placed", "container": "north", "name": "Kept in North", "placed": true, "ring": [ { "lat": 40.699, "lon": -73.801 }, { "lat": 40.701, "lon": -73.801 }, { "lat": 40.701, "lon": -73.799 }, { "lat": 40.699, "lon": -73.799 } ] },
+    { "id": "g-square", "container": "", "name": "Untitled Polygon", "pinId": "p-tmc2", "ring": [ { "lat": 40.619, "lon": -73.921 }, { "lat": 40.621, "lon": -73.921 }, { "lat": 40.621, "lon": -73.919 }, { "lat": 40.619, "lon": -73.919 } ] },
+    { "id": "g-orphan", "container": "", "name": "Square of a pin long gone", "pinId": "p-gone", "ring": [ { "lat": 40.599, "lon": -73.901 }, { "lat": 40.601, "lon": -73.901 }, { "lat": 40.601, "lon": -73.899 }, { "lat": 40.599, "lon": -73.899 } ] }
+  ],
+  "cameras": [
+    { "id": "c-1", "container": "", "name": "CAM-001", "lat": 40.6101, "lon": -73.9101 },
+    { "id": "c-2", "container": "", "name": "CAM-002", "lat": 40.6201, "lon": -73.9201 },
+    { "id": "c-9", "container": "", "name": "CAM-009", "lat": 40.65, "lon": -73.95 },
+    { "id": "c-client", "container": "client", "name": "Client cam", "lat": 40.8101, "lon": -73.7101, "sourceFolder": ["CAM"] },
+    { "id": "c-3", "container": "north", "name": "CAM-003", "lat": 40.7101, "lon": -73.8101 }
+  ],
+  "paths": [
+    { "id": "l-1", "container": "", "name": "Untitled Path", "points": [ { "lat": 40.6102, "lon": -73.9102 }, { "lat": 40.6103, "lon": -73.9103 } ] },
+    { "id": "l-2", "container": "", "name": "Approach", "points": [ { "lat": 40.6501, "lon": -73.9501 }, { "lat": 40.6502, "lon": -73.9502 } ] },
+    { "id": "l-client", "container": "client", "name": "Client line", "points": [ { "lat": 40.85, "lon": -73.75 }, { "lat": 40.86, "lon": -73.76 } ], "sourceFolder": ["Lines"] },
+    { "id": "l-site", "container": "site-a", "name": "Site line", "points": [ { "lat": 40.7002, "lon": -73.8002 }, { "lat": 40.7003, "lon": -73.8003 } ] }
+  ],
+  "icons": [
+    { "id": "i-1", "container": "", "name": "Marker dot 1", "lat": 40.66, "lon": -73.96, "shape": "marker-dot", "color": "blue" },
+    { "id": "i-client", "container": "client", "name": "Client icon", "lat": 40.87, "lon": -73.77, "shape": "marker", "color": "wht", "sourceFolder": ["Icons of theirs"] }
+  ]
+}

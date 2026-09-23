@@ -48,7 +48,9 @@ from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
 from .constants import (
+    ATR_PIN_STYLES,
     CAMERA_MARKER,
+    DEFAULT_ATR_COLOR,
     DEFAULT_ICON_COLOR,
     DEFAULT_ICON_SHAPE,
     DEFAULT_PATH_COLOR,
@@ -94,6 +96,9 @@ _OTHER_STYLE_RE = re.compile(
     r"^#otherPin-(ylw|blue|grn|red|purple|pink|ltblu|wht)$",
     re.IGNORECASE,
 )
+# The way back from an ATR placemark's style to the color the pin wore, for an
+# app export old enough to carry no metadata saying so ("atrpingreen" → "grn").
+_ATR_COLOR_BY_STYLE = {style.lower(): color for color, style in ATR_PIN_STYLES.items()}
 # Google Earth's stock icons name their color in the file name
 # (".../pushpin/red-pushpin.png"). Reading that token back is what lets an
 # imported pin keep the color the client gave it; an icon we can't place leaves
@@ -302,6 +307,30 @@ def _marked_icon(placemark: Any) -> tuple[IconShape, IconColor] | None:
     return None
 
 
+# What an ATR pin's study settings were called before DEV-355 replaced them with
+# checkboxes: a free-text duration and a region-specific count type, composed
+# into a tail the new fields cannot express ("48-HR VOLUME CLASS (2 MACHINES)").
+_LEGACY_ATR_FIELDS = ("atrSubtypeSelect", "atrDurationCustom")
+
+
+def _keep_legacy_atr_name(payload: dict, exported_name: str) -> None:
+    """Hold an old export's ATR name in place, since its settings are gone.
+
+    A file exported before DEV-355 carries settings this app no longer has a
+    field for, so re-reading it would silently rename "ATR-001 48-HR VOLUME
+    CLASS" down to a bare "ATR-001". The name is what the client has in hand, so
+    it is kept the way any other name somebody chose is kept — as a name
+    override, which the analyst can clear to move the pin onto the new
+    checkboxes. Nothing to do for a pin that already carries one.
+    """
+    if payload.get("type") != "ATR" or str(payload.get("nameOverride") or "").strip():
+        return
+    if not any(str(payload.get(field) or "").strip() for field in _LEGACY_ATR_FIELDS):
+        return
+    if exported_name.strip():
+        payload["nameOverride"] = exported_name
+
+
 def _metadata_pin(
     placemark: Any,
     *,
@@ -326,6 +355,7 @@ def _metadata_pin(
             # promise that classifying a client's pin never renames it.
             if payload.get("type") == "SOURCE" and "sourceName" not in payload:
                 payload["sourceName"] = fallback_name
+            _keep_legacy_atr_name(payload, fallback_name)
             return Pin.model_validate(payload)
         except (json.JSONDecodeError, ValidationError, TypeError):
             return None
@@ -355,7 +385,9 @@ def _legacy_app_pin(
     }
 
     if pin_type == "ATR":
-        values["speed_request"] = style_url.lower() == "#atrpingreen"
+        values["atr_color_key"] = _ATR_COLOR_BY_STYLE.get(
+            style_url.lstrip("#").lower(), DEFAULT_ATR_COLOR
+        )
     elif pin_type == "OTHER":
         color_match = _OTHER_STYLE_RE.fullmatch(style_url)
         if color_match:
@@ -374,9 +406,15 @@ def _legacy_app_pin(
                 duration = duration[:persons_match.start()].rstrip()
             values["tmc_duration"] = duration
         elif pin_type == "ATR":
-            # Old exports do not identify preset vs custom duration. Keeping
-            # the final tail as a subtype reproduces the same exported name.
-            values["atr_subtype_select"] = tail or ""
+            # An export this old was named under the duration/count-type rule
+            # DEV-355 retired, and its tail cannot be expressed as study
+            # checkboxes. Keep the name the client already has by holding it as
+            # an override, the same way _keep_legacy_atr_name does for the
+            # metadata path; clearing it moves the pin onto the new checkboxes.
+            # A bare "ATR-001" needs none of that — it is already what the new
+            # rule would build.
+            if tail:
+                values["name_override"] = name
         else:
             values["other_suffix"] = automatic_number
 
@@ -482,10 +520,19 @@ def _line_strings(
     return paths
 
 
+def _is_visible(elem: Any) -> bool:
+    """What a placemark's or folder's <visibility> says — ticked unless the
+    element is there and says 0, which is the one way KML has of saying
+    unticked. Google Earth writes it for every row somebody has switched off,
+    and reads it back the same way."""
+    return (_direct_child_text(elem, "visibility") or "1").strip() != "0"
+
+
 def _read_placemark(
     placemark: Any,
     *,
     folder: list[str],
+    visible: bool,
     icon_hrefs: dict[str, str],
     icon_colors: dict[str, str],
     line_colors: dict[str, str],
@@ -497,9 +544,13 @@ def _read_placemark(
 ) -> int:
     """Append this placemark's pin, camera, icon, polygons and paths.
 
-    Returns how many placemarks it had to skip.
+    `visible` is whether the folders over it are ticked; a placemark in an
+    unticked folder is not showing whatever its own element says, which is how
+    Google Earth reads it too. Returns how many placemarks it had to skip.
     """
     raw_name = (_direct_child_text(placemark, "name") or "").strip()
+    shown = visible and _is_visible(placemark)
+    before = len(polygons), len(paths)
     polygons.extend(_polygon_rings(placemark, raw_name))
     paths.extend(
         _line_strings(
@@ -509,6 +560,11 @@ def _read_placemark(
             _path_color(_placemark_line_color(placemark, line_colors)),
         )
     )
+    if not shown:
+        for polygon in polygons[before[0]:]:
+            polygon.visible = False
+        for path in paths[before[1]:]:
+            path.visible = False
     point = next((el for el in placemark.iter() if _local(el.tag) == "Point"), None)
     if point is None:
         return 0  # polygon/line placemarks are not pins
@@ -535,6 +591,7 @@ def _read_placemark(
                 lat=lat,
                 lon=lon,
                 source_folder=list(folder),
+                visible=shown,
             )
         )
         return 0
@@ -558,6 +615,7 @@ def _read_placemark(
                     else _icon_color_from_kml(_placemark_icon_color(placemark, icon_colors))
                 ),
                 source_folder=list(folder),
+                visible=shown,
             )
         )
         return 0
@@ -587,6 +645,9 @@ def _read_placemark(
             source_folder=list(folder),
             description=(_direct_child_text(placemark, "description") or "").strip(),
         )
+    # The checkbox is the file's to say, whichever road the pin came in by:
+    # our own metadata never carries it, and a client's file has only this.
+    pin.visible = shown
     pins.append(pin)
     return 0
 
@@ -595,6 +656,7 @@ def _collect(
     container: Any,
     *,
     folder: list[str],
+    visible: bool = True,
     icon_hrefs: dict[str, str],
     icon_colors: dict[str, str],
     line_colors: dict[str, str],
@@ -604,7 +666,9 @@ def _collect(
     cameras: list[MapCamera],
     icons: list[MapIcon],
 ) -> int:
-    """Walk direct children in document order, carrying the folder path down."""
+    """Walk direct children in document order, carrying the folder path down —
+    and whether the folders so far are ticked, since an unticked folder hides
+    everything under it the way it does in Google Earth."""
     skipped = 0
     styles = {
         "icon_hrefs": icon_hrefs,
@@ -621,17 +685,31 @@ def _collect(
     for child in container:
         tag = _local(child.tag)
         if tag == "Placemark":
-            skipped += _read_placemark(child, folder=folder, **styles, **collected)
+            skipped += _read_placemark(
+                child, folder=folder, visible=visible, **styles, **collected
+            )
         elif tag == "Folder":
             child_name = (_direct_child_text(child, "name") or "").strip()
             # An unnamed folder adds no level a reader could see, so its pins
             # are filed against whatever folder encloses it.
             nested = folder + [child_name] if child_name else folder
-            skipped += _collect(child, folder=nested, **styles, **collected)
+            skipped += _collect(
+                child,
+                folder=nested,
+                visible=visible and _is_visible(child),
+                **styles,
+                **collected,
+            )
         elif tag == "Document":
             # A <Document> is the file, not a folder inside it — its name is the
             # file's own and would only add a level nobody drew.
-            skipped += _collect(child, folder=folder, **styles, **collected)
+            skipped += _collect(
+                child,
+                folder=folder,
+                visible=visible and _is_visible(child),
+                **styles,
+                **collected,
+            )
     return skipped
 
 
