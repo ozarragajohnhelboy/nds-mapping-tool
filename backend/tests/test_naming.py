@@ -552,3 +552,11 @@ def test_a_typed_name_becomes_a_filename(typed, expected):
 )
 def test_the_extension_goes_on_exactly_once(typed, export_format, expected):
     assert export_filename(typed, export_format) == expected
+
+
+def test_the_template_carries_every_placeholder_an_import_fills_in():
+    """The browser types a standard template file's header over these four
+    (DEV-359, frontend/src/importHeader.ts). A convention reworded without them
+    would leave every such import filling in nothing."""
+    for placeholder in ("(Firm)", "(Client Name)", "(City/State)", "(Dates)"):
+        assert placeholder in DEFAULT_FILENAME_TEMPLATE

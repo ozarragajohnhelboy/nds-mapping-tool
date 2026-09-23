@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import zipfile
@@ -5,6 +6,8 @@ from xml.sax.saxutils import escape
 
 import pytest
 
+from app.constants import TEMPLATE_REGION_NAMES
+from app.models import ImportMetadata
 from app.naming import build_names
 from app.kml_io import (
     ParseError,
@@ -771,8 +774,8 @@ def test_xlsx_reads_the_prepped_layout():
 
 
 def test_parse_location_file_routes_both_layouts_by_extension():
-    assert parse_location_file("prepped.csv", COORDINATES_CSV)[0].lat == 39.624046
-    assert parse_location_file("prepped.xlsx", make_coordinates_xlsx())[0].lat == 39.618748
+    assert parse_location_file("prepped.csv", COORDINATES_CSV).rows[0].lat == 39.624046
+    assert parse_location_file("prepped.xlsx", make_coordinates_xlsx()).rows[0].lat == 39.618748
     with pytest.raises(ParseError):
         parse_location_file("prepped.txt", COORDINATES_CSV)
 
@@ -790,15 +793,22 @@ ROUTE_CSV = (
 )
 
 
-def make_xlsx_of(rows: list[list[str]]) -> bytes:
-    """The smallest workbook holding these cells, written as inline strings."""
+def _xlsx_cell(ref: str, value: str | int | float) -> str:
+    """One cell: a number where Excel would keep one, else an inline string."""
+    if isinstance(value, (int, float)):
+        return f'<c r="{ref}"><v>{value}</v></c>'
+    return f'<c r="{ref}" t="inlineStr"><is><t>{escape(value)}</t></is></c>'
+
+
+def make_xlsx_of(rows: list[list[str | int | float]]) -> bytes:
+    """The smallest workbook holding these cells — strings written inline, and
+    numbers as numbers, the way Excel stores a date."""
     columns = "ABCDEFGH"
     sheet_rows = "".join(
         '<row r="{}">{}</row>'.format(
             index,
             "".join(
-                f'<c r="{columns[column]}{index}" t="inlineStr"><is><t>'
-                f"{escape(value)}</t></is></c>"
+                _xlsx_cell(f"{columns[column]}{index}", value)
                 for column, value in enumerate(row)
             ),
         )
@@ -850,7 +860,7 @@ def make_route_xlsx() -> bytes:
 
 
 def test_route_row_becomes_two_junctions_on_the_same_road():
-    pairs = parse_route_file("routes.csv", ROUTE_CSV)
+    pairs = parse_route_file("routes.csv", ROUTE_CSV).pairs
     assert len(pairs) == 2
     pair = pairs[0]
     beginning, ending = pair.beginning, pair.ending
@@ -862,7 +872,7 @@ def test_route_row_becomes_two_junctions_on_the_same_road():
 
 def test_both_ends_of_a_route_share_the_rows_city_state_and_id():
     """The one fact two separate files could contradict each other about."""
-    pair = parse_route_file("routes.csv", ROUTE_CSV)[1]
+    pair = parse_route_file("routes.csv", ROUTE_CSV).pairs[1]
     beginning, ending = pair.beginning, pair.ending
     assert (beginning.city, beginning.state) == ("East Fishkill", "NY")
     assert (ending.city, ending.state) == ("East Fishkill", "NY")
@@ -871,7 +881,7 @@ def test_both_ends_of_a_route_share_the_rows_city_state_and_id():
 
 def test_route_ends_are_geocoded_rather_than_taken_at_their_word():
     """Nothing in this layout says where a junction is, so both ends go looking."""
-    pair = parse_route_file("routes.csv", ROUTE_CSV)[0]
+    pair = parse_route_file("routes.csv", ROUTE_CSV).pairs[0]
     beginning, ending = pair.beginning, pair.ending
     assert (beginning.lat, beginning.lon) == (None, None)
     assert (ending.lat, ending.lon) == (None, None)
@@ -880,7 +890,7 @@ def test_route_ends_are_geocoded_rather_than_taken_at_their_word():
 @pytest.mark.parametrize("heading", ["Main Road", "MAIN ROAD", "main_road", "Road", "Street"])
 def test_the_main_road_column_is_read_however_it_is_spelled(heading):
     data = f"{heading},Beginning,Ending,City,State\nCreek Rd,Cream St,Cottage Rd,Poughkeepsie,NY\n"
-    pairs = parse_route_file("routes.csv", data.encode())
+    pairs = parse_route_file("routes.csv", data.encode()).pairs
     assert pairs[0].beginning.street == "Creek Rd & Cream St"
 
 
@@ -889,7 +899,7 @@ def test_route_columns_can_sit_in_any_order():
         b"State,Ending,Custom ID,City,Beginning,Main Road\n"
         b"NY,Old Hopewell Rd,821024,Wappinger,NY 82,All Angels Hill Rd\n"
     )
-    pair = parse_route_file("routes.csv", data)[0]
+    pair = parse_route_file("routes.csv", data).pairs[0]
     beginning, ending = pair.beginning, pair.ending
     assert beginning.street == "All Angels Hill Rd & NY 82"
     assert ending.street == "All Angels Hill Rd & Old Hopewell Rd"
@@ -899,7 +909,7 @@ def test_route_columns_can_sit_in_any_order():
 def test_a_route_without_a_main_road_is_named_by_its_cross_streets_alone():
     """Half a junction is still a place; the row is not thrown away over it."""
     data = b"Main Road,Beginning,Ending,City,State\n,Cream St,Cottage Rd,Poughkeepsie,NY\n"
-    pair = parse_route_file("routes.csv", data)[0]
+    pair = parse_route_file("routes.csv", data).pairs[0]
     beginning, ending = pair.beginning, pair.ending
     assert (beginning.street, ending.street) == ("Cream St", "Cottage Rd")
 
@@ -912,12 +922,12 @@ def test_rows_missing_an_end_are_skipped():
         b"Creek Rd,,Cottage Rd,Poughkeepsie,NY\n"
         b"Creek Rd,Pendell Rd,Cottage Rd,Poughkeepsie,NY\n"
     )
-    pairs = parse_route_file("routes.csv", data)
+    pairs = parse_route_file("routes.csv", data).pairs
     assert [pair.beginning.street for pair in pairs] == ["Creek Rd & Pendell Rd"]
 
 
 def test_the_trailing_blank_rows_of_an_exported_sheet_are_ignored():
-    assert len(parse_route_file("routes.csv", ROUTE_CSV + b",,,,,\n" * 40)) == 2
+    assert len(parse_route_file("routes.csv", ROUTE_CSV + b",,,,,\n" * 40).pairs) == 2
 
 
 def test_a_list_that_names_no_ends_is_not_a_route_list():
@@ -933,10 +943,384 @@ def test_an_empty_route_file_is_not_a_route_list_either():
 
 
 def test_parse_route_file_routes_both_spreadsheet_kinds_by_extension():
-    assert parse_route_file("routes.csv", ROUTE_CSV)[0].beginning.city == "Hyde Park"
-    assert parse_route_file("routes.xlsx", make_route_xlsx())[0].beginning.city == "Hyde Park"
+    assert parse_route_file("routes.csv", ROUTE_CSV).pairs[0].beginning.city == "Hyde Park"
+    assert parse_route_file("routes.xlsx", make_route_xlsx()).pairs[0].beginning.city == "Hyde Park"
     with pytest.raises(ParseError, match="route file type"):
         parse_route_file("routes.txt", ROUTE_CSV)
+
+
+def test_a_route_lists_null_cells_are_empty_too():
+    """A "null" end is a missing end, and a "null" id tags no route."""
+    data = (
+        b"Main Road,Beginning,Ending,Custom_ID,City,State\n"
+        b"Creek Rd,East Dorsey Ln,NY 9G,null,Hyde Park,NY\n"
+        b"Lime Kiln Rd,null,NY 52,821014,East Fishkill,NY\n"
+    )
+    pairs = parse_route_file("routes.csv", data).pairs
+    assert [pair.beginning.street for pair in pairs] == ["Creek Rd & East Dorsey Ln"]
+    assert pairs[0].beginning.custom_id == ""
+
+
+# ── The standard import template (DEV-359) ──────────────────────────────────
+# A location list that opens with a block of label/value rows — Region, Study
+# Type, Date, Client Name, Firm Name, Email Subject, City-State — above its
+# table, with blank rows between. The block is the file's metadata and only the
+# table is locations. The cells below are the ticket's screenshot, the "null"
+# in every empty cell of the table included.
+
+TEMPLATE_HEADER = [
+    ["Region", "Florida"],
+    ["Study Type", "TMC"],
+    ["Date", "09.21.2026"],
+    ["Client Name", "Client"],
+    ["Firm Name", "Firm"],
+    ["Email Subject", "FW: 23-072 - April Court, Newnan - turning movement counts"],
+    ["City-State", "Newnan, GA"],
+]
+TEMPLATE_TABLE = [
+    ["Street", "Coordinates", "Beginning", "End", "City", "State", "Custom ID"],
+    ["US Alt 27 & Bridge St", "null", "null", "null", "Newnan", "GA", "null"],
+    ["US Alt 27 & April Ct", "null", "null", "null", "Newnan", "GA", "null"],
+    ["US Alt 27 & I-85 SB Ramps", "null", "null", "null", "Newnan", "GA", "null"],
+    ["US Alt 27 & I-85 NB Ramps", "null", "null", "null", "Newnan", "GA", "null"],
+    ["US Alt 27 & SR 16", "null", "null", "null", "Newnan", "GA", "null"],
+    ["Airport Rd & W Broad St", "null", "null", "null", "Newnan", "GA", "null"],
+]
+TEMPLATE_STREETS = [row[0] for row in TEMPLATE_TABLE[1:]]
+
+
+def blank_rows(count: int) -> list[list[str]]:
+    """Rows with nothing in them — rows 8 to 10 of the screenshot."""
+    return [[""] * 7 for _ in range(count)]
+
+
+def csv_of(rows: list[list[str]]) -> bytes:
+    """These cells as a CSV, every row padded to one width as a sheet exports."""
+    width = max(len(row) for row in rows)
+    out = io.StringIO()
+    csv.writer(out, lineterminator="\n").writerows(
+        row + [""] * (width - len(row)) for row in rows
+    )
+    return out.getvalue().encode()
+
+
+TEMPLATE_CSV = csv_of(TEMPLATE_HEADER + blank_rows(3) + TEMPLATE_TABLE)
+
+
+def test_the_template_header_is_read_as_the_files_metadata():
+    assert parse_location_file("newnan.csv", TEMPLATE_CSV).metadata == ImportMetadata(
+        region="Florida",
+        region_key="FL_SE",
+        study_type="TMC",
+        date="09.21.2026",
+        client_name="Client",
+        firm_name="Firm",
+        email_subject="FW: 23-072 - April Court, Newnan - turning movement counts",
+        city_state="Newnan, GA",
+    )
+
+
+def test_only_the_table_under_the_header_becomes_locations():
+    """No location for a label, for the column headings, or for a blank row."""
+    rows = parse_location_file("newnan.csv", TEMPLATE_CSV).rows
+    assert [row.street for row in rows] == TEMPLATE_STREETS
+
+
+def test_a_template_row_is_read_by_its_column_headings():
+    row = parse_location_file("newnan.csv", TEMPLATE_CSV).rows[0]
+    assert (row.street, row.city, row.state) == ("US Alt 27 & Bridge St", "Newnan", "GA")
+    assert row.address == "US Alt 27 & Bridge St, Newnan, GA"
+
+
+def test_null_cells_are_empty_and_leave_the_row_to_the_geocoder():
+    row = parse_location_file("newnan.csv", TEMPLATE_CSV).rows[0]
+    assert row.custom_id == ""
+    assert (row.lat, row.lon) == (None, None)
+
+
+@pytest.mark.parametrize("count", [0, 1, 3, 10])
+def test_any_number_of_blank_rows_may_separate_the_header_from_the_table(count):
+    parsed = parse_location_file(
+        "newnan.csv", csv_of(TEMPLATE_HEADER + blank_rows(count) + TEMPLATE_TABLE)
+    )
+    assert [row.street for row in parsed.rows] == TEMPLATE_STREETS
+    assert parsed.metadata.region_key == "FL_SE"
+
+
+def test_the_template_reads_the_same_from_a_workbook():
+    workbook = make_xlsx_of(TEMPLATE_HEADER + [[], [], []] + TEMPLATE_TABLE)
+    assert parse_location_file("newnan.xlsx", workbook) == parse_location_file(
+        "newnan.csv", TEMPLATE_CSV
+    )
+
+
+def test_the_tables_other_columns_still_place_and_tag_a_row():
+    """Coordinates and a Custom ID, where the table has them, work as ever."""
+    table = [
+        TEMPLATE_TABLE[0],
+        ["Main St & Broad St", "33.3807, -84.7997", "null", "null", "Newnan", "GA", "23-072-01"],
+    ]
+    row = parse_location_file("newnan.csv", csv_of(TEMPLATE_HEADER + table)).rows[0]
+    assert (row.lat, row.lon, row.custom_id) == (33.3807, -84.7997, "23-072-01")
+
+
+def test_a_row_with_only_its_street_is_still_a_location():
+    table = [TEMPLATE_TABLE[0], ["Bullsboro Dr & Hwy 34", *(["null"] * 6)]]
+    rows = parse_location_file("newnan.csv", csv_of(TEMPLATE_HEADER + table)).rows
+    assert [(r.street, r.city, r.state, r.address) for r in rows] == [
+        ("Bullsboro Dr & Hwy 34", "", "", "Bullsboro Dr & Hwy 34")
+    ]
+
+
+def test_a_table_row_of_nothing_but_nulls_is_no_location():
+    table = [TEMPLATE_TABLE[0], ["null"] * 7, TEMPLATE_TABLE[1]]
+    rows = parse_location_file("newnan.csv", csv_of(TEMPLATE_HEADER + table)).rows
+    assert [row.street for row in rows] == ["US Alt 27 & Bridge St"]
+
+
+def test_a_header_value_left_null_or_out_is_blank():
+    """Never the word "null" or "undefined" — the browser fills a blank in with
+    the filename's placeholder, or today's date for a blank Date."""
+    header = [
+        ["Region", "Florida"],
+        ["Date", "null"],
+        ["Client Name", "null"],
+        ["Firm Name", ""],
+        ["City-State", "undefined"],
+    ]
+    metadata = parse_location_file("x.csv", csv_of(header + TEMPLATE_TABLE)).metadata
+    assert (metadata.date, metadata.client_name, metadata.firm_name, metadata.city_state) == (
+        "", "", "", ""
+    )
+    assert metadata.study_type == ""  # no Study Type row at all
+
+
+@pytest.mark.parametrize(
+    "label,field",
+    [
+        ("REGION", "region"),
+        ("Region:", "region"),
+        ("Study type", "study_type"),
+        ("Dates", "date"),
+        ("Client", "client_name"),
+        ("client_name", "client_name"),
+        ("Firm", "firm_name"),
+        ("Email subject", "email_subject"),
+        ("City/State", "city_state"),
+        ("City, State", "city_state"),
+    ],
+)
+def test_a_header_label_is_read_however_it_was_written(label, field):
+    metadata = parse_location_file("x.csv", csv_of([[label, "Value"]] + TEMPLATE_TABLE)).metadata
+    assert getattr(metadata, field) == "Value"
+
+
+def test_a_label_typed_further_across_still_reads():
+    """The label is the first filled cell and the value the next one along."""
+    data = csv_of([["", "Region", "", "Florida"]] + TEMPLATE_TABLE)
+    assert parse_location_file("x.csv", data).metadata.region == "Florida"
+
+
+def test_a_header_row_the_app_does_not_know_is_no_location():
+    """A label added to the template later is neither metadata nor a pin."""
+    header = TEMPLATE_HEADER + [["Project Number", "23-072"]]
+    parsed = parse_location_file("x.csv", csv_of(header + blank_rows(2) + TEMPLATE_TABLE))
+    assert [row.street for row in parsed.rows] == TEMPLATE_STREETS
+    assert parsed.metadata.region == "Florida"
+
+
+@pytest.mark.parametrize(
+    "data,expected",
+    [
+        # A list whose first column is the region it belongs to...
+        (b"Region,Street,City,State\nFL,Main St,Newnan,GA\n", ("Main St", "Newnan", "GA")),
+        # ...or the date it is counted on...
+        (b'Date,Location,Coordinates\n09.21.2026,Main St,"33.38, -84.79"\n', ("Main St", "", "")),
+        # ...and a two-column one whose second heading is where the place is.
+        (b"Region,Location\nFL,Main St & Broad St\n", ("Main St & Broad St", "", "")),
+    ],
+)
+def test_a_plain_list_headed_with_a_labels_word_is_still_a_plain_list(data, expected):
+    """A header row that happens to open with "Region" or "Date" is a header
+    row, not the template's header block — the list reads as it always did."""
+    parsed = parse_location_file("x.csv", data)
+    assert parsed.metadata is None
+    assert [(r.street, r.city, r.state) for r in parsed.rows] == [expected]
+
+
+def test_a_row_between_the_header_and_the_table_that_names_one_heading_is_skipped():
+    """Only a row of headings starts the table; a note that says "City" does not."""
+    header = TEMPLATE_HEADER + [["Counts by", "City"]]
+    parsed = parse_location_file("x.csv", csv_of(header + blank_rows(1) + TEMPLATE_TABLE))
+    assert [row.street for row in parsed.rows] == TEMPLATE_STREETS
+    assert parsed.metadata.region == "Florida"
+
+
+def test_a_header_block_over_a_list_with_no_headings():
+    """The block is the labelled rows it opens with; the rest reads as ever."""
+    parsed = parse_location_file("x.csv", csv_of([["Region", "Florida"], ["1st Ave", "Queens", "NY"]]))
+    assert parsed.metadata.region_key == "FL_SE"
+    assert [(r.street, r.city, r.state) for r in parsed.rows] == [("1st Ave", "Queens", "NY")]
+
+
+def test_a_plain_location_list_has_no_metadata():
+    parsed = parse_location_file("x.csv", b"Street,City,State\nMain St,Austin,TX\n")
+    assert parsed.metadata is None
+    assert [row.street for row in parsed.rows] == ["Main St"]
+
+
+def test_a_plain_list_with_no_headings_has_no_metadata_either():
+    parsed = parse_location_file("x.csv", b"1st Ave,Queens,NY\n2nd Ave,Queens,NY\n")
+    assert parsed.metadata is None
+    assert [row.street for row in parsed.rows] == ["1st Ave", "2nd Ave"]
+
+
+def test_a_null_custom_id_in_a_plain_list_tags_nothing():
+    data = b"Street,City,State,Custom ID\nMain St,Austin,TX,null\nOak St,Austin,TX,NULL\n"
+    assert [row.custom_id for row in parse_csv_bytes(data)] == ["", ""]
+
+
+def region_key_for(written: str) -> str:
+    """The region a template headed "Region | <written>" is matched to."""
+    data = csv_of([["Region", written]] + TEMPLATE_TABLE)
+    return parse_location_file("x.csv", data).metadata.region_key
+
+
+# The client's field mapping, row for row: their name for the region on the
+# left, the app's on the right, and blank where the app has no such region.
+CLIENT_REGION_MAPPING = [
+    ("Florida", "FL_SE"),
+    ("Southeast", "FL_SE"),
+    ("Northeast", "NE_MIDATL"),
+    ("South Central", "SOUTH_CENTRAL"),
+    ("NoCal", "NOCAL"),
+    ("SoCal", "SOCAL"),
+    ("Midwest", ""),
+    ("NYC", ""),
+    ("NYS", ""),
+    ("Mid-Atlantic", "NE_MIDATL"),
+    ("Nationwide", ""),
+]
+
+
+@pytest.mark.parametrize("written,key", CLIENT_REGION_MAPPING)
+def test_the_region_follows_the_clients_field_mapping(written, key):
+    assert region_key_for(written) == key
+
+
+def test_the_mapping_the_app_holds_is_the_clients_own():
+    """Every name the constants list is one the client's table maps the same way."""
+    mapped = {written: key for written, key in CLIENT_REGION_MAPPING if key}
+    assert TEMPLATE_REGION_NAMES == mapped
+
+
+@pytest.mark.parametrize(
+    "written,key",
+    [
+        # However the name was typed...
+        ("FLORIDA", "FL_SE"),
+        (" florida ", "FL_SE"),
+        ("Mid Atlantic", "NE_MIDATL"),
+        ("South-Central", "SOUTH_CENTRAL"),
+        # ...and the name the Region picker itself shows.
+        ("FL & SE", "FL_SE"),
+        ("FL and SE", "FL_SE"),
+        ("NE & Mid Atlantic", "NE_MIDATL"),
+    ],
+)
+def test_a_mapped_name_is_matched_however_it_was_typed(written, key):
+    assert region_key_for(written) == key
+
+
+@pytest.mark.parametrize(
+    "written",
+    # Other names: nothing the client listed, so nothing is guessed — not a
+    # state, not an abbreviation, not the app's own internal key.
+    ["Georgia", "FL", "SE", "NE", "Northern California", "FL_SE", "Florida Region"],
+)
+def test_any_other_region_is_left_blank(written):
+    assert region_key_for(written) == ""
+
+
+@pytest.mark.parametrize("written,kept", [("Midwest", "Midwest"), ("null", ""), ("", "")])
+def test_a_blank_region_keeps_what_the_file_said(written, kept):
+    """The file's own word comes back as it was, for the import to tell the
+    analyst why the Region was left for them — only a "null" is dropped."""
+    data = csv_of([["Region", written], ["Date", "09.21.2026"]] + TEMPLATE_TABLE)
+    metadata = parse_location_file("x.csv", data).metadata
+    assert (metadata.region, metadata.region_key) == (kept, "")
+
+
+# The same template with a route in it — the user's second screenshot: its
+# first row also has a Beginning and an End, the junctions either side of a
+# stretch of US Alt 27, and the rest are TMC locations with neither.
+ROUTE_TEMPLATE_TABLE = [
+    TEMPLATE_TABLE[0],
+    ["US Alt 27 & Bridge St", "null", "US Alt 27 & Bridge St", "US Alt 27 & April Ct",
+     "Newnan", "GA", "null"],
+    *TEMPLATE_TABLE[2:],
+]
+
+
+def test_the_template_imports_as_a_route_list_past_its_header():
+    workbook = make_xlsx_of(TEMPLATE_HEADER + [[], [], []] + ROUTE_TEMPLATE_TABLE)
+    parsed = parse_route_file("newnan.xlsx", workbook)
+    assert parsed.metadata == parse_location_file("newnan.csv", TEMPLATE_CSV).metadata
+    # Only the row with both ends is a route; the TMC rows are not.
+    assert [(p.beginning.street, p.ending.street) for p in parsed.pairs] == [
+        ("US Alt 27 & Bridge St", "US Alt 27 & April Ct")
+    ]
+
+
+def test_a_template_routes_ends_are_the_junctions_it_names():
+    """Not put on the Street again: that is the row's label, and each end is a
+    whole junction already."""
+    pair = parse_route_file("newnan.csv", csv_of(TEMPLATE_HEADER + ROUTE_TEMPLATE_TABLE)).pairs[0]
+    assert pair.beginning.address == "US Alt 27 & Bridge St, Newnan, GA"
+    assert pair.ending.address == "US Alt 27 & April Ct, Newnan, GA"
+    assert pair.beginning.custom_id == pair.ending.custom_id == ""  # "null"
+
+
+def test_a_template_with_no_route_rows_has_no_routes():
+    parsed = parse_route_file("newnan.csv", TEMPLATE_CSV)
+    assert parsed.pairs == []
+    assert parsed.metadata.region == "Florida"
+
+
+def test_a_plain_route_list_has_no_metadata():
+    assert parse_route_file("routes.csv", ROUTE_CSV).metadata is None
+
+
+@pytest.mark.parametrize(
+    "beginning,end",
+    [
+        # A cross street alone goes on the road, as it always has...
+        ("NY 9G", "Creek Rd & NY 9G"),
+        # ...and one that names its junction already is that junction.
+        ("Creek Rd & NY 9G", "Creek Rd & NY 9G"),
+        ("Creek Rd @ NY 9G", "Creek Rd @ NY 9G"),
+    ],
+)
+def test_an_end_that_names_its_junction_is_not_put_on_the_road_again(beginning, end):
+    data = f"Main Road,Beginning,Ending,City,State\nCreek Rd,{beginning},Cream St,Hyde Park,NY\n"
+    assert parse_route_file("routes.csv", data.encode()).pairs[0].beginning.street == end
+
+
+@pytest.mark.parametrize(
+    "stored,read",
+    [
+        (46286, "09.21.2026"),
+        (46286.5, "09.21.2026"),  # a date with a time of day
+        ("09.21.2026", "09.21.2026"),
+        ("9/21/2026", "9/21/2026"),
+        # Numbers, but no day count a job could fall on: left as they are.
+        (20260921, "20260921"),
+        ("092126", "092126"),
+    ],
+)
+def test_a_date_excel_kept_as_a_number_reads_as_the_date(stored, read):
+    workbook = make_xlsx_of([["Date", stored]] + TEMPLATE_TABLE)
+    assert parse_location_file("x.xlsx", workbook).metadata.date == read
 
 
 # ── Icons placed in Google Earth Pro ────────────────────────────────────────

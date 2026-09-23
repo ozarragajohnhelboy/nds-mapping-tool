@@ -30,6 +30,13 @@
   label of the place rather than an address. Either layout may name a "Custom
   ID" column — the client's own reference for the location. A header row is
   skipped when detected.
+- A location list may also be the standard import template (DEV-359): a block
+  of label/value rows — Region, Study Type, Date, Client Name, Firm Name, Email
+  Subject, City-State — above the table of locations, blank rows or not in
+  between. The block is read as the file's metadata and never as locations; the
+  table is found by its column headings and read like any other list.
+- A cell holding the literal "null" (or "undefined", "N/A" …) that an export
+  script leaves in an empty one is read as the empty cell it stands for.
 - A route list is the other kind of spreadsheet: (Main Road, Beginning, Ending,
   Custom ID, City, State), one route per row rather than one point per row. It
   comes out as beginning/ending pairs, each end named for the junction it is —
@@ -42,6 +49,7 @@ import io
 import json
 import re
 import zipfile
+from datetime import date, timedelta
 from typing import Any, Callable, NamedTuple, TypeVar
 
 from defusedxml.ElementTree import ParseError as XmlParseError
@@ -60,11 +68,14 @@ from .constants import (
     KML_ICON_COLORS,
     KML_PATH_COLORS,
     KML_POLY_COLORS,
+    REGIONS,
+    TEMPLATE_REGION_NAMES,
 )
 from .models import (
     CsvRow,
     IconColor,
     IconShape,
+    ImportMetadata,
     LatLon,
     MapCamera,
     MapIcon,
@@ -90,6 +101,70 @@ _WHOLE_FLOAT_RE = re.compile(r"(\d+)\.0+")
 # A "39.624046, -105.027586" cell: latitude first, then a comma, a space, or
 # both, which covers however the pair was pasted into the spreadsheet.
 _COORD_PAIR_RE = re.compile(r"(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)")
+# What a spreadsheet holds in a cell that holds nothing, once a script has
+# written it out: the standard template's own "null", JavaScript's "undefined",
+# Python's "None", pandas' "NaN" and Excel's "#N/A". Compared lower-cased. Read
+# as the empty cell each one stands for, so a missing coordinate falls through
+# to the geocoder and a missing id tags no pin with the word "null".
+_EMPTY_CELLS = frozenset({"null", "undefined", "none", "nan", "n/a", "#n/a"})
+# The label/value rows the standard import template opens with (DEV-359), by
+# the label with its case, spacing and punctuation squashed out — the way a
+# column heading is matched — naming the ImportMetadata field each one fills.
+# The shorter forms are what somebody retyping the template tends to write.
+_TEMPLATE_LABELS = {
+    "region": "region",
+    "studytype": "study_type",
+    "date": "date",
+    "dates": "date",
+    "clientname": "client_name",
+    "client": "client_name",
+    "firmname": "firm_name",
+    "firm": "firm_name",
+    "emailsubject": "email_subject",
+    "citystate": "city_state",
+}
+# The headings the template's table is found by: its own seven columns (Street,
+# Coordinates, Beginning, End, City, State, Custom ID), the prepped layout's
+# Location, the Address an address list is often headed with, and the other
+# names a route list gives its road and its two ends. Whole cells only,
+# squashed as above — the header block's "City-State" is a label, not a City
+# column.
+_TABLE_HEADINGS = frozenset(
+    {
+        "street",
+        "address",
+        "location",
+        "locations",
+        "coordinates",
+        "coordinate",
+        "mainroad",
+        "road",
+        "beginning",
+        "begin",
+        "start",
+        "end",
+        "ending",
+        "finish",
+        "city",
+        "state",
+        "customid",
+    }
+)
+# An end of a route that already names both of its roads — "US Alt 27 & April
+# Ct", which is how the standard template writes its Beginning and End — rather
+# than the cross street alone. The "&" an analyst has always typed between two
+# roads, or the "@" some write instead. See _junction.
+_NAMES_A_JUNCTION_RE = re.compile(r"[&@]")
+# Where Excel counts its dates from. A cell somebody typed "9/21/2026" into is
+# stored in an .xlsx as the number of days since this — 46286 — and only the
+# cell's number format, which is not read here, says it is a date at all.
+_EXCEL_EPOCH = date(1899, 12, 30)
+# The day counts a template's Date is believed to be one of: 1990-01-01 up to
+# the end of 2099. A whole number in that window, in the one cell labelled a
+# date, is a date the spreadsheet stored as a number. Anything else — "20260921",
+# "092126" — is left as the text it is.
+_EXCEL_DATE_SERIALS = range(32874, 73051)
+_EXCEL_SERIAL_RE = re.compile(r"(\d+)(?:\.\d+)?")
 _XLSX_NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _XLSX_REL_NS = "{http://schemas.openxmlformats.org/package/2006/relationships}"
 _APP_PIN_ID_RE = re.compile(r"^(tmc|atr|dwy|other)-pin-\d+$", re.IGNORECASE)
@@ -141,8 +216,9 @@ class ParseError(ValueError):
     """Raised when an uploaded file cannot be parsed; message is user-facing."""
 
 
-# What one line of a spreadsheet turns into: a location, or a route's two ends.
-_Parsed = TypeVar("_Parsed", CsvRow, RoutePair)
+# What reading one spreadsheet turns into: a location list, or a route list's
+# beginning/ending pairs.
+_Read = TypeVar("_Read")
 
 
 def _local(tag: str) -> str:
@@ -815,8 +891,19 @@ def _header_index(header: list[str], name: str) -> int | None:
     return None
 
 
+def _filled(value: str) -> str:
+    """A cell's text, or "" when all it says is that it is empty ("null" …)."""
+    value = value.strip()
+    return "" if value.lower() in _EMPTY_CELLS else value
+
+
 def _cell(raw: list[str], index: int | None) -> str:
-    return raw[index].strip() if index is not None and index < len(raw) else ""
+    return _filled(raw[index]) if index is not None and index < len(raw) else ""
+
+
+def _squashed(value: str) -> str:
+    """A heading or label with its case, spacing and punctuation squashed out."""
+    return "".join(ch for ch in value.lower() if ch.isalnum())
 
 
 def _named_index(header: list[str], *names: str) -> int | None:
@@ -831,7 +918,7 @@ def _named_index(header: list[str], *names: str) -> int | None:
     """
     wanted = set(names)
     for index, value in enumerate(header):
-        if "".join(ch for ch in value.lower() if ch.isalnum()) in wanted:
+        if _squashed(value) in wanted:
             return index
     return None
 
@@ -868,7 +955,7 @@ def _custom_id(raw: list[str], index: int | None) -> str:
     return match.group(1) if match else value
 
 
-def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
+def _location_rows(raw_rows: list[list[str]], headed: bool = False) -> list[CsvRow]:
     """Location rows out of either layout; skips blank lines and a header row.
 
     (Street, City, State) is the long-standing one, and its three columns are
@@ -884,6 +971,9 @@ def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
 
     A "Custom ID" column comes along in either — the client's own reference for
     the location, which the import names its pins by.
+
+    `headed` says the first row is known to be the headings — the standard
+    template's table, found by them — rather than left to the guess above.
     """
     street_index: int | None = 0
     city_index: int | None = 1
@@ -891,7 +981,7 @@ def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
     custom_id_index: int | None = None
     coordinates_index: int | None = None
 
-    if raw_rows and _CSV_HEADER_RE.search(" ".join(raw_rows[0])):
+    if raw_rows and (headed or _CSV_HEADER_RE.search(" ".join(raw_rows[0]))):
         header = [cell.strip().lower() for cell in raw_rows[0]]
         street_index = _header_index(header, "street")
         city_index = _header_index(header, "city")
@@ -932,6 +1022,146 @@ def _location_rows(raw_rows: list[list[str]]) -> list[CsvRow]:
     return rows
 
 
+# ── The standard import template (DEV-359) ──────────────────────────────────
+
+
+def _template_entry(row: list[str]) -> tuple[str, str] | None:
+    """The (field, value) a row of the template's header block holds, or None.
+
+    A label and its value and nothing else: the label is the row's first filled
+    cell and the value the next one along, so "Region | Florida" reads the same
+    however far across it was typed. Anything more than that is not one — a
+    plain list headed "Region, Street, City, State" or "Region, Location" opens
+    with a label's word too, and is still a list with a header row, read as it
+    always was. A value that only says it is empty ("null") is blank, as it is
+    in the table.
+    """
+    cells = [cell.strip() for cell in row if cell.strip()]
+    if not cells or len(cells) > 2:
+        return None
+    field = _TEMPLATE_LABELS.get(_squashed(cells[0]))
+    value = cells[1] if len(cells) > 1 else ""
+    if field is None or _squashed(value) in _TABLE_HEADINGS:
+        return None
+    return field, _filled(value)
+
+
+def _is_table_header(row: list[str]) -> bool:
+    """Whether a row is the headings of the template's location table.
+
+    Two standard headings as whole cells at least — the template's table has
+    seven — so a stray row between the header block and the table that happens
+    to say "City" somewhere is not taken for it.
+    """
+    return sum(_squashed(cell) in _TABLE_HEADINGS for cell in row) >= 2
+
+
+def _split_template(
+    raw_rows: list[list[str]],
+) -> tuple[ImportMetadata | None, list[list[str]]]:
+    """The standard template's header block, and the location table under it.
+
+    The table begins at its first row of headings, and everything above that
+    is the block: its labelled rows are the file's metadata, and anything else
+    in it — a label this app does not know, a note — is neither metadata nor a
+    location. The blank rows that usually separate the two are gone before
+    this sees them (see _csv_raw_rows), so however many there were makes no
+    difference. Over a list with no headings, the block is the run of labelled
+    rows the file opens with.
+
+    A file with no labelled row above its table is not the template, and comes
+    back exactly as it arrived with no metadata — so every location list that
+    imported before this imports the same way now.
+    """
+    header_at = next(
+        (index for index, row in enumerate(raw_rows) if _is_table_header(row)), None
+    )
+    if header_at is None:
+        header_at = next(
+            (index for index, row in enumerate(raw_rows) if _template_entry(row) is None),
+            len(raw_rows),
+        )
+    entries = [entry for entry in map(_template_entry, raw_rows[:header_at]) if entry]
+    if not entries:
+        return None, raw_rows
+    values: dict[str, str] = {}
+    for field, value in entries:
+        # A label given twice keeps the first value it was given.
+        if value and field not in values:
+            values[field] = value
+    return _import_metadata(values), raw_rows[header_at:]
+
+
+def _template_date(value: str) -> str:
+    """The template's Date as the text it reads, even where Excel kept a number.
+
+    A date typed into an .xlsx is stored as a day count — 46286 for 9/21/2026 —
+    and only the cell's number format, which is not read here, makes Excel show
+    it as a date. A count inside the window comes back written the way the
+    template writes its own example, mm.dd.yyyy; any other value is left as the
+    file gave it.
+    """
+    match = _EXCEL_SERIAL_RE.fullmatch(value)
+    if match and int(match.group(1)) in _EXCEL_DATE_SERIALS:
+        return (_EXCEL_EPOCH + timedelta(days=int(match.group(1)))).strftime("%m.%d.%Y")
+    return value
+
+
+def _region_squashed(value: str) -> str:
+    """A region's name squashed for matching, with "&" read as "and"."""
+    return _squashed(value.replace("&", " and ").replace("+", " and "))
+
+
+# Every name a template's Region row may give a region by — the region's own
+# label, and the client's names for it in constants.TEMPLATE_REGION_NAMES —
+# squashed, to that region's key.
+_REGION_BY_NAME = {
+    **{_region_squashed(region["label"]): region["key"] for region in REGIONS},
+    **{_region_squashed(name): key for name, key in TEMPLATE_REGION_NAMES.items()},
+}
+
+
+def _region_key(value: str) -> str:
+    """Which of the app's regions a template's Region names, or "" for none.
+
+    The client's field mapping decides it: "Florida" and "Southeast" are FL &
+    SE, "Mid-Atlantic" is NE & Mid Atlantic, and so on. A name it gives no
+    region — Midwest, NYC, NYS, Nationwide — or does not list at all is none,
+    left for the analyst to choose rather than guessed at.
+    """
+    return _REGION_BY_NAME.get(_region_squashed(value), "")
+
+
+def _import_metadata(values: dict[str, str]) -> ImportMetadata:
+    """The header block's values, and the region its Region names."""
+    region = values.get("region", "")
+    return ImportMetadata(
+        region=region,
+        region_key=_region_key(region),
+        study_type=values.get("study_type", ""),
+        date=_template_date(values.get("date", "")),
+        client_name=values.get("client_name", ""),
+        firm_name=values.get("firm_name", ""),
+        email_subject=values.get("email_subject", ""),
+        city_state=values.get("city_state", ""),
+    )
+
+
+class LocationFile(NamedTuple):
+    """What one uploaded location list turned out to hold: its rows, and the
+    standard template's header block when it had one (None when it had not)."""
+
+    rows: list[CsvRow]
+    metadata: ImportMetadata | None
+
+
+def _location_file(raw_rows: list[list[str]]) -> LocationFile:
+    """A location list, read past the template's header block when it has one."""
+    metadata, table = _split_template(raw_rows)
+    headed = metadata is not None and bool(table) and _is_table_header(table[0])
+    return LocationFile(_location_rows(table, headed=headed), metadata)
+
+
 def _junction(main_road: str, cross_street: str) -> str:
     """What to call the point where a run's main road meets a cross street.
 
@@ -940,10 +1170,17 @@ def _junction(main_road: str, cross_street: str) -> str:
     A row that names only one of the two is left saying only that: half a
     junction is still a place, and inventing the other half is not this
     function's business.
+
+    An end that names its junction already — "US Alt 27 & April Ct", the way
+    the standard import template writes a Beginning and an End — is that
+    junction as it stands. Put on the main road again it would be a place that
+    is not there: "US Alt 27 & Bridge St & US Alt 27 & April Ct".
     """
-    if main_road and cross_street:
-        return f"{main_road} & {cross_street}"
-    return main_road or cross_street
+    if not (main_road and cross_street):
+        return main_road or cross_street
+    if _NAMES_A_JUNCTION_RE.search(cross_street):
+        return cross_street
+    return f"{main_road} & {cross_street}"
 
 
 def _route_end(main_road: str, cross_street: str, city: str, state: str, custom_id: str) -> CsvRow:
@@ -976,6 +1213,10 @@ def _route_pairs(raw_rows: list[list[str]]) -> list[RoutePair]:
 
     Rows missing either end are skipped — a route needs two of them — as are
     blank lines, which is what the trailing empty rows of an exported sheet are.
+    So the standard import template's table (Street, Coordinates, Beginning,
+    End, City, State, Custom ID) reads as a route list too, once the header
+    block above it is off (see _route_file): its rows with a Beginning and an
+    End are the routes, and its rows without — the TMC locations — are not.
     """
     header = [cell.strip().lower() for cell in raw_rows[0]] if raw_rows else []
     beginning_index = _named_index(header, "beginning", "begin", "start")
@@ -1009,6 +1250,20 @@ def _route_pairs(raw_rows: list[list[str]]) -> list[RoutePair]:
     return pairs
 
 
+class RouteFile(NamedTuple):
+    """What one uploaded route list turned out to hold: its routes, and the
+    standard template's header block when it had one (None when it had not)."""
+
+    pairs: list[RoutePair]
+    metadata: ImportMetadata | None
+
+
+def _route_file(raw_rows: list[list[str]]) -> RouteFile:
+    """A route list, read past the template's header block when it has one."""
+    metadata, table = _split_template(raw_rows)
+    return RouteFile(_route_pairs(table), metadata)
+
+
 def _csv_raw_rows(data: bytes) -> list[list[str]]:
     """A CSV's cells, blank lines dropped, before any layout is read into them.
 
@@ -1029,7 +1284,7 @@ def _csv_raw_rows(data: bytes) -> list[list[str]]:
 
 def parse_csv_bytes(data: bytes) -> list[CsvRow]:
     """Parse a CSV location list into geocodable rows."""
-    return _location_rows(_csv_raw_rows(data))
+    return _location_file(_csv_raw_rows(data)).rows
 
 
 def _xlsx_text(elem: Any) -> str:
@@ -1128,25 +1383,27 @@ def _xlsx_raw_rows(data: bytes) -> list[list[str]]:
 
 def parse_xlsx_bytes(data: bytes) -> list[CsvRow]:
     """Parse the first sheet of an XLSX location list into geocodable rows."""
-    return _location_rows(_xlsx_raw_rows(data))
+    return _location_file(_xlsx_raw_rows(data)).rows
 
 
-def parse_location_file(filename: str, data: bytes) -> list[CsvRow]:
-    """Parse a CSV or XLSX location list into rows, in either layout."""
-    return _by_extension(filename, data, _location_rows, "location")
+def parse_location_file(filename: str, data: bytes) -> LocationFile:
+    """Parse a CSV or XLSX location list into rows, in either layout, and the
+    standard template's header block when the file opens with one."""
+    return _by_extension(filename, data, _location_file, "location")
 
 
-def parse_route_file(filename: str, data: bytes) -> list[RoutePair]:
-    """Parse a CSV or XLSX route list into beginning/ending row pairs."""
-    return _by_extension(filename, data, _route_pairs, "route")
+def parse_route_file(filename: str, data: bytes) -> RouteFile:
+    """Parse a CSV or XLSX route list into beginning/ending row pairs, and the
+    standard template's header block when the file opens with one."""
+    return _by_extension(filename, data, _route_file, "route")
 
 
 def _by_extension(
     filename: str,
     data: bytes,
-    read: Callable[[list[list[str]]], list[_Parsed]],
+    read: Callable[[list[list[str]]], _Read],
     kind: str,
-) -> list[_Parsed]:
+) -> _Read:
     """Read a spreadsheet with `read`, picking the reader off the extension."""
     lower = filename.lower()
     if lower.endswith(".csv"):

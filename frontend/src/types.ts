@@ -671,6 +671,28 @@ export interface CsvRow {
   lon: number | null;
 }
 
+/**
+ * The header block of the standard import template (DEV-359): the label/value
+ * rows — Region, Study Type, Date, Client Name, Firm Name, Email Subject,
+ * City-State — a location list can open with above its table. Each is the value
+ * as the file wrote it, "" when the row is missing or says "null".
+ *
+ * `regionKey` is the backend's reading of the Region by the client's field
+ * mapping: "Florida" is FL_SE, and "" is a name the app has no region for
+ * (Midwest, NYC, Nationwide …). What the import makes of the rest — the output
+ * filename — is importHeader.ts's.
+ */
+export interface ImportMetadata {
+  region: string;
+  regionKey: string;
+  studyType: string;
+  date: string;
+  clientName: string;
+  firmName: string;
+  emailSubject: string;
+  cityState: string;
+}
+
 export type RouteLocationRow = CsvRow;
 
 /**
