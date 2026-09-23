@@ -147,6 +147,7 @@ import type { LayerNode, LayerState } from "./layers";
 import { STUDY_FOLDER_TYPES, buildNames, studyFolderNames } from "./naming";
 import type { StudyFolderNames, StudyFolderType } from "./naming";
 import { orderedPins, panelEntries } from "./panelOrder";
+import { withLocationDetails } from "./locationDetails";
 import { withAtrColor } from "./types";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
@@ -1698,8 +1699,10 @@ export function loadTemporary(): TemporaryStore {
       if (!Array.isArray(contents[kind])) return NO_TEMPORARY;
     }
     // A pin cached before ATR pins had a color of their own carries only the
-    // old speed flag; it comes back the color it was showing (DEV-357).
-    contents.pins = contents.pins.map(withAtrColor);
+    // old speed flag; it comes back the color it was showing (DEV-357). One
+    // cached before every pin had location details comes back with them
+    // empty, keeping a TMC pin's person count (DEV-365).
+    contents.pins = contents.pins.map((pin) => withLocationDetails(withAtrColor(pin)));
     // Absent from a cache written before there were folders: that is an empty
     // list, not a broken record. A folder written before folders held items
     // holds none.

@@ -92,6 +92,8 @@ const serverPin = (origName: string): ServerPin => ({
   customId: "",
   nameOverride: "",
   persons: 1,
+  cameraCount: null,
+  locationNotes: "",
   tmcDuration: "",
   atrVolume: false,
   atrClass: false,

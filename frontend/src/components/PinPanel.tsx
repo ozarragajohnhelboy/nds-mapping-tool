@@ -497,7 +497,7 @@ function RouteStopRow({
       onMouseLeave={() => onHover(false)}
       onClick={(event) => {
         const target = event.target as HTMLElement;
-        if (!target.closest("button, input, select, label")) onFocus();
+        if (!target.closest("button, input, select, textarea, label")) onFocus();
       }}
     >
       <div className={`route-atr-head ${reorderable ? "has-grip" : ""}`}>

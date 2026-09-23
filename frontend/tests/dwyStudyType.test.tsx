@@ -172,7 +172,7 @@ describe("the study-type dropdowns", () => {
 });
 
 describe("a DWY pin's details", () => {
-  it("are the Name field and nothing else", () => {
+  it("have no study settings: only the location details every pin has, and the name", () => {
     const { container } = render(
       <PinDetails
         pin={pin("DWY", { tmcDuration: "6HR", atrVolume: true, atrLarge: true })}
@@ -186,10 +186,17 @@ describe("a DWY pin's details", () => {
     );
     const name = screen.getByRole("textbox", { name: "Name for Mall entrance" });
     expect(name).toHaveValue("DWY-001");
-    // One field, and it is the name: no Duration, Persons, study options,
-    // lane count, count type, color or suffix for a driveway count.
-    expect(container.querySelectorAll("input, select, textarea")).toHaveLength(1);
-    for (const label of ["Duration", "Persons", "Study options", "More than 2 lanes", "Pin color"]) {
+    // No Duration, study options, lane count, count type, color or suffix for
+    // a driveway count — just Camera, Person and Location Notes (DEV-365).
+    expect(
+      Array.from(container.querySelectorAll("input, select, textarea"), (field) => field.id),
+    ).toEqual([
+      expect.stringMatching(/^camera-count-/),
+      expect.stringMatching(/^person-count-/),
+      expect.stringMatching(/^location-notes-/),
+      expect.stringMatching(/^export-name-/),
+    ]);
+    for (const label of ["Duration", "Study options", "More than 2 lanes", "Pin color"]) {
       expect(screen.queryByText(label)).toBeNull();
     }
     expect(screen.queryByRole("checkbox")).toBeNull();
@@ -209,7 +216,8 @@ describe("a DWY pin's details", () => {
       />,
     );
     expect(screen.getByText("From the uploaded file")).toBeInTheDocument();
-    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    // Camera, Person, Location Notes and the name — the uploaded note is read-only.
+    expect(screen.getAllByRole("textbox")).toHaveLength(4);
   });
 });
 
@@ -267,6 +275,7 @@ describe("retyping a pin to DWY", () => {
       atrColorKey: "purple",
       label: "X",
       nameOverride: "Count 7",
+      persons: 2,
     });
     const dwy = retypePin(atr, "DWY", "blue");
     expect(dwy.type).toBe("DWY");
@@ -282,7 +291,8 @@ describe("retyping a pin to DWY", () => {
       "",
       "",
     ]);
-    expect(dwy.persons).toBe(1);
+    // Not a setting of the old type: a location detail every type shares.
+    expect(dwy.persons).toBe(2);
   });
 });
 

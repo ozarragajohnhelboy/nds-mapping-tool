@@ -224,7 +224,7 @@ describe("picking DWY for a pin", () => {
     expect(options).toEqual(["— unassigned —", "TMC", "ATR", "DWY", "OTHER"]);
   });
 
-  it("makes it DWY-001 in teal at once, with nothing but a name to set", async () => {
+  it("makes it DWY-001 in teal at once, with no study settings to set", async () => {
     await start();
     await importSites();
     const pinId = card(1).dataset.pinId!;
@@ -239,14 +239,17 @@ describe("picking DWY for a pin", () => {
     expect(within(details).getByRole("textbox", { name: "Name for Mall entrance" })).toHaveValue(
       "DWY-001",
     );
-    // The name is the one field: no duration, persons, study options, lane
-    // count or color for a driveway count.
+    // No duration, study options, lane count or color for a driveway count:
+    // only the location details every pin has (DEV-365), and the name.
     expect(within(details).queryByText("Duration")).toBeNull();
-    expect(within(details).queryByText("Persons")).toBeNull();
     expect(within(details).queryByText("Study options")).toBeNull();
     expect(within(details).queryByText("More than 2 lanes")).toBeNull();
     expect(within(details).queryByRole("radiogroup", { name: "Pin color" })).toBeNull();
-    expect(within(details).getAllByRole("textbox")).toHaveLength(1);
+    // Camera, Person, Location Notes and the name.
+    expect(within(details).getAllByRole("textbox")).toHaveLength(4);
+    for (const label of ["Camera", "Person", "Location Notes"]) {
+      expect(within(details).getByLabelText(label)).toBeInTheDocument();
+    }
     // The legend below the map counts it in its own teal chip.
     const chip = screen.getByText("DWY", { selector: ".chip" });
     expect(chip).toHaveTextContent("DWY 1");

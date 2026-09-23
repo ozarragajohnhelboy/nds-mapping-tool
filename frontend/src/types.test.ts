@@ -35,11 +35,13 @@ describe("newPin", () => {
     });
   });
 
-  it("defaults to a one-person TMC with no label and no study options", () => {
+  it("defaults to a TMC with no label, no study options and no location details", () => {
     expect(newPin(0, 0, "", "blue")).toMatchObject({
       type: "TMC",
       label: "",
-      persons: 1,
+      persons: null,
+      cameraCount: null,
+      locationNotes: "",
       tmcDuration: "",
       atrVolume: false,
       atrClass: false,
@@ -79,6 +81,8 @@ describe("withClientId", () => {
     customId: "",
     nameOverride: "",
     persons: 1,
+    cameraCount: 2,
+    locationNotes: "Gate code 4471",
     tmcDuration: "",
     atrVolume: true,
     atrClass: false,
@@ -112,6 +116,16 @@ describe("withClientId", () => {
   it("gives two pins parsed from the same row different ids", () => {
     expect(withClientId(serverPin).id).not.toBe(withClientId(serverPin).id);
   });
+
+  it("settles the location details a server from before DEV-365 leaves out", () => {
+    const { cameraCount: _cams, locationNotes: _notes, ...older } = serverPin;
+    expect(withClientId(older as ServerPin)).toMatchObject({
+      cameraCount: null,
+      // An ATR pin never had a Persons field; the 1 it carried was a default.
+      persons: null,
+      locationNotes: "",
+    });
+  });
 });
 
 describe("retypePin", () => {
@@ -138,11 +152,13 @@ describe("retypePin", () => {
       atrColorKey: "red",
     });
 
+    // The person count is a location detail every type shares (DEV-365), so
+    // it stays; the duration was TMC's own.
     const tmc = base({ type: "TMC", tmcDuration: "6HR", persons: 4 });
     expect(retypePin(tmc, "OTHER", "blue")).toMatchObject({
       type: "OTHER",
       tmcDuration: "",
-      persons: 1,
+      persons: 4,
     });
 
     const other = base({ type: "OTHER", otherSuffix: "212-A" });

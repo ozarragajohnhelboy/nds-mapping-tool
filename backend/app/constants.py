@@ -80,6 +80,16 @@ EXPORT_MEDIA_TYPES = {
 }
 DEFAULT_EXPORT_FORMAT = "kmz"
 
+# What the CSV export calls a pin's location details (DEV-365) — the Camera,
+# Person and Location Notes fields every study type's card has — keyed by the
+# Pin field each column reads, in the order the columns are written. See
+# models.Pin.location_details.
+LOCATION_DETAIL_COLUMNS = {
+    "camera_count": "No. of Cams",
+    "persons": "No. of Person",
+    "location_notes": "Location Notes",
+}
+
 # The output filename every export starts from, in every region.
 #
 # Regions used to word this differently — South Central named its fields in
