@@ -48,7 +48,9 @@ from defusedxml.ElementTree import fromstring
 from pydantic import ValidationError
 
 from .constants import (
+    ATR_PIN_STYLES,
     CAMERA_MARKER,
+    DEFAULT_ATR_COLOR,
     DEFAULT_ICON_COLOR,
     DEFAULT_ICON_SHAPE,
     DEFAULT_PATH_COLOR,
@@ -94,6 +96,9 @@ _OTHER_STYLE_RE = re.compile(
     r"^#otherPin-(ylw|blue|grn|red|purple|pink|ltblu|wht)$",
     re.IGNORECASE,
 )
+# The way back from an ATR placemark's style to the color the pin wore, for an
+# app export old enough to carry no metadata saying so ("atrpingreen" → "grn").
+_ATR_COLOR_BY_STYLE = {style.lower(): color for color, style in ATR_PIN_STYLES.items()}
 # Google Earth's stock icons name their color in the file name
 # (".../pushpin/red-pushpin.png"). Reading that token back is what lets an
 # imported pin keep the color the client gave it; an icon we can't place leaves
@@ -380,7 +385,9 @@ def _legacy_app_pin(
     }
 
     if pin_type == "ATR":
-        values["speed_request"] = style_url.lower() == "#atrpingreen"
+        values["atr_color_key"] = _ATR_COLOR_BY_STYLE.get(
+            style_url.lstrip("#").lower(), DEFAULT_ATR_COLOR
+        )
     elif pin_type == "OTHER":
         color_match = _OTHER_STYLE_RE.fullmatch(style_url)
         if color_match:

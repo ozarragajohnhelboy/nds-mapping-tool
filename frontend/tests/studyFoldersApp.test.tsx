@@ -52,7 +52,7 @@ const CONFIG: AppConfig = {
   defaultIconColor: "blue",
   exportFormats: ["kmz", "kml"],
   defaultExportFormat: "kmz",
-  regions: [{ key: "fl", label: "FL & SE", allowSpeedToggle: false }],
+  regions: [{ key: "fl", label: "FL & SE" }],
 };
 
 const prepped = (street: string, lat: number, lon: number): CsvRow => ({

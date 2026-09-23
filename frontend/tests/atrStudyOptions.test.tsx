@@ -56,8 +56,8 @@ const CONFIG: AppConfig = {
   exportFormats: ["kmz", "kml"],
   defaultExportFormat: "kmz",
   regions: [
-    { key: "fl", label: "FL & SE", allowSpeedToggle: false },
-    { key: "sc", label: "South Central", allowSpeedToggle: true },
+    { key: "fl", label: "FL & SE" },
+    { key: "sc", label: "South Central" },
   ],
 };
 

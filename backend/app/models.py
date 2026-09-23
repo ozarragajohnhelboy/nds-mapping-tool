@@ -1,10 +1,12 @@
 """Pydantic models. JSON uses camelCase (frontend), Python uses snake_case."""
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
 
 from .constants import (
+    ATR_PIN_STYLES,
+    DEFAULT_ATR_COLOR,
     DEFAULT_EXPORT_FORMAT,
     DEFAULT_FILENAME_TEMPLATE,
     DEFAULT_ICON_COLOR,
@@ -21,6 +23,8 @@ from .constants import (
 PinType = Literal["TMC", "ATR", "OTHER", "SOURCE"]
 RegionKey = Literal["NOCAL", "SOCAL", "FL_SE", "NE_MIDATL", "SOUTH_CENTRAL"]
 OtherColorKey = Literal["ylw", "blue", "grn", "red", "purple", "pink", "ltblu", "wht"]
+# Which stock pushpin an ATR pin wears — keys of ATR_PIN_STYLES in constants.py.
+AtrColorKey = Literal["red", "grn", "purple"]
 # What color a path was drawn in: the same palette an OTHER pin picks from, so a
 # line and the pin it belongs to can be given the one color. Keys KML_PATH_COLORS
 # in constants.py, which is what each becomes in the exported file.
@@ -103,11 +107,12 @@ class Pin(Placemark):
     # is chosen apart from the three above and written last, in brackets,
     # whatever else is ticked.
     atr_large: bool = False
-    # Whether the client asked for speed at this location, which turns the
-    # exported pin green. A South Central convention about the *pin*, not about
-    # the name — unlike atr_speed above, which is a study option and is written
-    # into it.
-    speed_request: bool = False
+    # Which stock pushpin this ATR pin wears: red, green or purple (DEV-357).
+    # Set in the browser — from the study options as they are ticked, or picked
+    # by hand — and only read here, to pick the pin's style on export. Never
+    # part of the name: two counters doing the same study read the same,
+    # whatever color either of them wears.
+    atr_color_key: AtrColorKey = DEFAULT_ATR_COLOR
     # OTHER fields
     other_color_key: OtherColorKey = DEFAULT_OTHER_KEY
     # Optional suffix override for OTHER pins. Blank keeps the automatic
@@ -131,6 +136,28 @@ class Pin(Placemark):
     # The placemark's <description>, round-tripped verbatim. Not editable in
     # the app — it is the client's note about the location, not ours.
     description: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _settle_atr_color(cls, data: Any) -> Any:
+        """Give a pin saved before ATR colors existed the color it already wore.
+
+        Until DEV-357 an ATR pin was red, or green where South Central's "speed
+        requested" toggle had been ticked — a `speedRequest` flag that older
+        exports, My Places rows and requests from an older tab still carry.
+        Read here, the one door all of those come in by, so such a pin keeps
+        its color until an analyst picks another. A color this build does not
+        know is settled the same way rather than refused: the row is somebody's
+        saved work, and turning it away over a pushpin would lose all of it.
+        """
+        if not isinstance(data, dict):
+            return data
+        key = "atrColorKey" if "atrColorKey" in data else "atr_color_key"
+        color = data.get(key)
+        if isinstance(color, str) and color in ATR_PIN_STYLES:
+            return data
+        legacy = data.get("speedRequest", data.get("speed_request"))
+        return {**data, key: "grn" if legacy is True else DEFAULT_ATR_COLOR}
 
 
 class LatLon(CamelModel):

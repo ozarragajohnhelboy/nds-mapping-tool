@@ -113,14 +113,7 @@ def config() -> dict:
         "iconShapes": ICON_SHAPES,
         "defaultIconShape": DEFAULT_ICON_SHAPE,
         "defaultIconColor": DEFAULT_ICON_COLOR,
-        "regions": [
-            {
-                "key": r["key"],
-                "label": r["label"],
-                "allowSpeedToggle": r["allow_speed_toggle"],
-            }
-            for r in REGIONS
-        ],
+        "regions": [{"key": r["key"], "label": r["label"]} for r in REGIONS],
     }
 
 

@@ -120,8 +120,8 @@ def test_kmz_is_valid_zip_with_doc_kml():
 
 def test_atr_and_other_folders_and_styles():
     pins = [
-        Pin(lat=40.0, lon=-73.0, type="ATR", speed_request=False),
-        Pin(lat=40.1, lon=-73.1, type="ATR", speed_request=True),
+        Pin(lat=40.0, lon=-73.0, type="ATR", atr_color_key="red"),
+        Pin(lat=40.1, lon=-73.1, type="ATR", atr_color_key="grn"),
         Pin(lat=40.2, lon=-73.2, type="OTHER", other_color_key="pink"),
     ]
     kml = build_kml(pins)
@@ -133,6 +133,40 @@ def test_atr_and_other_folders_and_styles():
     # full style block always present, even for unused types
     for style_id in ("tmcPin", "atrPinRed", "atrPinGreen", "otherPin-wht"):
         assert f'<Style id="{style_id}">' in kml
+    # …except purple, which nothing here wears (see the next test).
+    assert "atrPinPurple" not in kml
+
+
+def test_a_purple_atr_pin_is_written_in_the_purple_pushpin():
+    """The third ATR color (DEV-357). Its style is written only when a pin wears
+    it, so a document without one keeps the style block it has always had."""
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="ATR", atr_color_key="purple", atr_class=True),
+        Pin(lat=40.1, lon=-73.1, type="ATR"),
+    ]
+    kml = build_kml(pins)
+    assert (
+        '<Style id="atrPinPurple"><IconStyle><scale>1.0</scale>'
+        "<Icon><href>http://maps.google.com/mapfiles/kml/pushpin/purple-pushpin.png</href>"
+        "</Icon></IconStyle>"
+    ) in kml
+    assert '<Placemark id="atr-pin-001"><name>ATR-001 Class</name><styleUrl>#atrPinPurple</styleUrl>' in kml
+    # A pin nobody gave a color to is red, as every ATR pin used to be.
+    assert '<Placemark id="atr-pin-002"><name>ATR-002</name><styleUrl>#atrPinRed</styleUrl>' in kml
+    # The three ATR styles sit together, in the order the style block keeps.
+    assert kml.index('id="atrPinRed"') < kml.index('id="atrPinGreen"') < kml.index('id="atrPinPurple"')
+
+
+def test_only_an_atr_pin_brings_the_purple_style_in():
+    """An OTHER pin can be purple too, but it has a style of its own — and a
+    pin that is not ATR any more is not wearing its ATR color."""
+    pins = [
+        Pin(lat=40.0, lon=-73.0, type="OTHER", other_color_key="purple"),
+        Pin(lat=40.1, lon=-73.1, type="TMC", atr_color_key="purple"),
+    ]
+    kml = build_kml(pins)
+    assert "atrPinPurple" not in kml
+    assert "<styleUrl>#otherPin-purple</styleUrl>" in kml
 
 
 def test_source_pins_keep_their_name_color_and_description():
@@ -261,7 +295,7 @@ def test_generated_kml_roundtrips_complete_editor_state():
             atr_class=True,
             atr_speed=True,
             atr_large=True,
-            speed_request=True,
+            atr_color_key="purple",
         ),
         Pin(
             lat=40.3,

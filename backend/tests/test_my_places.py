@@ -71,7 +71,7 @@ def a_pin(**over) -> dict:
         "atrClass": False,
         "atrSpeed": False,
         "atrLarge": False,
-        "speedRequest": False,
+        "atrColorKey": "red",
         "otherColorKey": "ylw",
         "otherSuffix": "",
         "sourceName": "",
@@ -341,6 +341,45 @@ def test_a_document_saved_before_study_folders_could_be_renamed_still_loads(clie
 
     document = client.get("/api/my-places").json()["document"]
     assert document["studyFolders"] == {}
+
+
+def test_each_atr_pin_keeps_the_color_it_was_given(client):
+    """Red, green and purple, one per pin — none of them in step with another
+    (DEV-357)."""
+    colors = ["purple", "red", "grn"]
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [
+                a_pin(id=f"p{i}", type="ATR", atrColorKey=color)
+                for i, color in enumerate(colors)
+            ]
+        },
+    )
+
+    pins = client.get("/api/my-places").json()["document"]["pins"]
+    assert [pin["atrColorKey"] for pin in pins] == colors
+
+
+def test_a_row_saved_before_atr_colors_keeps_the_colors_it_showed(client, store):
+    """Written when the only choice was South Central's speed toggle, which
+    turned a pin green: the pins come back the colors they were, and the next
+    save writes a color and no longer the flag."""
+    legacy = []
+    for pin_id, speed in (("green", True), ("red", False)):
+        pin = a_pin(id=pin_id, type="ATR", speedRequest=speed)
+        del pin["atrColorKey"]
+        legacy.append(pin)
+    store.rows["nds-26013"] = {"pins": legacy}
+
+    document = client.get("/api/my-places").json()["document"]
+    assert [pin["atrColorKey"] for pin in document["pins"]] == ["grn", "red"]
+    assert all("speedRequest" not in pin for pin in document["pins"])
+
+    client.put("/api/my-places", json=document)
+    _username, saved = store.saves[-1]
+    assert [pin["atrColorKey"] for pin in saved["pins"]] == ["grn", "red"]
+    assert all("speedRequest" not in pin for pin in saved["pins"])
 
 
 def test_routes_are_kept_now(client):

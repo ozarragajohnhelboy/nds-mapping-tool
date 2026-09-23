@@ -61,12 +61,10 @@ const CONFIG: AppConfig = {
     {
       key: "ne",
       label: "Northeast",
-      allowSpeedToggle: false,
     },
     {
       key: "sc",
       label: "South Central",
-      allowSpeedToggle: true,
     },
   ],
 };

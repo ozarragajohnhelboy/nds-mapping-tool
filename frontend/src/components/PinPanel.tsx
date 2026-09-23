@@ -14,7 +14,6 @@ import type {
   OtherPreset,
   Pin,
   PinType,
-  RegionInfo,
   RouteEnd,
   RouteEndRole,
 } from "../types";
@@ -62,7 +61,6 @@ interface Props {
    *  reaches the export — so those pins have no card of their own: they are
    *  read, renamed and deleted inside the route that placed them. */
   routes: MapRoute[];
-  region: RegionInfo | null;
   config: AppConfig;
   highlightId: string | null;
   draggingId: string | null;
@@ -444,7 +442,6 @@ function useRowDrag(
  */
 function RouteStopRow({
   stop,
-  region,
   presets,
   defaultOtherKey,
   reorderable,
@@ -462,7 +459,6 @@ function RouteStopRow({
   onClearMeasure,
 }: {
   stop: RouteStopView;
-  region: RegionInfo | null;
   presets: OtherPreset[];
   defaultOtherKey: string;
   /** There is another row to trade places with. */
@@ -580,7 +576,6 @@ function RouteStopRow({
             pin={pin}
             name={name}
             appName={stop.appName}
-            region={region}
             presets={presets}
             defaultOtherKey={defaultOtherKey}
             onPatch={onPatch}
@@ -609,7 +604,6 @@ function RouteStopRow({
 function RouteCard({
   route,
   stops,
-  region,
   presets,
   defaultOtherKey,
   highlighted,
@@ -634,7 +628,6 @@ function RouteCard({
   route: MapRoute;
   /** The pins standing on this route, in the order the card lists them. */
   stops: RouteStopView[];
-  region: RegionInfo | null;
   presets: OtherPreset[];
   defaultOtherKey: string;
   /** One of this route's pins was just clicked on the map. */
@@ -713,7 +706,6 @@ function RouteCard({
             <RouteStopRow
               key={stop.pin.id}
               stop={stop}
-              region={region}
               presets={presets}
               defaultOtherKey={defaultOtherKey}
               reorderable={stops.length > 1}
@@ -898,7 +890,6 @@ export function PinPanel({
   icons,
   iconShapes,
   routes,
-  region,
   config,
   highlightId,
   draggingId,
@@ -1347,7 +1338,6 @@ export function PinPanel({
               key={entry.key}
               route={entry.route}
               stops={stopViews(entry)}
-              region={region}
               presets={config.otherPinPresets}
               defaultOtherKey={config.defaultOtherKey}
               highlighted={
@@ -1389,7 +1379,6 @@ export function PinPanel({
               pin={entry.pin}
               name={nameById.get(entry.pin.id) ?? entry.pin.origName}
               appName={appNameById.get(entry.pin.id) ?? ""}
-              region={region}
               presets={config.otherPinPresets}
               defaultOtherKey={config.defaultOtherKey}
               highlighted={highlightId === entry.pin.id}

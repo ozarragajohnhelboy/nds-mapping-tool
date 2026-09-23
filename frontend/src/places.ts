@@ -147,6 +147,7 @@ import type { LayerNode, LayerState } from "./layers";
 import { STUDY_FOLDER_TYPES, buildNames, studyFolderNames } from "./naming";
 import type { StudyFolderNames, StudyFolderType } from "./naming";
 import { orderedPins, panelEntries } from "./panelOrder";
+import { withAtrColor } from "./types";
 import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
 /** Which heading a thing sits under — and so whether it is kept. */
@@ -1680,6 +1681,9 @@ export function loadTemporary(): TemporaryStore {
     for (const { kind } of PLACE_KINDS) {
       if (!Array.isArray(contents[kind])) return NO_TEMPORARY;
     }
+    // A pin cached before ATR pins had a color of their own carries only the
+    // old speed flag; it comes back the color it was showing (DEV-357).
+    contents.pins = contents.pins.map(withAtrColor);
     // Absent from a cache written before there were folders: that is an empty
     // list, not a broken record. A folder written before folders held items
     // holds none.

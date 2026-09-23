@@ -79,7 +79,6 @@ const CONFIG: AppConfig = {
     {
       key: "ne",
       label: "Northeast",
-      allowSpeedToggle: true,
     },
   ],
 };
@@ -98,7 +97,7 @@ const serverPin = (origName: string): ServerPin => ({
   atrClass: false,
   atrSpeed: false,
   atrLarge: false,
-  speedRequest: false,
+  atrColorKey: "red",
   otherColorKey: "blue",
   otherSuffix: "",
   sourceName: "",

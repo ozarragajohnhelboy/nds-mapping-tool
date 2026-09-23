@@ -813,6 +813,9 @@ html[data-theme="dark"] .format-toggle-check { color: var(--amber-400); }
 .swatch { width: 24px; height: 24px; padding: 0; border: 2px solid var(--surface); border-radius: 50%; cursor: pointer; box-shadow: 0 0 0 1px var(--border-strong); transition: transform 160ms var(--ease-out), box-shadow 160ms; }
 .swatch:hover { transform: scale(1.12); }
 .swatch.selected { box-shadow: 0 0 0 2px var(--pine-800); }
+/* Dark pine on a dark card measured 1.3:1 — the picked swatch could not be told
+   from the rest. The light ink reads against every card the swatches sit on. */
+html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
 .success-message { margin-top: 12px; padding: 10px 11px; border: 1px solid #b9dfcf; border-radius: var(--radius-sm); background: var(--green-soft); color: #237a5a; font: var(--fs-xs)/1.55 var(--mono); overflow-wrap: anywhere; animation: reveal-up 0.3s var(--ease-out) both; }
 .export-success { display: flex; align-items: center; gap: 9px; animation: export-arrive 0.5s var(--ease-out) both; }
 .success-check { position: relative; display: grid; width: 25px; height: 25px; flex: 0 0 auto; place-items: center; border-radius: 50%; background: var(--green); color: #fff; }
@@ -2311,9 +2314,9 @@ html[data-theme="dark"] .layer-check:indeterminate {
 .check-group { display: flex; flex-wrap: wrap; gap: 7px 16px; }
 /* Its own line under the group, far enough down to read as a separate question. */
 .check-line-standalone { margin-top: 11px; }
-.speed-toggle { display: flex; align-items: center; gap: 8px; margin-top: 11px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); cursor: pointer; }
-.speed-toggle input { width: 15px; min-height: 15px; height: 15px; accent-color: var(--green); }
-.speed-toggle.checked { color: #247b5c; font-weight: 500; }
+/* The ATR pin's color swatches (DEV-357), under the study options that set them. */
+.atr-color-field { margin-top: 12px; }
+.atr-color-field .swatch:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
 /* Export-name field — the pin's final KMZ name, styled as a first-class text
    input with a leading pin glyph so it reads as the card's primary control. */
 .name-field-group { margin-top: 12px; }

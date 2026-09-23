@@ -4,18 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { PinCard } from "./PinCard";
 import { buildAppNames, buildNames } from "../naming";
 import { newPin } from "../types";
-import type { OtherPreset, Pin, PricingDistance, RegionInfo } from "../types";
+import type { OtherPreset, Pin, PricingDistance } from "../types";
 
 const presets: OtherPreset[] = [
   { key: "red", label: "Red", hex: "#E74C3C" },
   { key: "wht", label: "White", hex: "#F2F2F2" },
 ];
-
-const region: RegionInfo = {
-  key: "FL_SE",
-  label: "FL & SE",
-  allowSpeedToggle: false,
-};
 
 /** A pin as an upload from a client's own KMZ leaves it. */
 const uploaded = (overrides: Partial<Pin> = {}): Pin => ({
@@ -37,7 +31,6 @@ const card = (pin: Pin, overrides: Partial<CardProps> = {}): CardProps => ({
   pin,
   name: buildNames([pin])[0],
   appName: buildAppNames([pin])[0],
-  region,
   presets,
   defaultOtherKey: "purple",
   highlighted: false,

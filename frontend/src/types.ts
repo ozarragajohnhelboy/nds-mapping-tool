@@ -1,7 +1,7 @@
 // Type-only, so the two modules can name each other's shapes without either
 // loading the other: places.ts is built over these types, and the saved
 // document below carries a piece of the panel's model back.
-import type { StudyFolderNames, StudyFolderType } from "./naming";
+import type { AtrStudyOption, StudyFolderNames, StudyFolderType } from "./naming";
 
 /** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
  *  KMZ/KML that still wears that file's name, pushpin color and folder until an
@@ -238,10 +238,11 @@ export interface Pin {
    *  of the study options above: it describes the road rather than the count,
    *  so it is ticked apart from them and always written last. */
   atrLarge: boolean;
-  /** Whether the client asked for speed here, which turns the exported pin
-   *  green. A South Central convention about the *pin*, not about the name —
-   *  unlike `atrSpeed`, which is a study option and is written into it. */
-  speedRequest: boolean;
+  /** Which pushpin this ATR pin wears on the map and in the export: red, green
+   *  or purple (DEV-357). Ticking a study option sets it (see atrColorForStudy)
+   *  and the Pin color swatches override it; it is the pin's own, so no other
+   *  pin moves with it, and it is never written into the name. */
+  atrColorKey: AtrColorKey;
   otherColorKey: string;
   /** Optional suffix override after the dash, used only for OTHER pins. */
   otherSuffix: string;
@@ -563,20 +564,19 @@ export interface MapIcon {
 export type ServerIcon = Omit<MapIcon, "id">;
 
 /**
- * A region, and the one thing left that still varies by one.
+ * A region: a key and what to call it, and nothing that varies by one.
  *
  * It deliberately carries no output filename template: that convention is one
  * and the same everywhere (AppConfig.defaultFilenameTemplate), so switching
  * region cannot introduce a second one. Nor does it carry ATR count types any
  * more — DEV-355 replaced those per-region lists with the study checkboxes
  * every region shows, so a region no longer decides how a pin is named at all.
- * `allowSpeedToggle` is about the pin's color, which is still South Central's
- * own convention.
+ * And no longer South Central's red/green speed toggle: every ATR pin in every
+ * region picks its own color now (DEV-357, see Pin.atrColorKey).
  */
 export interface RegionInfo {
   key: string;
   label: string;
-  allowSpeedToggle: boolean;
 }
 
 export interface OtherPreset {
@@ -819,6 +819,95 @@ export const TYPE_LABELS: Record<PinType, string> = {
   SOURCE: "unassigned",
 };
 
+/**
+ * The pushpins an ATR pin can wear (DEV-357): Google Earth's stock red, green
+ * and purple, by the keys the export's styles are looked up by. Mirrors
+ * ATR_PIN_STYLES in backend/app/constants.py.
+ */
+export type AtrColorKey = "red" | "grn" | "purple";
+
+export interface AtrColor {
+  key: AtrColorKey;
+  /** What its Pin color swatch is called. */
+  label: string;
+  /** What the swatch and the pin's card are drawn in: close to the pushpin,
+   *  and for red and green the same shades ATR cards have always worn. */
+  hex: string;
+  /** The study option this is the color of. */
+  study: AtrStudyOption;
+}
+
+/**
+ * The ATR colors, in the order the Pin color swatches offer them — which is
+ * also the order they are claimed in when more than one study is ticked.
+ * Speed comes first because a speed count is set up differently in the field,
+ * so a pin collecting it has to read as one whatever else it collects.
+ */
+export const ATR_COLORS: readonly AtrColor[] = [
+  { key: "grn", label: "Green", hex: "#3db87a", study: "atrSpeed" },
+  { key: "red", label: "Red", hex: "#e05555", study: "atrVolume" },
+  { key: "purple", label: "Purple", hex: "#8e44ad", study: "atrClass" },
+];
+
+/** What an ATR pin wears until something says otherwise: every new ATR pin,
+ *  and one with none of its studies ticked. Red, which is what every ATR pin
+ *  was before there was a choice. */
+export const DEFAULT_ATR_COLOR: AtrColorKey = "red";
+
+const isAtrColorKey = (value: unknown): value is AtrColorKey =>
+  ATR_COLORS.some((color) => color.key === value);
+
+/**
+ * The color an ATR pin's ticked study options call for — what ticking or
+ * unticking one of them sets the pin to. Speed wins over everything, Volume
+ * over Class, and nothing ticked is red:
+ *
+ *   Volume Class Speed → green     Speed  → green
+ *   Volume Speed       → green     Volume → red
+ *   Class Speed        → green     Class  → purple
+ *   Volume Class       → red       none   → red
+ *
+ * "More than 2 lanes" has no say: it describes the road, not the count.
+ */
+export function atrColorForStudy(p: Pick<Pin, AtrStudyOption>): AtrColorKey {
+  return ATR_COLORS.find(({ study }) => p[study])?.key ?? DEFAULT_ATR_COLOR;
+}
+
+/** A pin as a build from before DEV-357 kept it: no color of its own, and
+ *  South Central's "speed requested" flag, which turned the pin green. */
+type LegacyAtrPin = Pin & { speedRequest?: unknown };
+
+/**
+ * The color an ATR pin is wearing — its own `atrColorKey`, read through one
+ * door so the map, the card and the swatches cannot disagree. A pin written
+ * before ATR colors existed still draws as it did: green where it carries the
+ * old speed flag, red everywhere else.
+ */
+export function atrPinColor(pin: Pin): AtrColorKey {
+  if (isAtrColorKey(pin.atrColorKey)) return pin.atrColorKey;
+  return (pin as LegacyAtrPin).speedRequest === true ? "grn" : DEFAULT_ATR_COLOR;
+}
+
+/** What an ATR color draws as on a card and a swatch. */
+export function atrColorHex(key: AtrColorKey): string {
+  return ATR_COLORS.find((color) => color.key === key)?.hex ?? TYPE_ACCENTS.ATR;
+}
+
+/**
+ * A pin with its ATR color settled, for one arriving from storage an older
+ * build wrote — this browser's Temporary Places, or a server that has not
+ * caught up yet. It keeps the color it was showing (see atrPinColor) and sheds
+ * the old flag, which has said all it had to say. The very same pin back when
+ * there is nothing to settle.
+ */
+export function withAtrColor(pin: Pin): Pin {
+  const legacy = pin as LegacyAtrPin;
+  if (isAtrColorKey(pin.atrColorKey) && !("speedRequest" in legacy)) return pin;
+  const settled: LegacyAtrPin = { ...pin, atrColorKey: atrPinColor(pin) };
+  delete settled.speedRequest;
+  return settled;
+}
+
 /** The app's id factory. Exported because a document restored from the server
  *  may carry rows written before ids were stored, and those need one to be
  *  drawn or keyed at all. */
@@ -850,7 +939,7 @@ export function newPin(
     atrClass: false,
     atrSpeed: false,
     atrLarge: false,
-    speedRequest: false,
+    atrColorKey: DEFAULT_ATR_COLOR,
     otherColorKey: defaultOtherKey,
     otherSuffix: "",
     sourceName: "",
@@ -865,6 +954,10 @@ export function newPin(
  * the old one. The label and name override are cleared so the name falls back
  * to the new type (an ATR pin left named "asd-1" would still export that way);
  * the duration / study-option / suffix fields are cleared for the same reason.
+ * The ATR color goes with the study options it follows: a pin becoming ATR
+ * starts at the color its options call for — red, like any new ATR pin — and
+ * only a pin that stays ATR (the bulk "set to ATR" run over pins that already
+ * are) keeps the one it had.
  * `otherColorKey` survives — it is only a color preference, and OTHER needs
  * a valid key whenever the pin comes back to that type. So does everything the
  * pin was uploaded with (name, color, folder, description): that is where the
@@ -872,18 +965,22 @@ export function newPin(
  * the client's name until somebody deliberately types a new one.
  */
 export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin {
+  const study = {
+    atrVolume: type === "ATR" && pin.atrVolume,
+    atrClass: type === "ATR" && pin.atrClass,
+    atrSpeed: type === "ATR" && pin.atrSpeed,
+    atrLarge: type === "ATR" && pin.atrLarge,
+  };
   return {
     ...pin,
     type,
     label: "",
     nameOverride: "",
-    speedRequest: false,
     persons: type === "TMC" ? pin.persons : 1,
     tmcDuration: type === "TMC" ? pin.tmcDuration : "",
-    atrVolume: type === "ATR" && pin.atrVolume,
-    atrClass: type === "ATR" && pin.atrClass,
-    atrSpeed: type === "ATR" && pin.atrSpeed,
-    atrLarge: type === "ATR" && pin.atrLarge,
+    ...study,
+    atrColorKey:
+      type === "ATR" && pin.type === "ATR" ? atrPinColor(pin) : atrColorForStudy(study),
     otherSuffix: type === "OTHER" ? pin.otherSuffix : "",
     otherColorKey: pin.otherColorKey || defaultOtherKey,
   };
@@ -895,7 +992,7 @@ export function preferAppNameForClassifiedImport(pin: Pin, appName: string): Pin
 }
 
 export function withClientId(pin: ServerPin): Pin {
-  return {
+  return withAtrColor({
     ...pin,
     otherSuffix: pin.otherSuffix ?? "",
     customId: pin.customId ?? "",
@@ -905,7 +1002,7 @@ export function withClientId(pin: ServerPin): Pin {
     sourceFolder: pin.sourceFolder ?? [],
     description: pin.description ?? "",
     id: newId(),
-  };
+  });
 }
 
 /**
@@ -1132,13 +1229,13 @@ export function pinIconUrl(pin: Pin, defaultOtherKey: string): string {
   if (pin.type === "SOURCE") return pushpinUrl(pin.sourceColorKey || SOURCE_FALLBACK_KEY);
   if (pin.type === "OTHER") return pushpinUrl(pin.otherColorKey || defaultOtherKey);
   if (pin.type === "TMC") return pushpinUrl("ylw");
-  return pushpinUrl(pin.speedRequest ? "grn" : "red");
+  return pushpinUrl(atrPinColor(pin));
 }
 
 /** Accent color for a pin's card border / legend chip. */
 export function pinAccentHex(pin: Pin, presets: OtherPreset[], defaultOtherKey: string): string {
   if (pin.type === "TMC") return TYPE_ACCENTS.TMC;
-  if (pin.type === "ATR") return pin.speedRequest ? "#3db87a" : "#e05555";
+  if (pin.type === "ATR") return atrColorHex(atrPinColor(pin));
   if (pin.type === "SOURCE") {
     // Match the marker on the map, so the card and the pin read as one thing.
     return presets.find((p) => p.key === pin.sourceColorKey)?.hex ?? TYPE_ACCENTS.SOURCE;
