@@ -382,6 +382,49 @@ def test_a_row_saved_before_atr_colors_keeps_the_colors_it_showed(client, store)
     assert all("speedRequest" not in pin for pin in saved["pins"])
 
 
+def test_a_dwy_pin_its_teal_area_and_its_folder_name_are_kept(client):
+    """DEV-358: the study type, the color the area took when it was made, and
+    what the analyst called the DWY folder all come back after a sign-out."""
+    ring = [
+        {"lat": 40.1, "lon": -75.3},
+        {"lat": 40.1, "lon": -75.1},
+        {"lat": 40.2, "lon": -75.1},
+    ]
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [a_pin(id="d1", type="DWY")],
+            "polygons": [
+                {"id": "a1", "name": "Driveway", "ring": ring, "color": "teal"},
+                {"id": "a2", "name": "Site", "ring": ring},
+            ],
+            "studyFolders": {"DWY": "Driveways"},
+        },
+    )
+
+    document = client.get("/api/my-places").json()["document"]
+    assert [pin["type"] for pin in document["pins"]] == ["DWY"]
+    assert [(area["id"], area["color"]) for area in document["polygons"]] == [
+        ("a1", "teal"),
+        ("a2", ""),
+    ]
+    assert document["studyFolders"] == {"DWY": "Driveways"}
+
+
+def test_an_area_color_this_build_does_not_know_does_not_lose_the_row(client, store):
+    """The row is somebody's saved work: an area in a color with no style here
+    comes back in the usual yellow rather than the whole row being discarded."""
+    ring = [{"lat": 40.1, "lon": -75.3}, {"lat": 40.1, "lon": -75.1}, {"lat": 40.2, "lon": -75.1}]
+    store.rows["nds-26013"] = {
+        "pins": [a_pin(id="p1")],
+        "polygons": [{"id": "a1", "name": "", "ring": ring, "color": "magenta"}],
+    }
+
+    body = client.get("/api/my-places").json()
+    assert body["saved"] is True
+    assert [area["color"] for area in body["document"]["polygons"]] == [""]
+
+
 def test_routes_are_kept_now(client):
     """A route list is a file in the panel like any other. Keeping its row while
     losing the routes under it would leave a folder over nothing."""

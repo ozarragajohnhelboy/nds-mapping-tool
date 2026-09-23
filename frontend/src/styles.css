@@ -910,6 +910,8 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
 .dot { width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1); }
 .dot-tmc { background: #f0c800; }
 .dot-atr { background: #de5757; }
+/* DWY pins — the teal they wear on the map and in the export (DEV-358). */
+.dot-dwy { background: #008080; }
 .dot-other { background: #8e55b4; }
 /* Pins uploaded from a client's file that nobody has classified yet. */
 .dot-source { background: #8a93a6; }

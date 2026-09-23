@@ -68,7 +68,7 @@ export interface MapDoc {
    *  places.PlaceShelf, of which these three fields are the document's
    *  copy. */
   looseTemporary: string[];
-  /** The analyst's own names for the TMC, ATR and OTHER folders (see
+  /** The analyst's own names for the TMC, ATR, DWY and OTHER folders (see
    *  naming.StudyFolderNames). In the document because renaming one is an
    *  edit like any other and undo has to reach it — and because the name goes
    *  into the file, so it is content rather than a way of looking at things. */

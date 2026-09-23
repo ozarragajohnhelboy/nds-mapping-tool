@@ -10,6 +10,10 @@
     { "placemark": "ATR-002" },
     { "placemark": "CAM-002" }
   ] },
+  { "folder": "DWY", "children": [
+    { "placemark": "DWY-001" },
+    { "placemark": "Driveway" }
+  ] },
   { "folder": "Everything else", "children": [
     { "placemark": "OTHER-001" }
   ] },

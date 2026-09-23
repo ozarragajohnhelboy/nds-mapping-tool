@@ -156,7 +156,7 @@ describe("fetchReferenceLayer", () => {
 describe("generateKmz", () => {
   /** The study folders as a document nobody has renamed anything in has them
    *  — what App works out from the pins (see naming.studyFolderNames). */
-  const STUDY_FOLDERS = { TMC: "TMC", ATR: "ATR", OTHER: "OTHER" } as const;
+  const STUDY_FOLDERS = { TMC: "TMC", ATR: "ATR", DWY: "DWY", OTHER: "OTHER" } as const;
 
   it("sends explicit placement for every kind of exported item", async () => {
     authFetchMock.mockResolvedValue(jsonResponse({ ok: true }));

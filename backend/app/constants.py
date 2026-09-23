@@ -13,10 +13,32 @@ output filename template can never drift between client and server.
 KML_POLY_FILL = "4d00ffff"
 KML_POLY_BORDER = "ff00ffff"
 
-# The study area the app draws round every TMC pin: an axis-aligned square
-# this many metres a side, centred on the pin. Smaller than the v3 macro's box
-# (generateCoords() put the corners 50 m out, about 70.7 m a side) — 30 m is
-# what DEV-346 settled on. One number, served through GET /api/config and read
+# Teal — CSS teal, #008080, written AABBGGRR — is the DWY (driveway) color
+# (DEV-358): a DWY pin wears it, and so does its square and any area made under
+# it, so the driveway and its pin read as one thing in Google Earth as they do
+# in the app.
+KML_TEAL = "ff808000"
+
+# The colors an area can be written in besides the yellow above, keyed by what
+# a polygon carries (MapPolygon.color; blank is the yellow), each as its
+# (border, fill). Only the color changes: the border is as wide and the fill as
+# translucent — KML_POLY_FILL's own alpha — as every other area's.
+KML_POLY_COLORS = {
+    "teal": (KML_TEAL, KML_POLY_FILL[:2] + KML_TEAL[2:]),
+}
+
+# Google Earth has no teal pushpin, so a DWY pin wears the stock white one with
+# teal multiplied into it — which is what Google Earth's own color picker does
+# to an icon, and what the browser bakes the same way for the live map (see
+# MapCanvas), so the pin looks alike in both programs.
+DWY_PIN_PUSHPIN = "wht"
+KML_DWY_PIN_COLOR = KML_TEAL
+
+# The study area the app draws round every TMC pin — and, the same size in
+# teal, round every DWY pin (DEV-358): an axis-aligned square this many metres
+# a side, centred on the pin. Smaller than the v3 macro's box (generateCoords()
+# put the corners 50 m out, about 70.7 m a side) — 30 m is what DEV-346
+# settled on. One number, served through GET /api/config and read
 # by the frontend at boot, which is what builds the square
 # (frontend/src/studyArea.ts): the two cannot disagree about its size because
 # only one of them has a number for it.

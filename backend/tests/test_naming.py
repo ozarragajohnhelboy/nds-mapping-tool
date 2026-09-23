@@ -92,6 +92,47 @@ def test_other_suffix_ignores_leading_dash():
     assert build_name([make("OTHER", label="ASBW", other_suffix="-ABC")], 0) == "ASBW-ABC"
 
 
+# ── DWY (DEV-358) ───────────────────────────────────────────────────────────
+# A driveway count: the name and nothing else. Mirrored by the DWY block in
+# frontend/tests/dwyStudyType.test.tsx.
+
+
+def test_dwy_pins_are_numbered_in_a_run_of_their_own():
+    pins = [make("TMC"), make("DWY"), make("ATR"), make("DWY"), make("OTHER"), make("DWY")]
+    assert build_names(pins) == [
+        "TMC-001", "DWY-001", "ATR-001", "DWY-002", "OTHER-001", "DWY-003",
+    ]
+
+
+def test_a_dwy_name_is_the_name_and_nothing_else():
+    """Whatever settings a pin carried before it was made DWY, none of them
+    reach the name — a driveway count has none of its own to write."""
+    pin = make(
+        "DWY", tmc_duration="6HR", persons=3, atr_volume=True, atr_class=True,
+        atr_speed=True, atr_large=True, other_suffix="ABC",
+    )
+    assert build_name([pin], 0) == "DWY-001"
+
+
+def test_a_dwy_pin_is_renamed_like_any_other():
+    assert build_name([make("DWY", name_override="Mall entrance")], 0) == "Mall entrance"
+    assert build_names([make("DWY", name_override="DWY-007"), make("DWY")]) == [
+        "DWY-007", "DWY-002",
+    ]
+
+
+def test_a_dwy_pin_wears_the_client_s_id_and_their_name():
+    assert build_name([make("DWY", custom_id="821007")], 0) == "DWY-001 821007"
+    assert build_name([make("DWY", source_name="Bon Air St")], 0) == "Bon Air St"
+    assert build_name([make("DWY", label="DRIVE")], 0) == "DRIVE-001"
+
+
+def test_a_dwy_pin_offers_its_number_like_any_other():
+    """What a camera placed at it is paired by."""
+    assert visible_seq(make("DWY"), "DWY-004") == 4
+    assert visible_seq(make("DWY", source_name="Bon Air St"), "Bon Air St") is None
+
+
 # ── ATR study options (DEV-355) ─────────────────────────────────────────────
 # Four checkboxes in place of the old duration and region-specific count type:
 # Volume, Class and Speed, plus "more than 2 lanes". Every combination of them
@@ -255,12 +296,23 @@ def test_a_pin_the_analyst_filed_by_hand_is_spoken_for_by_nobody():
     assert build_names(pins) == ["ATR-001", "ATR-002 Volume"]
 
 
-def test_the_tmc_and_other_folders_are_named_after_their_type():
+def test_the_tmc_dwy_and_other_folders_are_named_after_their_type():
     """Only ATR gathers anything: a TMC duration is free text and "(2 PERSON)"
-    describes one junction, so neither is something a folder can say once."""
-    pins = [make("TMC", tmc_duration="6HR"), make("TMC", tmc_duration="6HR"), make("OTHER")]
-    assert study_folder_names(pins) == {"TMC": "TMC", "ATR": "ATR", "OTHER": "OTHER"}
-    assert build_names(pins) == ["TMC-001 6HR", "TMC-002 6HR", "OTHER-001"]
+    describes one junction, so neither is something a folder can say once — and
+    a DWY pin has nothing to say beyond its name at all."""
+    pins = [
+        make("TMC", tmc_duration="6HR"),
+        make("TMC", tmc_duration="6HR"),
+        make("DWY"),
+        make("OTHER"),
+    ]
+    assert study_folder_names(pins) == {
+        "TMC": "TMC",
+        "ATR": "ATR",
+        "DWY": "DWY",
+        "OTHER": "OTHER",
+    }
+    assert build_names(pins) == ["TMC-001 6HR", "TMC-002 6HR", "DWY-001", "OTHER-001"]
 
 
 def test_a_document_with_no_atr_pins_has_a_plain_atr_folder():
@@ -279,9 +331,14 @@ def test_a_typed_name_replaces_the_one_the_app_keeps_up_to_date():
     assert build_names(pins) == ["ATR-001", "ATR-002", "ATR-003"]
 
 
-def test_a_typed_name_is_taken_for_any_of_the_three_folders():
-    pins = [make("TMC"), make("ATR"), make("OTHER")]
-    names = {"TMC": "Turning counts", "ATR": "Tube counts", "OTHER": "Everything else"}
+def test_a_typed_name_is_taken_for_any_of_the_four_folders():
+    pins = [make("TMC"), make("ATR"), make("DWY"), make("OTHER")]
+    names = {
+        "TMC": "Turning counts",
+        "ATR": "Tube counts",
+        "DWY": "Driveways",
+        "OTHER": "Everything else",
+    }
     assert study_folder_names(pins, names) == names
 
 

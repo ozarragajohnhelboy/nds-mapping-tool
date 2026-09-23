@@ -20,29 +20,39 @@ one, whatever pin elsewhere would otherwise have claimed it.
 
 A TMC pin's study area — the yellow square the app draws round a pin when it
 becomes TMC, the one the v3 macro used to add at export — is content: an
-ordinary polygon in the document, linked to its pin by `pin_id`. It is
+ordinary polygon in the document, linked to its pin by `pin_id`. A DWY pin
+carries the same square in teal (DEV-358), linked the same way. It is
 written directly after that pin inside the pin's folder, paired by the link
 rather than by whether the pin still happens to fall inside it, since the
 analyst may have resized it. The export never generates a square itself: a
-TMC pin without one — its square deleted, or the pin uploaded from an older
-export whose squares arrived as plain polygons — exports as a point alone.
+TMC or DWY pin without one — its square deleted, or the pin uploaded from an
+older export whose squares arrived as plain polygons — exports as a point
+alone.
 Standard KML ExtendedData is added to every point for complete editor
 recovery:
 - Fixed style block (TMC yellow pin, ATR red/green pins, and one style per
   stock OTHER pushpin color) — always emitted in full, plus the purple ATR pin
-  when an ATR pin wears it and one style per pushpin color carried in from an
-  upload. The polygon style is added only when there is a polygon to wear it.
+  when an ATR pin wears it, the teal DWY pin when there is a DWY pin, and one
+  style per pushpin color carried in from an upload. A polygon style is added
+  only when there is a polygon to wear it: the yellow one, and the teal one for
+  a DWY pin's square or an area made under a DWY pin.
 - An ATR pin wears the pushpin color it was given in the app — red, green or
   purple (DEV-357), set from its study options or picked by hand — and the
+  export only writes it.
+- A DWY pin is teal (DEV-358). Google Earth has no teal pushpin, so it is the
+  stock white one with teal multiplied in — what Google Earth's own color
+  picker does to an icon — and its square, and any area made under it, is
+  written in teal too, border and translucent fill, as wide and as translucent
+  as every other area. The area carries its color (MapPolygon.color); the
   export only writes it.
 - Every style hides its balloon, so Google Earth never surfaces the metadata
   as a clickable attribute table on the placemark.
 - Pins that came from an uploaded file stay in the folder that file had them
   in — rebuilt nesting and all — whatever an analyst has since done to them, so
   a client gets their own document back. Pins created in the app are filed by
-  study type instead: one <Folder> per used type, in TMC → ATR → OTHER order.
-  Those three are named by `study_folders` — what the analyst called them in
-  the Places panel, which for ATR says what its counters have in common
+  study type instead: one <Folder> per used type, in TMC → ATR → DWY → OTHER
+  order. Those four are named by `study_folders` — what the analyst called them
+  in the Places panel, which for ATR says what its counters have in common
   ("ATR (Volume Class)"); left out, each is called after its type.
   Every folder is <open>1</open>.
 - Every placemark carries the panel's checkbox as its <visibility>: a row
@@ -84,8 +94,9 @@ recovery:
   client's file goes back to the folder it came in, and one placed in the app
   goes to a trailing "Icons" folder. It pairs with no pin because nothing about
   it says which pin it would be about — a car icon marks a car, not a count.
-- Placemark ids: tmc-pin-001 / atr-pin-001 / other-pin-001 / source-pin-001, …
-  numbered per type; camera-001, … for cameras; icon-001, … for icons.
+- Placemark ids: tmc-pin-001 / atr-pin-001 / dwy-pin-001 / other-pin-001 /
+  source-pin-001, … numbered per type; camera-001, … for cameras; icon-001, …
+  for icons.
 """
 import io
 import json
@@ -98,15 +109,18 @@ from .constants import (
     CAMERA_ICON_SCALE,
     CAMERA_ICON_URL,
     CAMERA_MARKER,
+    DWY_PIN_PUSHPIN,
     ICON_HOTSPOT,
     ICON_MARKER,
     ICON_SCALE,
     ICON_SHAPE_PATHS,
     ICON_URL,
+    KML_DWY_PIN_COLOR,
     KML_ICON_COLORS,
     KML_PATH_COLORS,
     KML_PATH_WIDTH,
     KML_POLY_BORDER,
+    KML_POLY_COLORS,
     KML_POLY_FILL,
     OTHER_PIN_PRESETS,
     PUSHPIN_URL,
@@ -146,9 +160,26 @@ PATH_EXPORT_NAME = "Untitled Path"
 # the same color share a style and no line has to carry one inline.
 PATH_STYLE_IDS = {color: f"mapPath-{color}" for color in KML_PATH_COLORS}
 
+# The style each area color is written under, with its (border, fill). Blank is
+# the yellow every area has always worn, under the id it has always had; the
+# others are named after their color, the way the path styles are.
+POLYGON_STYLES = {
+    "": ("mapPoly", KML_POLY_BORDER, KML_POLY_FILL),
+    **{
+        color: (f"mapPoly-{color}", border, fill)
+        for color, (border, fill) in KML_POLY_COLORS.items()
+    },
+}
+
 # Placemark ids by pin type: tmc-pin-001, atr-pin-001, … numbered per type in
 # document order, whatever folder each pin ends up in.
-PIN_ID_PREFIX = {"TMC": "tmc-pin", "ATR": "atr-pin", "OTHER": "other-pin", "SOURCE": "source-pin"}
+PIN_ID_PREFIX = {
+    "TMC": "tmc-pin",
+    "ATR": "atr-pin",
+    "DWY": "dwy-pin",
+    "OTHER": "other-pin",
+    "SOURCE": "source-pin",
+}
 
 # The ATR pin styles every file carries, whether it has ATR pins or not: the two
 # there were before an ATR pin could be purple (DEV-357). Purple is written only
@@ -176,11 +207,26 @@ def _container_of(item: object, known: set[str]) -> str:
     return key if key in known else ""
 
 
-def _icon_style(style_id: str, pushpin_key: str) -> str:
+def _icon_style(style_id: str, pushpin_key: str, color: str = "") -> str:
+    """A stock pushpin's style — with `color` multiplied into its artwork when
+    one is given, which is how the white pushpin is written teal for a DWY pin.
+    <color> leads the IconStyle because that is where the KML schema puts it."""
     href = PUSHPIN_URL.format(key=pushpin_key)
+    tint = f"<color>{color}</color>" if color else ""
     return (
-        f'<Style id="{style_id}"><IconStyle><scale>1.0</scale>'
+        f'<Style id="{style_id}"><IconStyle>{tint}<scale>1.0</scale>'
         f"<Icon><href>{href}</href></Icon></IconStyle>{HIDE_BALLOON}</Style>"
+    )
+
+
+def _polygon_style(color: str) -> str:
+    """The style one area color is written under: its border, three wide, and
+    its translucent fill — the width and the opacity every area shares."""
+    style_id, border, fill = POLYGON_STYLES[color]
+    return (
+        f'<Style id="{style_id}"><LineStyle><color>{border}</color>'
+        f"<width>3</width></LineStyle><PolyStyle><color>{fill}</color>"
+        f"</PolyStyle>{HIDE_BALLOON}</Style>"
     )
 
 
@@ -242,16 +288,18 @@ def _closed_ring(ring: list[LatLon]) -> list[LatLon]:
 
 
 def _polygon_placemark(polygon: MapPolygon) -> str:
-    # Re-emit an overlay's stored ring, styled with the shared polygon style. No
-    # ExtendedData — these are display-only. Under the name the analyst gave
+    # Re-emit an overlay's stored ring, styled with the shared style of its
+    # color — the yellow one, or the teal one for an area made under a DWY pin.
+    # No ExtendedData — these are display-only. Under the name the analyst gave
     # it in the Places panel, or Google Earth's own default for a shape nobody
     # has named — the same word the app uses, so a renamed area is the one
     # thing that changes.
     ring = " ".join(f"{js_num(p.lon)},{js_num(p.lat)},0" for p in _closed_ring(polygon.ring))
     name = polygon.name.strip() or POLYGON_EXPORT_NAME
+    style_id = POLYGON_STYLES[polygon.color][0]
     return (
         f"<Placemark><name>{esc_xml(name)}</name>{_visibility(polygon)}"
-        f"<styleUrl>#mapPoly</styleUrl><Polygon><outerBoundaryIs><LinearRing>"
+        f"<styleUrl>#{style_id}</styleUrl><Polygon><outerBoundaryIs><LinearRing>"
         f"<coordinates>{ring}</coordinates></LinearRing></outerBoundaryIs>"
         f"</Polygon></Placemark>"
     )
@@ -567,7 +615,7 @@ def build_kml(
     ids are given out over the whole document first, in list order, so a pin
     is TMC-004 and tmc-pin-004 wherever its folder happens to fall.
 
-    `study_folders` is what to call the TMC, ATR and OTHER folders — see
+    `study_folders` is what to call the TMC, ATR, DWY and OTHER folders — see
     naming.study_folder_names, which the browser resolves over the *whole*
     document before sending, since an export of one folder would otherwise
     name it from the handful of pins inside it. Left out, each is called after
@@ -592,6 +640,13 @@ def build_kml(
             for color, style_id in ATR_PIN_STYLES.items()
             if color in ALWAYS_WRITTEN_ATR_COLORS or color in atr_colors
         ),
+        # Only when there is a DWY pin to wear it, as with the purple ATR pin:
+        # a document without one keeps exactly the style block it always had.
+        *(
+            [_icon_style("dwyPin", DWY_PIN_PUSHPIN, KML_DWY_PIN_COLOR)]
+            if any(pin.type == "DWY" for pin in pins)
+            else []
+        ),
         *(_icon_style(f"otherPin-{p['key']}", p["key"]) for p in OTHER_PIN_PRESETS),
         # Only the colors actually carried in from an upload, so a project with
         # no unclassified pins produces exactly the style block it always has.
@@ -600,12 +655,10 @@ def build_kml(
             for key in sorted({_source_key(p) for p in pins if p.type == "SOURCE"})
         ),
     ]
-    if polygons:
-        styles.append(
-            f'<Style id="mapPoly"><LineStyle><color>{KML_POLY_BORDER}</color>'
-            f"<width>3</width></LineStyle><PolyStyle><color>{KML_POLY_FILL}</color>"
-            f"</PolyStyle>{HIDE_BALLOON}</Style>"
-        )
+    # One style per area color actually drawn in, yellow first, so a file with
+    # no area made under a DWY pin carries no teal style either.
+    polygon_colors = {polygon.color for polygon in polygons}
+    styles.extend(_polygon_style(color) for color in POLYGON_STYLES if color in polygon_colors)
     # One style per color actually drawn with, in palette order, so a file with
     # no red lines in it carries no red style either.
     for color, style_id in PATH_STYLE_IDS.items():
@@ -639,7 +692,7 @@ def build_kml(
     # filed: a pin's number is its place in its type's run across the map, not
     # within whichever folder it is written in.
     names = build_names(pins)
-    counters = {"TMC": 0, "ATR": 0, "OTHER": 0, "SOURCE": 0}
+    counters = {"TMC": 0, "ATR": 0, "DWY": 0, "OTHER": 0, "SOURCE": 0}
     pin_ids: list[str] = []
     for pin in pins:
         counters[pin.type] += 1
@@ -696,6 +749,8 @@ def build_kml(
     for index, (pin, name) in enumerate(zip(pins, names)):
         if pin.type == "TMC":
             placemark = _point_placemark(pin_ids[index], name, "#tmcPin", pin)
+        elif pin.type == "DWY":
+            placemark = _point_placemark(pin_ids[index], name, "#dwyPin", pin)
         elif pin.type == "OTHER":
             placemark = _point_placemark(
                 pin_ids[index], name, f"#otherPin-{pin.other_color_key}", pin
@@ -786,9 +841,9 @@ def _file(
     """
     # Uploaded folders, in the order the file introduced them, and the app's own
     # per-type folders. Kept apart so the type folders stay at the end of the
-    # document in their fixed TMC → ATR → OTHER order.
+    # document in their fixed TMC → ATR → DWY → OTHER order.
     uploaded: dict[tuple[str, ...], str] = {}
-    folders = {"TMC": "", "ATR": "", "OTHER": ""}
+    folders = {kind: "" for kind in STUDY_FOLDER_TYPES}
     # Which paths a client's own items claimed — every level of them, since a
     # file with an "ATR/North" folder in it brings an "ATR" of its own, and
     # that folder is theirs. A type folder the client also named is one folder

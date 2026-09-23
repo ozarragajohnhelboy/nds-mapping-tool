@@ -80,7 +80,8 @@ import {
   shiftSeqsFrom,
 } from "./pinOrder";
 import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./panelOrder";
-import { newStudyArea, settleStudyAreas } from "./studyArea";
+import { carriesStudyArea, newStudyArea, settleStudyAreas } from "./studyArea";
+import { withDwyAreaColor } from "./dwyArea";
 import type {
   AppConfig,
   CsvRow,
@@ -2355,8 +2356,17 @@ export default function App() {
    * goes, so the arrangement keeps it there rather than sending it after a
    * pin in some other folder (see arrangement.ts). Made with nothing picked
    * it is free to follow its pin anywhere under its heading.
+   *
+   * `settle` finishes the new thing once it is filed, in the same step — for
+   * what depends on where it landed, such as the pin an area is made under.
    */
-  const commitNew = (label: string, ids: string[], mutate: DocMutation, options?: CommitOptions) => {
+  const commitNew = (
+    label: string,
+    ids: string[],
+    mutate: DocMutation,
+    options?: CommitOptions,
+    settle?: DocMutation,
+  ) => {
     const into = newItemsGoTo;
     const placed = placesPick !== null;
     commit(
@@ -2365,7 +2375,8 @@ export default function App() {
         const next = mutate(d);
         if (next === d) return d;
         const filed = fileItemsInto(next, into, ids);
-        return placed ? withPlaced(filed, new Set(ids)) : filed;
+        const done = placed ? withPlaced(filed, new Set(ids)) : filed;
+        return settle ? settle(done) : done;
       },
       options,
     );
@@ -2812,9 +2823,10 @@ export default function App() {
 
   /**
    * The document with a fresh study area round this pin — a pin that has
-   * just become TMC — filed where the pin is filed, so the square sits in the
-   * pin's folder as one made with the pin would. `squareId` is drawn by the
-   * caller, outside the step: a step's edit has to be pure to be replayable.
+   * just become TMC or DWY, whose square is yellow or teal to match — filed
+   * where the pin is filed, so the square sits in the pin's folder as one made
+   * with the pin would. `squareId` is drawn by the caller, outside the step: a
+   * step's edit has to be pure to be replayable.
    */
   const withStudyAreaFor = (d: MapDoc, pin: Pin, squareId: string): MapDoc => {
     const square = newStudyArea(pin, config.studyAreaSideMeters, squareId);
@@ -2829,19 +2841,20 @@ export default function App() {
   // the label / duration fields follow the new study instead of lingering. The
   // pin also joins the end of its new type's numbering and the list re-sorts.
   //
-  // A pin becoming TMC gains a fresh, default-size study area centred on where
-  // it stands now, in the same step — whatever became of any square it had
-  // before. A pin leaving TMC loses its square in the same step, resized or
-  // not; that side is the settling every edit goes through (see `commit`), so
-  // it is not written out here. Only a pin that *was not* TMC gains a square:
-  // a TMC pin retyped to TMC keeps the square it has, or the absence of one
-  // the analyst deleted.
+  // A pin becoming TMC or DWY gains a fresh, default-size study area centred on
+  // where it stands now, in the same step — yellow for TMC, teal for DWY,
+  // whatever became of any square it had before. A pin leaving TMC or DWY
+  // loses its square in the same step, resized or not; that side is the
+  // settling every edit goes through (see `commit`), so it is not written out
+  // here. Only a pin that *was not* already that type gains a square: a TMC
+  // pin retyped to TMC keeps the square it has, or the absence of one the
+  // analyst deleted, and so does a DWY pin retyped to DWY.
   const changePinType = (id: string, type: PinType) => {
     // Drawn out here, where the edit is not: a step's edit has to be pure to
     // be replayable, and the id is random.
     const squareId = newId();
     commitPins(`retyping ${pinName(id)} to ${TYPE_LABELS[type]}`, (d) => {
-      const wasTmc = d.pins.find((p) => p.id === id)?.type === "TMC";
+      const wasType = d.pins.find((p) => p.id === id)?.type === type;
       const seq = nextSeq(d.pins.filter((p) => p.id !== id), type);
       const retyped = d.pins.map((p) =>
         p.id === id
@@ -2853,7 +2866,7 @@ export default function App() {
         p.id === id ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
       );
       const next = { ...d, pins: commitNumbers(mapped) };
-      if (type !== "TMC" || wasTmc) return next;
+      if (!carriesStudyArea(type) || wasType) return next;
       const pin = next.pins.find((p) => p.id === id);
       return pin ? withStudyAreaFor(next, pin, squareId) : next;
     });
@@ -3060,15 +3073,20 @@ export default function App() {
   // Earth gives one drawn in its own editor — which is what the export writes,
   // so the app calls an area what the client will see it called.
   // Filed where new work goes, as a dropped pin is — and so is a measurement
-  // the ruler saves, which arrives here as an ordinary area.
+  // the ruler saves, which arrives here as an ordinary area. One made under a
+  // DWY pin takes the pin's teal in the same step (see dwyArea.ts), so one
+  // undo takes it away and one redo brings it back teal.
   const addPolygon = (ring: LatLon[]) => {
     // Built out here rather than inside the commit: the id comes from a random
     // uuid, and a step's edit has to be pure to be replayable.
     const polygon = newPolygon(ring, POLYGON_NAME);
-    commitNew(`drawing ${polygon.name}`, [polygon.id], (d) => ({
-      ...d,
-      polygons: [...d.polygons, polygon],
-    }));
+    commitNew(
+      `drawing ${polygon.name}`,
+      [polygon.id],
+      (d) => ({ ...d, polygons: [...d.polygons, polygon] }),
+      undefined,
+      (d) => withDwyAreaColor(d, polygon.id),
+    );
   };
 
   // An edit on the map (corner dragged, mid-edge handle added, vertex removed).
@@ -3611,8 +3629,8 @@ export default function App() {
       message: `Set the ${count} selected pin${plural} to ${label}? Any pin type, label and study settings already on ${count !== 1 ? "them" : "it"} will be overwritten.`,
       confirmLabel: `Set to ${label}`,
       onConfirm: () => {
-        // A square for every pin that becomes TMC here, ids drawn outside
-        // the step as a single retype draws its one — see changePinType.
+        // A square for every pin that becomes TMC or DWY here, ids drawn
+        // outside the step as a single retype draws its one — see changePinType.
         const squareIds = new Map([...targetIds].map((id) => [id, newId()]));
         commitPins(`setting ${count} pin${plural} to ${label}`, (d) => {
           // Like a single type change: append the retyped pins to the end of the
@@ -3622,7 +3640,7 @@ export default function App() {
               p.type === type && !targetIds.has(p.id) ? Math.max(m, p.seq ?? 0) : m,
             0,
           );
-          const wasTmc = new Set(d.pins.filter((p) => p.type === "TMC").map((p) => p.id));
+          const wasType = new Set(d.pins.filter((p) => p.type === type).map((p) => p.id));
           const retyped = d.pins.map((p) => {
             if (!targetIds.has(p.id)) return p;
             counter += 1;
@@ -3639,9 +3657,10 @@ export default function App() {
             targetIds.has(p.id) ? preferAppNameForClassifiedImport(p, appNames[index]) : p,
           );
           let next: MapDoc = { ...d, pins: commitNumbers(mapped) };
-          if (type !== "TMC") return next; // leaving TMC: the settling drops the squares
+          // Leaving TMC or DWY: the settling drops the squares.
+          if (!carriesStudyArea(type)) return next;
           for (const pin of next.pins) {
-            if (!targetIds.has(pin.id) || wasTmc.has(pin.id)) continue;
+            if (!targetIds.has(pin.id) || wasType.has(pin.id)) continue;
             next = withStudyAreaFor(next, pin, squareIds.get(pin.id)!);
           }
           return next;
@@ -4296,7 +4315,7 @@ export default function App() {
    * *of* — its file, or the document for the loose work under My Places — so
    * the name is saved wherever that is (see places.FolderNames). A file is
    * relabelled and nothing more: the file on disk is untouched, and the export
-   * scope picker, which lists files by name, follows. One of the three study
+   * scope picker, which lists files by name, follows. One of the four study
    * folders keeps its name on the document, where every ATR folder in the
    * panel and the one in the file all read it (see naming.studyFolderName).
    * Each is one undo step.
@@ -4328,7 +4347,7 @@ export default function App() {
           return;
       }
     }
-    // One of the app's own TMC, ATR and OTHER folders. Kept on the document
+    // One of the app's own TMC, ATR, DWY and OTHER folders. Kept on the document
     // rather than on a row, because the arrangement makes one of these
     // wherever a type's pins are filed and all of them are the same folder —
     // which is what stops a second ATR pin arriving under a second "ATR".
@@ -4862,6 +4881,7 @@ export default function App() {
     const tally = [
       items.pins.length > 0 && `${written.TMC} TMC`,
       items.pins.length > 0 && `${written.ATR} ATR`,
+      written.DWY > 0 && `${written.DWY} DWY`,
       written.OTHER > 0 && `${written.OTHER} Other`,
       items.paths.length > 0 && `${items.paths.length} path${items.paths.length !== 1 ? "s" : ""}`,
       items.cameras.length > 0 &&
@@ -5968,6 +5988,9 @@ export default function App() {
               </span>
               <span className={`chip ${counts.ATR ? "" : "chip-muted"}`}>
                 <i className="dot dot-atr" /> ATR <b>{counts.ATR}</b>
+              </span>
+              <span className={`chip ${counts.DWY ? "" : "chip-muted"}`}>
+                <i className="dot dot-dwy" /> DWY <b>{counts.DWY}</b>
               </span>
               <span className={`chip ${counts.OTHER ? "" : "chip-muted"}`}>
                 <i className="dot dot-other" /> Other <b>{counts.OTHER}</b>
