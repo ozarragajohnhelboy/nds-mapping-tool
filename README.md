@@ -398,6 +398,26 @@ Everything the macro did, same rules, same output:
   every other type carried by default — it never had the field — comes back
   empty. For the CSV export they are **No. of Cams**, **No. of Person** and
   **Location Notes** (`LOCATION_DETAIL_COLUMNS` / `Pin.location_details()`).
+- **CSV export (DEV-366).** Configure & Export offers **CSV** beside KMZ and
+  KML: one row per pin of every study type — nothing else gets a row — under
+  Order, Name, Custom ID, Coordinates, City, County, State, Main/Secondary/
+  Tertiary Street, Location Notes, No. of Cams, No. of Person
+  (`constants.CSV_COLUMNS`), numbered from 1 in the order Places lists the
+  pins (read off the KML the same export would write:
+  `kmz_builder.pin_document_order`). Coordinates are `lat, lon` as stored; a
+  cell with nothing in it says `null`; the file is UTF-8 with a BOM so Excel
+  keeps accents, and the csv module quotes commas, quotes and line breaks.
+  Where a pin is in words comes from its import first (`Pin.place` — a list's
+  City/State, a County column, Main/Secondary/Tertiary Street columns or the
+  streets its Street cell names, split on `&`/`@`); whatever that leaves out
+  is looked up in the browser at export time (`frontend/src/placeDetails.ts`):
+  Google's reverse geocoder for city/county/state and OSRM's `nearest` service
+  for the named roads meeting at the pin (main within 100 m, cross streets
+  within 35 m, written USPS-style: "W 45th St"). The lookup is kept on the pin
+  as `Pin.placeLookup` with the coordinate it was made for, so later exports
+  ask nothing again — until the pin is dragged, when it is ignored and asked
+  again. A plain CSV has no formatting, so there are no borders or bold
+  headings in it.
 - **Per-pin delete** (v3 could only clear everything).
 - **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
 - Styled confirm dialogs and toasts instead of `window.confirm`; step-guided

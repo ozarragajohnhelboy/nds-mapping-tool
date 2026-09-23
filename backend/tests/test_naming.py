@@ -546,6 +546,10 @@ def test_a_typed_name_becomes_a_filename(typed, expected):
         # Typed for one format, exported as the other: the extension is the
         # format actually being written, and there is still only one of it.
         ("MAP_Acme_v1.kmz", "kml", "MAP_Acme_v1.kml"),
+        # The CSV export (DEV-366) takes the same name, with its own extension.
+        ("MAP_Acme_v1", "csv", "MAP_Acme_v1.csv"),
+        ("MAP_Acme_v1.kmz", "csv", "MAP_Acme_v1.csv"),
+        ("MAP_Acme_v1.csv", "kmz", "MAP_Acme_v1.kmz"),
         # A version is the end of the name, not an extension — ".v2" stays.
         ("MAP_Acme.v2", "kmz", "MAP_Acme.v2.kmz"),
     ],

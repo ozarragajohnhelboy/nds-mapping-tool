@@ -17,6 +17,9 @@ interface Props {
   locked: boolean;
   selectedCount: number;
   generating: boolean;
+  /** What the export is doing while it runs, when there is more to say than
+   *  "Generating…" — a CSV's lookups counting through the pins. */
+  progress?: string;
   successMessage: string;
   onRegionChange: (key: string) => void;
   onFileNameChange: (value: string) => void;
@@ -40,6 +43,7 @@ export function SettingsPanel({
   locked,
   selectedCount,
   generating,
+  progress = "",
   successMessage,
   onRegionChange,
   onFileNameChange,
@@ -201,7 +205,7 @@ export function SettingsPanel({
         </p>
       </div>
 
-      {/* Keep both formats visible and the selection aligned with config order. */}
+      {/* Keep every format visible and the selection aligned with config order. */}
       <div className="field-group">
         <span className="field-label" id="exportFormatLabel">
           Export format
@@ -240,7 +244,9 @@ export function SettingsPanel({
           })}
         </div>
         <p className="hint" id="exportFormatHint">
-          Same map either way — .kmz is zipped, .kml is the plain XML.
+          {exportFormat === "csv"
+            ? "A table with one row per pin: its name, Custom ID, coordinates, city, county, state, streets, notes and counts. Whatever a pin's import left out is looked up from its coordinates."
+            : "Same map either way — .kmz is zipped, .kml is the plain XML."}
         </p>
       </div>
 
@@ -250,7 +256,9 @@ export function SettingsPanel({
         onClick={onGenerate}
       >
         {generating ? <IconSpinner size={15} /> : <IconDownload size={15} />}
-        {generating ? "Generating…" : `Generate & Download ${exportFormat.toUpperCase()}`}
+        {generating
+          ? progress || "Generating…"
+          : `Generate & Download ${exportFormat.toUpperCase()}`}
       </button>
 
       {!locked && !region && (

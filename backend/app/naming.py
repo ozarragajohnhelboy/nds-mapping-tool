@@ -338,7 +338,7 @@ _UNSAFE_IN_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 # An extension the app itself puts on. Stripped before the chosen one is added
 # so a name already ending in ".kmz" — pasted, or typed by somebody being
 # thorough — does not export as "….kmz.kmz".
-_EXPORT_SUFFIX = re.compile(r"\.(kmz|kml)\s*$", re.IGNORECASE)
+_EXPORT_SUFFIX = re.compile(r"\.(kmz|kml|csv)\s*$", re.IGNORECASE)
 
 
 def safe_file_stem(name: str, fallback: str = "Output") -> str:

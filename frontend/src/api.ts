@@ -102,7 +102,8 @@ export async function parseRouteFile(
  * item says which node it is filed in and whether its row is ticked, and
  * `nodes` are the folders and files those keys name. The file comes back
  * arranged as the panel shows it — see arrangement.ts. `format` says whether
- * that file is the zipped KMZ or the plain KML inside it.
+ * that file is the zipped KMZ, the plain KML inside it, or the CSV table of its
+ * pins in that same order (DEV-366).
  */
 export async function generateKmz(request: ExportRequest): Promise<Blob> {
   const { pins, polygons, paths, cameras, icons, nodes, studyFolders, region, fileName, format } =
