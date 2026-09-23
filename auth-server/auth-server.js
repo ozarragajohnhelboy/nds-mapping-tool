@@ -201,12 +201,8 @@ function signToken(user) {
 }
 
 // ── Route 0: Which sign-in the browser should attempt ────────────────────────
-// The frontend asks this before anything else. The Windows password box in the
-// browser is not ours — it is what the browser shows for a 401 carrying
-// "WWW-Authenticate: NTLM", and there is no way to answer that challenge without
-// risking the box appearing. So we only issue the challenge to clients whose
-// address is inside the NDS network; for everyone else the app shows its own
-// "Sign in to continue" screen instead.
+// Informational only. The screen follows this, but access does not: /api/auth/ntlm
+// and /api/auth/login/ad reject an outside client themselves.
 app.get("/api/auth/mode", (req, res) => {
   const clientIp = clientIpFromRequest(req);
   const internal = isInternalClient(clientIp, INTERNAL_NETWORKS);
@@ -226,13 +222,18 @@ app.get("/api/auth/mode", (req, res) => {
 // express-ntlm returns 401 on the first request (Type 1 challenge); Type 3 must pass AD validation.
 app.get(
   "/api/auth/ntlm",
-  (req, _res, next) => {
+  (req, res, next) => {
+    const clientIp = clientIpFromRequest(req);
+    if (!isInternalClient(clientIp, INTERNAL_NETWORKS)) {
+      console.warn("[NTLM] rejected outside client:", clientIp || "(unknown)");
+      return res.status(403).json({ error: "Windows sign-in is only available on the NDS network." });
+    }
     const hasAuth = Boolean(req.headers.authorization);
     console.log(
       "[NTLM] request received —",
       "method:", req.method,
       "auth header:", hasAuth ? "yes (NTLM round 2+)" : "no (NTLM round 1 challenge)",
-      "ip:", req.headers["x-real-ip"] || req.socket.remoteAddress,
+      "ip:", clientIp,
     );
     next();
   },

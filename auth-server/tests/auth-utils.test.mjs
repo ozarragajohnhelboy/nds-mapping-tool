@@ -212,9 +212,15 @@ describe("normalizeIpv4", () => {
 describe("clientIpFromRequest", () => {
   const req = (headers, remoteAddress) => ({ headers, socket: { remoteAddress } });
 
-  it("prefers X-Real-IP when it is the browser, not a reverse proxy", () => {
+  it("ignores forwarded headers when the socket peer is not a trusted proxy", () => {
     expect(
-      clientIpFromRequest(req({ "x-real-ip": "10.1.2.3", "x-forwarded-for": "9.9.9.9" }, "8.8.8.8")),
+      clientIpFromRequest(req({ "x-real-ip": "10.1.2.3", "x-forwarded-for": "10.0.0.5" }, "8.8.8.8")),
+    ).toBe("8.8.8.8");
+  });
+
+  it("reads X-Real-IP only after the socket peer is a trusted proxy", () => {
+    expect(
+      clientIpFromRequest(req({ "x-real-ip": "10.1.2.3", "x-forwarded-for": "9.9.9.9" }, "127.0.0.1")),
     ).toBe("10.1.2.3");
   });
 
@@ -249,8 +255,8 @@ describe("clientIpFromRequest", () => {
     expect(clientIpFromRequest(req({ "x-real-ip": "192.168.0.1" }, "192.168.0.1"))).toBe("");
   });
 
-  it("falls back to X-Forwarded-For when X-Real-IP is absent", () => {
-    expect(clientIpFromRequest(req({ "x-forwarded-for": "9.9.9.9, 8.8.8.8" }, "1.1.1.1"))).toBe(
+  it("falls back to X-Forwarded-For when the trusted proxy sent no X-Real-IP", () => {
+    expect(clientIpFromRequest(req({ "x-forwarded-for": "9.9.9.9, 8.8.8.8" }, "127.0.0.1"))).toBe(
       "8.8.8.8",
     );
   });

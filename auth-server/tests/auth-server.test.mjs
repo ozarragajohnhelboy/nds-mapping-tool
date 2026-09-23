@@ -346,8 +346,21 @@ describe("POST /api/auth/refresh", () => {
 });
 
 describe("GET /api/auth/ntlm", () => {
-  it("challenges a client that sent no NTLM header", async () => {
+  it("refuses the handshake for a client outside the NDS network", async () => {
+    const res = await request(app).get("/api/auth/ntlm").set("X-Real-IP", "8.8.8.8");
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/NDS network/i);
+    expect(res.headers["www-authenticate"]).toBeUndefined();
+  });
+
+  it("refuses the handshake when the only address is a proxy hop", async () => {
     const res = await request(app).get("/api/auth/ntlm");
+    expect(res.status).toBe(403);
+  });
+
+  it("challenges an intranet client that sent no NTLM header", async () => {
+    const res = await request(app).get("/api/auth/ntlm").set("X-Real-IP", "10.1.2.3");
     expect(res.status).toBe(401);
+    expect(res.headers["www-authenticate"]).toMatch(/NTLM/i);
   });
 });

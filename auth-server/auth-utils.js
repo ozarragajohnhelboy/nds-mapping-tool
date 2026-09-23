@@ -96,10 +96,10 @@ function normalizeIpv4(address) {
 
 /**
  * Hops that terminate TLS or publish Docker ports — never a browser.
- * 192.168.0.1 is the HTTPS reverse proxy in front of doc2earth.one-nds.net.
- * If X-Real-IP is one of these, it is the proxy, not the user; look at
- * X-Forwarded-For instead. An address we cannot unwrap is treated as unknown
- * (the caller then classifies the client as external — fail closed).
+ * Forwarded headers are read only when the TCP peer is one of these.
+ * A direct client cannot supply X-Real-IP or X-Forwarded-For and be believed.
+ * An address we cannot unwrap is treated as unknown (the caller then
+ * classifies the client as external — fail closed).
  */
 const TRUSTED_PROXY_HOP_CIDRS = "192.168.0.1/32,127.0.0.1/32,172.16.0.0/12";
 
@@ -110,19 +110,25 @@ function forwardedForHops(header) {
     .filter(Boolean);
 }
 
-/** The browser address, unwrapping the HTTPS/Docker reverse-proxy hop. */
+/**
+ * The browser address.
+ *
+ * The socket peer is the source of truth. X-Real-IP and X-Forwarded-For are
+ * a proxy's report, so they are read only when that peer is a trusted hop.
+ * A direct client who sends those headers is still identified by the socket.
+ */
 function clientIpFromRequest(req) {
-  const hops = forwardedForHops(req.headers["x-forwarded-for"]);
-  const realIp = normalizeIpv4(req.headers["x-real-ip"] || "");
-  const socket = normalizeIpv4(req.socket?.remoteAddress || "");
   const trustedHops = parseCidrList(TRUSTED_PROXY_HOP_CIDRS);
+  const socket = normalizeIpv4(req.socket?.remoteAddress || "");
+  if (!socket || !isInternalClient(socket, trustedHops)) return socket;
 
+  const realIp = normalizeIpv4(req.headers["x-real-ip"] || "");
+  const hops = forwardedForHops(req.headers["x-forwarded-for"]);
   const candidates = [];
   if (realIp) candidates.push(realIp);
   // Right-to-left: nginx $proxy_add_x_forwarded_for appends, so the rightmost
   // non-proxy hop is the address the trusted proxy actually saw.
   for (let i = hops.length - 1; i >= 0; i -= 1) candidates.push(hops[i]);
-  if (socket) candidates.push(socket);
 
   for (const address of candidates) {
     if (!isInternalClient(address, trustedHops)) return address;
