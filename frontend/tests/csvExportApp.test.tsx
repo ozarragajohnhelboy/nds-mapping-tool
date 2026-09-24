@@ -36,6 +36,7 @@ vi.mock("../src/maps", () => ({ loadGoogleMaps: vi.fn(async () => {}) }));
 vi.mock("../src/components/MapCanvas", () => ({ MapCanvas: () => <div /> }));
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
 import { loadGoogleMaps } from "../src/maps";
 
 const CONFIG: AppConfig = {
@@ -117,6 +118,7 @@ async function importRows(rows: CsvRow[]): Promise<void> {
   fireEvent.change(input, {
     target: { files: [new File(["Location,Coordinates"], "newnan.csv", { type: "text/csv" })] },
   });
+  await loadEveryLocation();
   await screen.findAllByText(new RegExp(`${rows.length} locations? added`));
 }
 

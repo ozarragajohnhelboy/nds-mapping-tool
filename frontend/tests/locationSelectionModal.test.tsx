@@ -1,0 +1,278 @@
+/**
+ * The location picker on its own — DEV-368.
+ *
+ * Every location starts ticked; the Range boxes replace the ticks with a run
+ * of locations the moment they make a valid range; single ticks adjust that;
+ * Select All ticks or clears the lot and shows when only some are ticked; and
+ * Load says how many it will load and hands back exactly those, in file order.
+ * The import it sits in is locationSelectionApp.test.tsx.
+ */
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { LocationSelectionModal } from "../src/components/LocationSelectionModal";
+import type { LocationOption } from "../src/locationSelection";
+
+/** "Input row 1" … "Input row n", as the ticket's screenshot lists them. */
+const options = (n: number): LocationOption[] =>
+  Array.from({ length: n }, (_, i) => ({ label: `Input row ${i + 1}`, detail: "" }));
+
+function renderModal(n = 40, props: Partial<Parameters<typeof LocationSelectionModal>[0]> = {}) {
+  const onLoad = vi.fn();
+  const onCancel = vi.fn();
+  render(
+    <LocationSelectionModal
+      fileName="locations.csv"
+      options={options(n)}
+      onLoad={onLoad}
+      onCancel={onCancel}
+      {...props}
+    />,
+  );
+  return { onLoad, onCancel };
+}
+
+const dialog = () => screen.getByRole("dialog", { name: "Select locations to be loaded in the map:" });
+const from = () => screen.getByRole("textbox", { name: "Range from" });
+const to = () => screen.getByRole("textbox", { name: "Range to" });
+const selectAll = () => screen.getByRole("checkbox", { name: "Select All" }) as HTMLInputElement;
+const box = (n: number) =>
+  screen.getByRole("checkbox", { name: new RegExp(`^Location ${n}: `) }) as HTMLInputElement;
+const loadButton = () => screen.getByRole("button", { name: /^Load \(\d+\)$/ });
+const ticked = () =>
+  within(dialog())
+    .getAllByRole("checkbox", { name: /^Location \d+: / })
+    .flatMap((el, i) => ((el as HTMLInputElement).checked ? [i + 1] : []));
+
+/** Type a range the way the analyst does: one box, then the other. */
+function typeRange(first: string, last: string) {
+  fireEvent.change(from(), { target: { value: first } });
+  fireEvent.change(to(), { target: { value: last } });
+}
+
+describe("LocationSelectionModal", () => {
+  it("asks under the ticket's title, naming the file and how many locations it holds", () => {
+    renderModal(40);
+    expect(dialog()).toHaveAttribute("aria-modal", "true");
+    expect(screen.getByText("40 locations in locations.csv")).toBeInTheDocument();
+  });
+
+  it("lists every location in file order, numbered from 1, each with its own box", () => {
+    renderModal(3, {
+      options: [
+        { label: "W. Belleview Ave and S. Hawthorn", detail: "Denver, CO · ID ABC-12345" },
+        { label: "3600 W Berry Ave", detail: "" },
+        { label: "5300 S Irving St", detail: "" },
+      ],
+    });
+    const rows = within(dialog()).getAllByRole("listitem");
+    expect(rows.map((li) => li.textContent)).toEqual([
+      "1W. Belleview Ave and S. HawthornDenver, CO · ID ABC-12345",
+      "23600 W Berry Ave",
+      "35300 S Irving St",
+    ]);
+    expect(box(1)).toHaveAccessibleName("Location 1: W. Belleview Ave and S. Hawthorn");
+  });
+
+  /** Loading the whole file is still one click. */
+  it("starts with every location ticked", () => {
+    renderModal(12);
+    expect(ticked()).toHaveLength(12);
+    expect(selectAll()).toBeChecked();
+    expect(loadButton()).toHaveTextContent("Load (12)");
+  });
+
+  it("starts in the Range box", () => {
+    renderModal();
+    expect(from()).toHaveFocus();
+  });
+
+  describe("the Range boxes", () => {
+    it("select 11 to 20 — ten locations, both ends included", () => {
+      renderModal(40);
+      typeRange("11", "20");
+      expect(ticked()).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+      expect(loadButton()).toHaveTextContent("Load (10)");
+      expect(screen.getByText("10 of 40 selected")).toBeInTheDocument();
+    });
+
+    it("replace the selection with each new valid range", () => {
+      renderModal(40);
+      typeRange("11", "20");
+      typeRange("3", "5");
+      expect(ticked()).toEqual([3, 4, 5]);
+      expect(loadButton()).toHaveTextContent("Load (3)");
+    });
+
+    it("leave the selection alone until both boxes make a range", () => {
+      renderModal(40);
+      typeRange("11", "20");
+      fireEvent.change(to(), { target: { value: "" } });
+      fireEvent.change(from(), { target: { value: "30" } });
+      expect(ticked()).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+      // Incomplete is not wrong: nothing to warn about yet.
+      expect(from()).toHaveAttribute("aria-invalid", "false");
+      expect(screen.getByText(/Type a range to select locations by number, 1 to 40\./)).toBeInTheDocument();
+    });
+
+    it.each([
+      ["a number that is not whole", "1.5", "20", "Use whole numbers from 1 to 40.", "from"],
+      ["a number outside the file", "11", "41", "There are 40 locations — use numbers from 1 to 40.", "to"],
+      ["a start after its end", "20", "11", "The start number must be less than or equal to the end number.", "both"],
+    ])("say what is wrong with %s, and leave the selection as it was", (_, first, last, message, where) => {
+      renderModal(40);
+      typeRange("2", "4");
+      typeRange(first, last);
+      expect(screen.getByText(message)).toHaveClass("hint-warn");
+      expect(ticked()).toEqual([2, 3, 4]);
+      expect(from()).toHaveAttribute("aria-invalid", String(where !== "to"));
+      expect(to()).toHaveAttribute("aria-invalid", String(where !== "from"));
+    });
+
+    it("say it as soon as a box is wrong, before the other is filled in", () => {
+      renderModal(40);
+      fireEvent.change(from(), { target: { value: "0" } });
+      expect(screen.getByText("There are 40 locations — use numbers from 1 to 40.")).toBeInTheDocument();
+      expect(ticked()).toHaveLength(40);
+    });
+
+    it("stop warning once the range is put right", () => {
+      renderModal(40);
+      typeRange("20", "11");
+      fireEvent.change(to(), { target: { value: "25" } });
+      expect(screen.queryByText(/must be less than or equal/)).toBeNull();
+      expect(ticked()).toEqual([20, 21, 22, 23, 24, 25]);
+    });
+  });
+
+  describe("single ticks", () => {
+    it("add a location outside a range and drop one inside it", async () => {
+      const user = userEvent.setup();
+      renderModal(40);
+      typeRange("11", "20");
+      await user.click(box(25));
+      await user.click(box(15));
+      expect(ticked()).toEqual([11, 12, 13, 14, 16, 17, 18, 19, 20, 25]);
+      expect(loadButton()).toHaveTextContent("Load (10)");
+    });
+
+    it("toggle from the row's text as well as its box", async () => {
+      const user = userEvent.setup();
+      renderModal(3);
+      await user.click(screen.getByText("Input row 2"));
+      expect(ticked()).toEqual([1, 3]);
+    });
+  });
+
+  describe("Select All", () => {
+    it("clears every location when every one is ticked, and disables Load", async () => {
+      const user = userEvent.setup();
+      renderModal(5);
+      await user.click(selectAll());
+      expect(ticked()).toEqual([]);
+      expect(selectAll()).not.toBeChecked();
+      expect(selectAll().indeterminate).toBe(false);
+      expect(loadButton()).toHaveTextContent("Load (0)");
+      expect(loadButton()).toBeDisabled();
+    });
+
+    it("shows the partly-ticked state when only some are ticked", async () => {
+      const user = userEvent.setup();
+      renderModal(5);
+      await user.click(box(2));
+      expect(selectAll()).not.toBeChecked();
+      expect(selectAll().indeterminate).toBe(true);
+    });
+
+    it("ticks every location from the partly-ticked state", async () => {
+      const user = userEvent.setup();
+      renderModal(40);
+      typeRange("11", "20");
+      await user.click(selectAll());
+      expect(ticked()).toHaveLength(40);
+      expect(selectAll()).toBeChecked();
+      expect(selectAll().indeterminate).toBe(false);
+      expect(loadButton()).toHaveTextContent("Load (40)");
+    });
+
+    it("comes back on by itself once the last location is ticked by hand", async () => {
+      const user = userEvent.setup();
+      renderModal(2);
+      await user.click(box(1));
+      await user.click(box(1));
+      expect(selectAll()).toBeChecked();
+    });
+  });
+
+  describe("Load", () => {
+    it("hands back the ticked locations' indexes, in file order", async () => {
+      const user = userEvent.setup();
+      const { onLoad, onCancel } = renderModal(40);
+      typeRange("11", "20");
+      await user.click(box(3));
+      await user.click(box(12));
+      await user.click(loadButton());
+      expect(onLoad).toHaveBeenCalledExactlyOnceWith([2, 10, 12, 13, 14, 15, 16, 17, 18, 19]);
+      expect(onCancel).not.toHaveBeenCalled();
+    });
+
+    it("does nothing with nothing ticked", async () => {
+      const user = userEvent.setup();
+      const { onLoad } = renderModal(3);
+      await user.click(selectAll());
+      await user.click(loadButton());
+      expect(onLoad).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("closing without loading", () => {
+    it("by Cancel", async () => {
+      const user = userEvent.setup();
+      const { onLoad, onCancel } = renderModal();
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(onCancel).toHaveBeenCalledOnce();
+      expect(onLoad).not.toHaveBeenCalled();
+    });
+
+    it("by the close button", async () => {
+      const user = userEvent.setup();
+      const { onCancel } = renderModal();
+      await user.click(screen.getByRole("button", { name: "Close" }));
+      expect(onCancel).toHaveBeenCalledOnce();
+    });
+
+    /** And Esc is the dialog's alone: stopped before anything behind it sees it. */
+    it("by Esc, which goes no further", () => {
+      const { onCancel } = renderModal();
+      const behind = vi.fn();
+      window.addEventListener("keydown", behind);
+      try {
+        fireEvent.keyDown(from(), { key: "Escape" });
+      } finally {
+        window.removeEventListener("keydown", behind);
+      }
+      expect(onCancel).toHaveBeenCalledOnce();
+      expect(behind).not.toHaveBeenCalled();
+    });
+
+    /** The ticks are work; a stray click beside the dialog keeps them. */
+    it("not by a click outside the dialog", async () => {
+      const user = userEvent.setup();
+      const { onCancel } = renderModal();
+      await user.click(dialog().parentElement!);
+      expect(onCancel).not.toHaveBeenCalled();
+      expect(dialog()).toBeInTheDocument();
+    });
+  });
+
+  it("keeps Tab inside the dialog", async () => {
+    const user = userEvent.setup();
+    renderModal(2);
+    const load = loadButton();
+    load.focus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(load).toHaveFocus();
+  });
+});

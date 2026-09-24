@@ -82,6 +82,7 @@ import { carriesStudyArea, newStudyArea, settleStudyAreas } from "./studyArea";
 import { withDwyAreaColor } from "./dwyArea";
 import { headerFileName, headerRegion, headerSettingsNote } from "./importHeader";
 import { withLocationDetails } from "./locationDetails";
+import { locationOption, routeOption, type LocationOption } from "./locationSelection";
 import {
   lookUpPlace,
   needsPlaceLookup,
@@ -198,6 +199,7 @@ import { flatDistance } from "./geometry";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { DirectionsPanel } from "./components/DirectionsPanel";
 import { LayersPanel } from "./components/LayersPanel";
+import { LocationSelectionModal } from "./components/LocationSelectionModal";
 import {
   MapContextMenu,
   type DirectionsEnd,
@@ -293,6 +295,17 @@ interface RouteUploadState {
   busy: boolean;
   error: boolean;
   message: string;
+}
+
+/**
+ * A file's locations, read and waiting on the analyst to say which of them to
+ * load (DEV-368). `settle` hands the answer back to the import that asked: the
+ * chosen locations' indexes into `options`, in file order, or null for Cancel.
+ */
+interface LocationSelection {
+  fileName: string;
+  options: LocationOption[];
+  settle: (chosen: number[] | null) => void;
 }
 
 /**
@@ -1400,6 +1413,11 @@ export default function App() {
   const [successMessage, setSuccessMessage] = useState("");
 
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  // The locations of a list just read, while the analyst picks which to load.
+  const [locationSelection, setLocationSelection] = useState<LocationSelection | null>(null);
+  // Either dialog is a decision waiting to be answered rather than a map, so
+  // the map's keyboard shortcuts stand down while one is up (see below).
+  const dialogOpen = confirm !== null || locationSelection !== null;
   const [toasts, setToasts] = useState<Toast[]>([]);
   // undefined = the profile lookup is still running.
   const [currentUser, setCurrentUser] = useState<CurrentUser | null | undefined>(undefined);
@@ -1434,15 +1452,28 @@ export default function App() {
   const exportSectionRef = useRef<HTMLDivElement>(null);
   const [mapTick, setMapTick] = useState(0);
   const toastSeq = useRef(0);
+  // Each toast's dismiss timer, until it fires. Cleared if the app goes first,
+  // so none outlives the page it was set on — a test's jsdom, torn down within
+  // the five seconds, is where one left running shows up.
+  const toastTimers = useRef(new Set<number>());
   const sidebarIsCollapsed = sidebarCollapsed && desktopSidebarLayout;
 
   const toast = useCallback((kind: ToastKind, text: string) => {
     const id = ++toastSeq.current;
     setToasts((prev) => [...prev, { id, kind, text }]);
-    window.setTimeout(
-      () => setToasts((prev) => prev.filter((t) => t.id !== id)),
-      5000,
-    );
+    const timer = window.setTimeout(() => {
+      toastTimers.current.delete(timer);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 5000);
+    toastTimers.current.add(timer);
+  }, []);
+
+  useEffect(() => {
+    const timers = toastTimers.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
   }, []);
 
   useEffect(() => {
@@ -1780,7 +1811,7 @@ export default function App() {
   // Backspace there must edit the text, not delete the pin behind it. A dialog
   // takes the key for the same reason.
   useEffect(() => {
-    if (confirm || !anyMapSelection) return;
+    if (dialogOpen || !anyMapSelection) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       if (isTextEntry(event.target)) return;
@@ -1789,14 +1820,14 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirm, anyMapSelection]);
+  }, [dialogOpen, anyMapSelection]);
 
   // The same key over a row picked in the Places panel that the map holds no
   // pick for — a route, a folder of pins, an opened file. Bound only while the
   // map has nothing picked, so a pin picked in both places is deleted once, by
   // the handler above, and never twice.
   useEffect(() => {
-    if (confirm || anyMapSelection || !placesPick) return;
+    if (dialogOpen || anyMapSelection || !placesPick) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       if (isTextEntry(event.target)) return;
@@ -1805,7 +1836,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirm, anyMapSelection, placesPick]);
+  }, [dialogOpen, anyMapSelection, placesPick]);
 
   // Ctrl+Z walks the map back a step, Ctrl+Shift+Z (or Ctrl+Y, for the Windows
   // habit) forward again. Bound on the window, so the same guards the Delete
@@ -1821,7 +1852,7 @@ export default function App() {
   // and so is the ruler — a measurement being taken owns the key for as long as
   // it is being taken.
   useEffect(() => {
-    if (confirm || drawMode || pathMode || rulerOpen) return;
+    if (dialogOpen || drawMode || pathMode || rulerOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       const key = event.key.toLowerCase();
@@ -1833,7 +1864,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirm, drawMode, pathMode, rulerOpen]);
+  }, [dialogOpen, drawMode, pathMode, rulerOpen]);
 
   // Esc also backs out of Street View, so there is always a way home from the
   // panorama even if its own back button is obscured.
@@ -4469,6 +4500,15 @@ export default function App() {
   // ── Upload handling ─────────────────────────────────────────────────
 
   /**
+   * Ask which of a list's locations to load, and wait for the answer: the
+   * chosen ones' indexes in file order, or null when the analyst cancels
+   * (DEV-368). Both uploads ask it once the file has been read and before
+   * anything goes on the map, so a cancel leaves the map exactly as it was.
+   */
+  const chooseLocations = (fileName: string, options: LocationOption[]) =>
+    new Promise<number[] | null>((settle) => setLocationSelection({ fileName, options, settle }));
+
+  /**
    * A file picked in the sidebar's "Add locations" step.
    *
    * A KMZ or KML is opened into Temporary Places, the way Google Earth's
@@ -4477,15 +4517,17 @@ export default function App() {
    * to be asked, and now nobody is: opening a file takes nothing away, so a
    * second file is a second row rather than a decision about the first.
    *
-   * A CSV or XLSX lands there too, once its rows have been geocoded and
-   * numbered. It is a list of locations rather than a drawing, but the pins it
-   * produces are still one upload's worth of work — filed under the file's
-   * name so they can be hidden, kept and closed together, the way a route
-   * list's are — and not a handful of loose pins indistinguishable from ones
-   * dropped by hand.
+   * A CSV or XLSX lands there too, once the analyst has picked which of its
+   * locations to load and those have been geocoded and numbered. It is a list
+   * of locations rather than a drawing, but the pins it produces are still one
+   * upload's worth of work — filed under the file's name so they can be
+   * hidden, kept and closed together, the way a route list's are — and not a
+   * handful of loose pins indistinguishable from ones dropped by hand.
    */
   const handleFile = (file: File) => {
-    if (uploadState.busy || placesBusy) return; // one import at a time (CSV geocoding is long-running)
+    // One import at a time: CSV geocoding is long-running, and a list read a
+    // moment ago may still be waiting on the analyst to pick its locations.
+    if (uploadState.busy || placesBusy || locationSelection) return;
     const lower = file.name.toLowerCase();
     if (lower.endsWith(".kmz") || lower.endsWith(".kml")) {
       void openPlaceFiles([file]);
@@ -4506,13 +4548,15 @@ export default function App() {
     // geocoding can run a while, and the folder picked at the start is the one
     // the analyst meant. See openPlaceFiles.
     const into = newItemsGoTo;
+    // What the upload zone showed before this file, for a cancel to put back.
+    const before = uploadState;
     setUploadState({ loaded: true, busy: true, error: false, message: `Reading ${file.name}…` });
     try {
       // `metadata` is the header block a file in the standard import template
       // opens with (DEV-359). The backend has already kept its rows out of
       // `rows`, so only the table under it becomes pins.
-      const { rows, metadata } = await parseCsvFile(file);
-      if (rows.length === 0) {
+      const { rows: found, metadata } = await parseCsvFile(file);
+      if (found.length === 0) {
         setUploadState({
           loaded: false,
           busy: false,
@@ -4524,9 +4568,9 @@ export default function App() {
       // A prepped list already says where every location is, so it never
       // reaches the geocoder — and must not be turned away over a map that
       // hasn't finished loading. The check is made on what the file actually
-      // needs, which is only knowable once it has been read.
-      const addresses = rows.filter((row) => !rowCoordinates(row)).length;
-      if (addresses > 0 && mapsStatus !== "ready") {
+      // needs, which is only knowable once it has been read — and before the
+      // analyst is asked to pick anything out of a list that can't be placed yet.
+      if (found.some((row) => !rowCoordinates(row)) && mapsStatus !== "ready") {
         setUploadState({
           loaded: false,
           busy: false,
@@ -4535,6 +4579,30 @@ export default function App() {
         });
         return;
       }
+      // Nothing goes on the map until the analyst has said which of the
+      // file's locations to load (DEV-368). The header block is not one of
+      // them: it is the file's, and fills Configure & Export in below
+      // whichever locations are picked.
+      setUploadState({
+        loaded: true,
+        busy: true,
+        error: false,
+        message: `Choose which locations to load from ${file.name}…`,
+      });
+      const chosen = await chooseLocations(file.name, found.map(locationOption));
+      if (!chosen) {
+        setUploadState({
+          loaded: before.loaded,
+          busy: false,
+          error: false,
+          message: `Import cancelled — no locations were loaded from ${file.name}.`,
+        });
+        return;
+      }
+      // The picked ones, in file order — from here on the import is the one
+      // it always was, over these rows instead of every row.
+      const rows = chosen.map((index) => found[index]);
+      const addresses = rows.filter((row) => !rowCoordinates(row)).length;
       // Built on the first row that actually needs one, so a prepped list never
       // asks the Maps SDK for anything at all.
       let geocoder: google.maps.Geocoder | null = null;
@@ -4648,7 +4716,7 @@ export default function App() {
 
   // Route upload handling: each row of the list becomes a named pin and path.
   const handleRouteFile = (file: File) => {
-    if (routeUploadState.busy) return;
+    if (routeUploadState.busy || locationSelection) return;
     const lower = file.name.toLowerCase();
     if (!lower.endsWith(".csv") && !lower.endsWith(".xlsx")) {
       setRouteUploadState((prev) => ({
@@ -4665,6 +4733,8 @@ export default function App() {
     // Where the list will be filed, read as the upload is asked for — see
     // openPlaceFiles.
     const into = newItemsGoTo;
+    // What the upload showed before this file, for a cancel to put back.
+    const before = routeUploadState;
     setRouteUploadState({
       fileName: file.name,
       busy: true,
@@ -4676,9 +4746,8 @@ export default function App() {
       // `metadata` is the standard template's header block, as a location
       // list's is (DEV-359): the template's table reads as a route list too,
       // its rows with a Beginning and an End being the routes.
-      const { pairs, metadata } = await parseRouteFile(file);
-      const pairCount = pairs.length;
-      if (pairCount === 0) {
+      const { pairs: found, metadata } = await parseRouteFile(file);
+      if (found.length === 0) {
         setRouteUploadState((prev) => ({
           ...prev,
           busy: false,
@@ -4703,13 +4772,36 @@ export default function App() {
         return;
       }
 
+      // Nothing is routed until the analyst has said which of the file's
+      // routes to load (DEV-368), as for a location list — see importCsv.
+      setRouteUploadState((prev) => ({
+        ...prev,
+        message: `Choose which routes to load from ${file.name}...`,
+      }));
+      const chosen = await chooseLocations(file.name, found.map(routeOption));
+      if (!chosen) {
+        setRouteUploadState({
+          ...before,
+          busy: false,
+          error: false,
+          message: `Import cancelled - no routes were loaded from ${file.name}.`,
+        });
+        return;
+      }
+      const pairCount = chosen.length;
+
       const geocoder = new google.maps.Geocoder();
       const routed: RoutedPair[] = [];
       const failed: string[] = [];
       let routeFallbacks = 0;
 
       for (let i = 0; i < pairCount; i++) {
-        const pair = pairs[i];
+        // Named by its number in the file rather than its place among the
+        // picked ones, so "Route 012" is the list's twelfth route however many
+        // were loaded around it — and loading a file in batches never names
+        // two routes alike.
+        const number = chosen[i] + 1;
+        const pair = found[chosen[i]];
         const routeLabel =
           `${routeLocationName(pair.beginning)} to ${routeLocationName(pair.ending)}`;
         setRouteUploadState((prev) => ({
@@ -4746,7 +4838,7 @@ export default function App() {
           ending: end,
           points: routePoints,
           label: routeLabel,
-          number: i + 1,
+          number,
         });
         // Paces the road-routing service between pairs, whether or not this one
         // needed a geocode to get here.
@@ -5263,6 +5355,9 @@ export default function App() {
         // of the workspace grid, and the grid is what has to know it is open.
         panelOpen ? "drawer-open" : ""
       }`}
+      // Out of reach behind the location picker, which is portalled outside
+      // it: nothing on the map is for changing while a list waits on it.
+      inert={locationSelection !== null}
     >
       <header className="app-header">
         <div className="sidebar-brand">
@@ -6263,6 +6358,20 @@ export default function App() {
       />
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+      {locationSelection && (
+        <LocationSelectionModal
+          fileName={locationSelection.fileName}
+          options={locationSelection.options}
+          onLoad={(chosen) => {
+            setLocationSelection(null);
+            locationSelection.settle(chosen);
+          }}
+          onCancel={() => {
+            setLocationSelection(null);
+            locationSelection.settle(null);
+          }}
+        />
+      )}
     </div>
   );
 }

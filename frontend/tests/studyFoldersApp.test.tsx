@@ -38,6 +38,7 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, generateKmz, parseCsvFile, saveMyPlaces } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
 import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 const CONFIG: AppConfig = {
@@ -142,6 +143,7 @@ async function fourCounters(): Promise<void> {
   fireEvent.change(input, {
     target: { files: [new File(["Location,Coordinates"], "sites.csv", { type: "text/csv" })] },
   });
+  await loadEveryLocation();
   await screen.findAllByText(/4 locations added/);
 
   for (const nth of [1, 2, 3, 4]) {
@@ -319,6 +321,7 @@ describe("a renamed folder is still the ATR folder", () => {
     fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, {
       target: { files: [new File(["Location,Coordinates"], "more.csv", { type: "text/csv" })] },
     });
+    await loadEveryLocation();
     await screen.findAllByText(/1 location added/);
     await user.selectOptions(await studyTypeSelect(card(5)), "ATR");
 

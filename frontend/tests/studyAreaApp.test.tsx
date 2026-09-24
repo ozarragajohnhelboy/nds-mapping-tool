@@ -35,6 +35,7 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, generateKmz, parseCsvFile, parseFile } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
 import { studyTypeSelect } from "./pinCardHelpers";
 
 const CONFIG: AppConfig = {
@@ -143,6 +144,7 @@ async function importLocations(n: 1 | 2 = 2): Promise<void> {
   fireEvent.change(input, {
     target: { files: [new File(["Location,Coordinates"], "sites.csv", { type: "text/csv" })] },
   });
+  await loadEveryLocation();
   await screen.findAllByText(new RegExp(`${n} location${n === 1 ? "" : "s"} added`));
 }
 
