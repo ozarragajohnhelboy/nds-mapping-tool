@@ -733,7 +733,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
   min-height: 58px;
   align-items: center;
   padding: 10px 11px;
-  border: 1px solid var(--border-strong);
+  /* Dashed like the pins upload zone, since it takes a dropped file too. */
+  border: 1px dashed var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-soft);
   color: var(--ink);
@@ -741,9 +742,10 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
   cursor: pointer;
   transition: transform 180ms var(--ease-out), border-color 180ms, background-color 180ms;
 }
-.route-file-button:hover:not(:disabled) { transform: translate3d(0, -1px, 0); border-color: var(--amber-500); background: var(--amber-100); }
+.route-file-button:hover:not(:disabled),
+.route-file-button.dragover { transform: translate3d(0, -1px, 0); border-color: var(--amber-500); background: var(--amber-100); }
 .route-file-button:disabled { cursor: progress; }
-.route-file-button.loaded { border-color: #79b79d; background: var(--green-soft); }
+.route-file-button.loaded { border-style: solid; border-color: #79b79d; background: var(--green-soft); }
 .route-file-icon { display: grid; width: 32px; height: 32px; place-items: center; border-radius: var(--radius-sm); background: var(--surface); color: var(--pine-700); }
 .route-file-copy { display: grid; min-width: 0; gap: 2px; }
 .route-file-copy strong { font-size: var(--fs-sm); }
@@ -2412,6 +2414,35 @@ textarea {
 .modal-title { color: var(--ink); font-size: 16px; font-weight: 800; letter-spacing: -0.02em; }
 .modal-message { margin-top: 8px; color: var(--ink-soft); font-size: var(--fs-md); line-height: 1.65; overflow-wrap: anywhere; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; }
+
+/* Which of a file's locations to load (DEV-368). One column: the heading, the
+   Range boxes and Select All stay where they are, the list under them scrolls,
+   and Load stays in reach at the foot however long the file is. Row
+   checkboxes and Select All line up down the left edge. */
+.modal.location-select { display: flex; width: min(520px, 100%); max-height: min(680px, calc(100vh - 48px)); flex-direction: column; padding: 0; overflow: hidden; }
+.location-select-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 16px 12px 20px; }
+.location-select-headings { min-width: 0; }
+.location-select-sub { margin-top: 3px; color: var(--ink-faint); font: var(--fs-xs) var(--mono); overflow-wrap: anywhere; }
+.location-select-close { width: 32px; height: 32px; margin-top: -4px; }
+.location-select-range { display: flex; align-items: center; gap: 9px; padding: 0 20px; color: var(--ink-soft); font-size: var(--fs-sm); font-weight: 700; }
+.location-select-range input { width: 76px; min-height: 34px; padding: 6px 8px; font: 600 var(--fs-md) var(--mono); text-align: center; }
+.location-select-range input[aria-invalid="true"] { border-color: var(--red); }
+/* A line kept for it either way, so the list does not jump when a message
+   comes and goes under the boxes. Its colours are .hint's and .hint-warn's. */
+.location-select-hint { min-height: 17px; margin-top: 6px; padding: 0 20px; }
+.location-select-all { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding: 8px 20px; border-block: 1px solid var(--border); background: var(--surface-soft); }
+.location-select-all label { display: inline-flex; align-items: center; gap: 9px; color: var(--ink); font-size: var(--fs-sm); font-weight: 700; cursor: pointer; }
+.location-select-count { color: var(--ink-faint); font: var(--fs-xs) var(--mono); white-space: nowrap; }
+.location-select-list { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 6px 10px; list-style: none; scrollbar-gutter: stable; }
+.location-select-row { display: grid; grid-template-columns: 15px 4ch minmax(0, 1fr); align-items: start; gap: 9px; padding: 6px 10px; border-radius: var(--radius-xs); cursor: pointer; }
+.location-select-row:hover { background: var(--surface-soft); }
+.location-select-row .layer-check { margin-top: 2px; }
+.location-select-num { color: var(--ink-faint); font: 600 var(--fs-xs)/19px var(--mono); text-align: right; }
+.location-select-text { display: grid; min-width: 0; gap: 1px; }
+.location-select-label { color: var(--ink); font-size: var(--fs-sm); font-weight: 600; line-height: 19px; overflow-wrap: anywhere; }
+.location-select-detail { color: var(--ink-faint); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.location-select-foot { display: flex; justify-content: center; gap: 9px; padding: 12px 20px; border-top: 1px solid var(--border); background: var(--surface-warm); }
+.location-select-load { min-width: 120px; }
 .toast-stack { position: fixed; z-index: 1100; right: 20px; bottom: 20px; display: flex; width: min(390px, calc(100vw - 40px)); flex-direction: column; gap: 9px; }
 .toast { display: flex; align-items: flex-start; gap: 10px; padding: 12px 13px; border: 1px solid rgba(255, 255, 255, 0.12); border-left: 3px solid var(--blue); border-radius: 12px; background: var(--pine-950); color: #edf6f3; box-shadow: var(--shadow-lg); font-size: var(--fs-sm); line-height: 1.55; animation: reveal-up 0.28s var(--ease-out) both; }
 .toast > svg { flex: 0 0 auto; margin-top: 1px; }

@@ -38,6 +38,7 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
 import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 /** Two regions that used to disagree about ATR naming: one that offered a
@@ -99,6 +100,7 @@ async function anAtrPinWithItsDetailsOpen(withCompany = false): Promise<HTMLElem
   fireEvent.change(input, {
     target: { files: [new File(["Location,Coordinates"], "sites.csv", { type: "text/csv" })] },
   });
+  await loadEveryLocation();
   await screen.findAllByText(/2 locations added/);
 
   await user.selectOptions(await studyTypeSelect(card(1)), "ATR");

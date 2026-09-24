@@ -207,6 +207,15 @@ async function importTwoPins(): Promise<void> {
   await openStudyFile();
 }
 
+/**
+ * Load every location of the list just uploaded. A location list stops to ask
+ * which of its locations to load before anything goes on the map (DEV-368);
+ * these tests want them all, which is what the picker opens on.
+ */
+async function loadEveryLocation(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: /^Load \(\d+\)$/ }));
+}
+
 beforeAll(() => {
   // jsdom implements neither usefully, and App reads both on mount.
   window.matchMedia = ((query: string) => ({
@@ -428,6 +437,12 @@ describe("importing a prepped location list", () => {
     });
   };
 
+  /** Upload it, and load every location in it once the picker asks. */
+  const importList = async (name?: string) => {
+    uploadCsv(name);
+    await loadEveryLocation();
+  };
+
   it("places every row and tags it with the Custom ID the file gave", async () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [
@@ -437,7 +452,7 @@ describe("importing a prepped location list", () => {
         prepped("5300 S Irving St", 39.618748, -105.030289),
       ],
     });
-    uploadCsv();
+    await importList();
 
     await screen.findAllByText(/3 locations added/);
     expect(pinNames()).toEqual([
@@ -459,7 +474,7 @@ describe("importing a prepped location list", () => {
         prepped("3600 W Berry Ave", 39.61685, -105.036116),
       ],
     });
-    uploadCsv("test coordinates.csv");
+    await importList("test coordinates.csv");
     await screen.findAllByText(/2 locations added/);
     // And the sidebar says what to do with it next.
     await screen.findByText(/Drag test coordinates\.csv onto My Places to keep it/);
@@ -485,7 +500,7 @@ describe("importing a prepped location list", () => {
         prepped("3600 W Berry Ave", 39.61685, -105.036116, "ABC-12346"),
       ],
     });
-    uploadCsv();
+    await importList();
     await screen.findAllByText(/2 locations added/);
     expect(pinNames()).toEqual(["TMC-001 ABC-12345", "TMC-002 ABC-12346"]);
 
@@ -523,7 +538,7 @@ describe("importing a prepped location list", () => {
         prepped("Degarmo Rd", 41.71, -73.79, "821017"),
       ],
     });
-    uploadCsv();
+    await importList();
     await screen.findAllByText(/3 locations added/);
     expect(pinNames()).toEqual([
       "TMC-001 821007",
@@ -554,7 +569,7 @@ describe("importing a prepped location list", () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [prepped("Creek Rd", 41.79, -73.93, "821007")],
     });
-    uploadCsv();
+    await importList();
     await screen.findAllByText(/1 location added/);
 
     await user.click(
@@ -574,7 +589,7 @@ describe("importing a prepped location list", () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [prepped("E. Mineral Ave / E. Kettle", 39.576794, -104.980516, "ABC-12352")],
     });
-    uploadCsv();
+    await importList();
 
     await screen.findAllByText(/1 location added/);
     // On the card as its address, without the old "Source:" (DEV-367).
@@ -587,7 +602,7 @@ describe("importing a prepped location list", () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [prepped("7900 S Broadway", 39.572946, -105.988335, "ABC-12351")],
     });
-    uploadCsv();
+    await importList();
 
     await screen.findAllByText(/1 location added/);
     expect(pinDrawer().querySelector(".coord-text")?.textContent).toBe(
@@ -599,7 +614,7 @@ describe("importing a prepped location list", () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [prepped("2200 W Ridge Road", 39.599578, -105.014023, "ABC-12348")],
     });
-    uploadCsv();
+    await importList();
 
     await screen.findAllByText(
       /1 location added\. 1 placed from the Coordinates column\. 1 tagged with their Custom ID\./,
@@ -2151,6 +2166,7 @@ describe("places", () => {
       fireEvent.change(input, {
         target: { files: [new File(["Location,Coordinates"], "prepped.csv", { type: "text/csv" })] },
       });
+      await loadEveryLocation();
       await screen.findAllByText(/1 location added/);
       expect(pinNames()).toEqual(["TMC-001 821007"]);
       openPlacesPanel();
@@ -2684,6 +2700,7 @@ describe("places", () => {
       fireEvent.change(input, {
         target: { files: [new File(["Location,Coordinates"], name, { type: "text/csv" })] },
       });
+      await loadEveryLocation();
       await screen.findAllByText(/2 locations added/);
     }
 

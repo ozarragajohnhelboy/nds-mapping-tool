@@ -43,6 +43,7 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, fetchMyPlaces, generateKmz, parseCsvFile } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
 import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 /** South Central was the one region with a red/green toggle; the swatches have
@@ -142,6 +143,7 @@ async function twoAtrPins(): Promise<HTMLElement> {
   fireEvent.change(input, {
     target: { files: [new File(["Location,Coordinates"], "sites.csv", { type: "text/csv" })] },
   });
+  await loadEveryLocation();
   await screen.findAllByText(/2 locations added/);
 
   await user.selectOptions(await studyTypeSelect(card(1)), "ATR");

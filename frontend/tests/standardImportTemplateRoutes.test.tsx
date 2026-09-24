@@ -37,6 +37,7 @@ vi.mock("../src/maps", () => ({ loadGoogleMaps: vi.fn(async () => {}) }));
 vi.mock("../src/components/MapCanvas", () => ({ MapCanvas: () => <div /> }));
 
 import { fetchConfig, parseRouteFile } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
 import { loadGoogleMaps } from "../src/maps";
 
 const TEMPLATE = "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#";
@@ -113,6 +114,7 @@ async function importRoutes(metadata: ImportMetadata | null, fileName = "newnan.
   fireEvent.change(routeInput(), {
     target: { files: [new File(["Region,Florida"], fileName)] },
   });
+  await loadEveryLocation();
   // Each end is geocoded and paced, so a route takes a few hundred ms.
   await screen.findAllByText(/1 route added, each with an ATR pin at its middle/, undefined, {
     timeout: 5000,

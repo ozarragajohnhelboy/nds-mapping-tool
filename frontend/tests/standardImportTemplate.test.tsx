@@ -41,6 +41,7 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
 
 /** constants.py's DEFAULT_FILENAME_TEMPLATE, as /api/config serves it. */
 const TEMPLATE = "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#";
@@ -123,6 +124,7 @@ async function dropList(
   fireEvent.change(input, {
     target: { files: [new File(["Region,Florida"], fileName, { type: "text/csv" })] },
   });
+  await loadEveryLocation();
   const count = response.rows.length;
   const file = fileName.replace(/\./g, "\\.");
   await screen.findByText(new RegExp(`${count} locations? added.*Drag ${file} onto My Places`));

@@ -36,6 +36,7 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
 
 /** What the backend serves as defaultFilenameTemplate — constants.py's
  *  DEFAULT_FILENAME_TEMPLATE, spelled out here so a change to the convention
@@ -96,6 +97,7 @@ async function importLocations(): Promise<void> {
   fireEvent.change(input, {
     target: { files: [new File(["Location,Coordinates"], "sites.csv", { type: "text/csv" })] },
   });
+  await loadEveryLocation();
   await screen.findAllByText(/1 location added/);
 }
 
