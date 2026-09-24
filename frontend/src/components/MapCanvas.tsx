@@ -11,6 +11,7 @@ import {
 } from "../ruler";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type { MeasuredRouteLine } from "../pricingDistance";
+import { ReferenceOverlayCache } from "../referenceOverlays";
 import type {
   IconShape,
   LatLon,
@@ -71,13 +72,18 @@ interface Props {
    */
   routes: MapRoute[];
   /**
-   * The national pricing map, drawn as a backdrop when it is switched on. Read
-   * only — every overlay it produces is unclickable and undraggable, sits below
-   * the user's own content, and is kept in its own refs so no sync, selection or
-   * export path can reach it.
+   * The national pricing map, drawn as a backdrop wherever the Layers panel has
+   * it switched on. Read only — every overlay it produces is unclickable and
+   * undraggable, sits below the user's own content, and is kept in its own refs
+   * so no sync, selection or export path can reach it.
    */
   referenceLayer: ReferenceLayer | null;
-  showReferenceLayer: boolean;
+  /**
+   * Which of its features are showing, by index into `referenceLayer.features`
+   * — the Layers panel's ticks, a folder or a single placemark at a time.
+   * Empty draws none of it.
+   */
+  referenceShown: ReadonlySet<number>;
   /**
    * Which parts of Google's basemap are showing — the Layers panel's state.
    *
@@ -895,7 +901,15 @@ type ReferenceOverlay = google.maps.Polygon | google.maps.Polyline | google.maps
 
 // Below every overlay the user owns. Google Maps stacks polygons and polylines
 // on this index, so a pricing tier can never cover a study area drawn over it.
-const REFERENCE_Z = -1000;
+//
+// Each feature sits one step above the one before it in the file, so the
+// tiers stack the way the file lists them however they are switched on. With
+// one shared index Google stacks by the order the shapes reach the map, and
+// the panel lets them arrive in any order — tick Tier 3, then Tier 1, and the
+// washes would blend the other way up from the file's own. The layer runs to a
+// couple of thousand features, so the last of them is still far below the 0
+// the user's own shapes start at.
+const REFERENCE_Z = -1_000_000;
 // Google Earth draws the pricing tiers as solid washes stacked several deep.
 // That works there because nothing else is on the map; here the user's own pins
 // and areas have to stay readable through them, so the fills are damped to this
@@ -922,9 +936,11 @@ function referenceLabel(name: string, onDark: boolean): google.maps.MarkerLabel 
   };
 }
 
-/** One feature -> the overlay that draws it, or null when it has no geometry. */
+/** One feature -> the overlay that draws it, or null when it has no geometry.
+ *  `index` is its place in the file, which is where it stacks (see REFERENCE_Z). */
 function buildReferenceOverlay(
   feature: ReferenceFeature,
+  index: number,
   onDark: boolean,
 ): ReferenceOverlay | null {
   const style = feature.style ?? {};
@@ -948,7 +964,7 @@ function buildReferenceOverlay(
       clickable: false,
       editable: false,
       draggable: false,
-      zIndex: REFERENCE_Z,
+      zIndex: REFERENCE_Z + index,
     });
   }
 
@@ -961,7 +977,7 @@ function buildReferenceOverlay(
       clickable: false,
       editable: false,
       draggable: false,
-      zIndex: REFERENCE_Z,
+      zIndex: REFERENCE_Z + index,
     });
   }
 
@@ -991,6 +1007,13 @@ function buildReferenceOverlay(
     // against itself — the user's pins are pushed above it by markerZ().
     zIndex: 1,
   });
+}
+
+/** Let one of the pricing map's points take a pointer, or make it inert again.
+ *  null, not undefined: setOptions ignores a key it is handed undefined for,
+ *  which would leave the pointer on a point that is inert again. */
+function armReferencePoint(marker: google.maps.Marker, live: boolean): void {
+  marker.setOptions({ clickable: live, cursor: live ? "context-menu" : null });
 }
 
 /** A corner dot on a trace in progress: white, ringed in the colour of whatever
@@ -1049,7 +1072,7 @@ export function MapCanvas({
   iconShapes,
   routes,
   referenceLayer,
-  showReferenceLayer,
+  referenceShown,
   layers,
   onReferencePointContextMenu,
   defaultOtherKey,
@@ -1139,12 +1162,6 @@ export function MapCanvas({
   // untouched route from its reference alone — the same bargain syncPaths makes,
   // and for the same reason: dragging one dot runs this pass every frame.
   const syncedRoutesRef = useRef(new Map<string, MapRoute>());
-  // The national pricing map's overlays. Built once from the fetched layer and
-  // then only shown or hidden: it runs to a few hundred thousand vertices, and
-  // rebuilding that on every toggle is the difference between an instant switch
-  // and a visible stall. Kept apart from every other ref above so the sync,
-  // selection and delete paths cannot see it — the layer is a backdrop, and the
-  // only thing that ever happens to it is setMap(map) or setMap(null).
   // Google's traffic / transit / bicycling overlays, once each is first asked
   // for. Kept across a toggle rather than rebuilt, the same bargain the pricing
   // map makes.
@@ -1153,14 +1170,30 @@ export function MapCanvas({
     transit?: google.maps.TransitLayer;
     bicycling?: google.maps.BicyclingLayer;
   }>({});
-  const referenceOverlaysRef = useRef<ReferenceOverlay[]>([]);
-  const referenceKeyRef = useRef<string>("");
-  // Just the layer's named points, out of the overlays above — the only part of
+  // Just the layer's named points, out of the overlays below — the only part of
   // the backdrop that is ever made clickable, and then only to be measured
-  // against. A second list rather than a filter at use time: this is walked
-  // every time the pick changes, over a layer that runs to sixteen hundred
-  // shapes to find the three hundred markers among them.
-  const referencePointsRef = useRef<google.maps.Marker[]>([]);
+  // against. A set of their own rather than a filter at use time: it is walked
+  // every time a tool is armed or put away, over a layer that runs to some two
+  // thousand shapes to find the few hundred markers among them. Filled as the
+  // points are built, and emptied as they are thrown away.
+  const referencePointsRef = useRef(new Set<google.maps.Marker>());
+  // The national pricing map's overlays, feature by feature. Each is built the
+  // first time the Layers panel shows it and then only shown or hidden: the
+  // layer runs to a few hundred thousand vertices, and rebuilding any of that
+  // on a toggle is the difference between an instant switch and a visible
+  // stall — and a hub shown again would be a second hub. Kept apart from every
+  // other ref above so the sync, selection and delete paths cannot see it —
+  // the layer is a backdrop, and the only thing that ever happens to it is
+  // setMap(map) or setMap(null). See referenceOverlays.ts.
+  const referenceOverlaysRef = useRef(
+    new ReferenceOverlayCache<google.maps.Map, ReferenceOverlay, ReferenceFeature>((overlay) => {
+      // The points carry listeners, so they come off with them — everything
+      // else in the layer is listener-free geometry.
+      google.maps.event.clearInstanceListeners(overlay);
+      overlay.setMap(null);
+      if (overlay instanceof google.maps.Marker) referencePointsRef.current.delete(overlay);
+    }),
+  );
   // Bumped when a picked marker's red border finishes tracing, to run the sync
   // pass that puts it on. See the effect that fills the highlight cache.
   const [highlightTick, setHighlightTick] = useState(0);
@@ -1873,70 +1906,64 @@ export function MapCanvas({
   }, [polygons, mapsStatus]);
 
   /**
-   * Draw (or put away) the national pricing map.
+   * Draw exactly the parts of the national pricing map the Layers panel has
+   * ticked, and put away the rest.
    *
-   * Building runs once per file: the layer is well over a thousand shapes, so
-   * the overlays are kept alive across a toggle and only attached to or detached
-   * from the map. `updatedAt` is the file's mtime, which is what makes a
-   * dropped-in replacement rebuild and nothing else does.
+   * A feature is built the first time it is shown and kept after that — only
+   * ever attached to the map or detached from it — so a hub hidden and shown
+   * again is the same hub, a reading measured to it stands untouched throughout,
+   * and a folder of five hundred county lines costs its build once. `updatedAt`
+   * is the file's mtime, which is what makes a dropped-in replacement rebuild
+   * and nothing else does. See referenceOverlays.ts.
    *
    * Nothing here touches the pins, the areas, the paths or the cameras — this
    * effect only ever reads `referenceLayer` and writes `referenceOverlaysRef`,
-   * which is the whole reason turning the layer on cannot disturb the map the
-   * user is working on.
+   * which is the whole reason switching the layer cannot disturb the map the
+   * user is working on, nor move it: the camera is never asked to.
    */
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     const key = referenceLayer ? `${referenceLayer.fileName}@${referenceLayer.updatedAt}` : "";
-    if (key !== referenceKeyRef.current) {
-      referenceOverlaysRef.current.forEach((overlay) => {
-        google.maps.event.clearInstanceListeners(overlay);
-        overlay.setMap(null);
-      });
-      const points: google.maps.Marker[] = [];
-      referenceOverlaysRef.current = referenceLayer
-        ? referenceLayer.features
-            .map((feature) => {
-              const overlay = buildReferenceOverlay(feature, labelOnDark(mapTheme, mapView));
-              // Bound as the layer is built, and left bound: the marker only
-              // ever *receives* a pointer while it is clickable, which the
-              // effect below turns on and off. The handlers read refs so
-              // listeners attached once still call the current callbacks.
-              if (feature.kind === "point" && overlay instanceof google.maps.Marker) {
-                const [lon, lat] = feature.at;
-                const name = feature.name ?? "";
-                overlay.addListener("rightclick", (event: google.maps.MapMouseEvent) => {
-                  const cursor = event.domEvent as MouseEvent | undefined;
-                  referenceMenuRef.current(
-                    { name, lat, lon },
-                    { x: cursor?.clientX ?? 0, y: cursor?.clientY ?? 0 },
-                  );
-                });
-                // A hub has to be clickable for its right-click to arrive, and
-                // a clickable marker swallows the left-click that would have
-                // reached the map. Handing that click on to the same place the
-                // ground would have sent it keeps a hub behaving exactly like
-                // the backdrop it is drawn on — click one, and the selection
-                // drops, as it would anywhere else out there.
-                overlay.addListener("click", () => selectionClearRef.current());
-                points.push(overlay);
-              }
-              return overlay;
-            })
-            .filter((overlay): overlay is ReferenceOverlay => overlay !== null)
-        : [];
-      referencePointsRef.current = points;
-      referenceKeyRef.current = key;
-    }
-
-    const target = showReferenceLayer ? map : null;
-    referenceOverlaysRef.current.forEach((overlay) => {
-      if (overlay.getMap() !== target) overlay.setMap(target);
-    });
+    const onDark = labelOnDark(mapTheme, mapView);
+    referenceOverlaysRef.current.sync(
+      key,
+      referenceLayer?.features ?? [],
+      referenceShown,
+      map,
+      (feature, index) => {
+        const overlay = buildReferenceOverlay(feature, index, onDark);
+        // Bound as the point is built, and left bound: the marker only ever
+        // *receives* a pointer while it is clickable, which the effect below
+        // turns on and off — and sets here for a point that arrives while a
+        // tool is armed. The handlers read refs so listeners attached once
+        // still call the current callbacks.
+        if (feature.kind === "point" && overlay instanceof google.maps.Marker) {
+          const [lon, lat] = feature.at;
+          const name = feature.name ?? "";
+          overlay.addListener("rightclick", (event: google.maps.MapMouseEvent) => {
+            const cursor = event.domEvent as MouseEvent | undefined;
+            referenceMenuRef.current(
+              { name, lat, lon },
+              { x: cursor?.clientX ?? 0, y: cursor?.clientY ?? 0 },
+            );
+          });
+          // A hub has to be clickable for its right-click to arrive, and a
+          // clickable marker swallows the left-click that would have reached
+          // the map. Handing that click on to the same place the ground would
+          // have sent it keeps a hub behaving exactly like the backdrop it is
+          // drawn on — click one, and the selection drops, as it would
+          // anywhere else out there.
+          overlay.addListener("click", () => selectionClearRef.current());
+          referencePointsRef.current.add(overlay);
+          armReferencePoint(overlay, !anyClickMode);
+        }
+        return overlay;
+      },
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [referenceLayer, showReferenceLayer, mapsStatus]);
+  }, [referenceLayer, referenceShown, mapsStatus]);
 
   /**
    * Let the pricing map's named points take a pointer — but never while a tool
@@ -1957,29 +1984,24 @@ export function MapCanvas({
    * has no bearing on it any more.
    */
   useEffect(() => {
-    const live = showReferenceLayer && !anyClickMode;
-    referencePointsRef.current.forEach((marker) => {
-      // null, not undefined: setOptions ignores a key it is handed undefined
-      // for, which would leave the pointer on a point that is inert again.
-      marker.setOptions({ clickable: live, cursor: live ? "context-menu" : null });
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showReferenceLayer, anyClickMode, referenceLayer, mapsStatus]);
+    // Every point built so far, showing or not: a hidden one is off the map,
+    // where no pointer reaches it, and comes back on already right.
+    referencePointsRef.current.forEach((marker) => armReferencePoint(marker, !anyClickMode));
+  }, [anyClickMode, referenceLayer, mapsStatus]);
 
   // The layer's names are themed off the basemap like the pins' are, so a theme
-  // or view change has to repaint them. Only the markers carry text.
+  // or view change has to repaint them. Only the markers carry text, and every
+  // one built is repainted, showing or not — a hidden hub has to come back
+  // wearing the map it comes back onto.
   useEffect(() => {
-    if (!showReferenceLayer) return;
     const onDark = labelOnDark(mapTheme, mapView);
-    referenceOverlaysRef.current.forEach((overlay) => {
-      if (!(overlay instanceof google.maps.Marker)) return;
-      const label = overlay.getLabel();
+    referencePointsRef.current.forEach((marker) => {
+      const label = marker.getLabel();
       if (label && typeof label !== "string") {
-        overlay.setLabel(referenceLabel(label.text ?? "", onDark));
+        marker.setLabel(referenceLabel(label.text ?? "", onDark));
       }
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapTheme, mapView, showReferenceLayer, referenceLayer, mapsStatus]);
+  }, [mapTheme, mapView, referenceLayer, mapsStatus]);
 
   /**
    * Frame areas, paths, cameras and icons when they arrive with no pins to
@@ -3386,13 +3408,9 @@ export function MapCanvas({
       google.maps.event.clearInstanceListeners(dot);
       dot.setMap(null);
     });
-    referenceOverlaysRef.current.forEach((overlay) => {
-      // The layer's points carry a click listener now, so it comes off with
-      // them — everything else in here is still listener-free geometry.
-      google.maps.event.clearInstanceListeners(overlay);
-      overlay.setMap(null);
-    });
-    referencePointsRef.current = [];
+    // Listeners and all — see the cache's dispose, where referenceOverlaysRef
+    // is made.
+    referenceOverlaysRef.current.clear();
     draftLineRef.current?.setMap(null);
     draftDotsRef.current.forEach((dot) => dot.setMap(null));
     clearRulerOverlays();

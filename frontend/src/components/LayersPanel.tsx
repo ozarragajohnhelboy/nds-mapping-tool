@@ -189,6 +189,11 @@ interface RowProps {
  */
 const NODE_MIME = "application/x-layer-node";
 
+/** Whether a row opens: it has rows beneath it, or will have once they arrive
+ *  (`expandable`). */
+const isGroup = (node: LayerNode): boolean =>
+  (node.children?.length ?? 0) > 0 || node.expandable === true;
+
 /** A child's props, from what its parent knows. */
 function rowPropsFor(
   node: LayerNode,
@@ -196,7 +201,7 @@ function rowPropsFor(
   branch: NonNullable<RowProps["branch"]>,
   handlers: RowHandlers,
 ): RowProps {
-  const group = (node.children?.length ?? 0) > 0;
+  const group = isGroup(node);
   return {
     node,
     depth,
@@ -396,7 +401,7 @@ const LayerRow = memo(function LayerRowBody({
   handlers,
 }: RowProps): JSX.Element {
   const children = node.children ?? [];
-  const group = children.length > 0;
+  const group = isGroup(node);
   // Whether a droppable row currently has something over it. Per row, and only
   // ever true on the row under the pointer, so the panel shows exactly one
   // place the file would land.
@@ -478,7 +483,7 @@ const LayerRow = memo(function LayerRowBody({
   );
 
   return (
-    <li className="layer-item">
+    <li className={`layer-item ${node.wrapNames ? "wraps-names" : ""}`}>
       <div
         ref={rowRef}
         className={`layer-row ${check === "off" ? "is-off" : ""} ${
@@ -663,7 +668,16 @@ const LayerRow = memo(function LayerRowBody({
         )}
       </div>
 
-      {group && expanded && branch && (
+      {/* Under the row and ahead of its branch, open or shut: the one place
+          the row can say it is loading, or could not be. Indented past the
+          row's triangle and box, so it reads as the row's own. */}
+      {node.status && (
+        <div className="layer-status" style={{ "--layer-depth": depth } as CSSProperties}>
+          {node.status}
+        </div>
+      )}
+
+      {group && expanded && branch && children.length > 0 && (
         <ul className="layer-children">
           {children.map((child) => (
             <LayerRow key={child.id} {...rowPropsFor(child, depth + 1, branch, handlers)} />

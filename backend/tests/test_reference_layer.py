@@ -117,6 +117,95 @@ def test_parses_every_geometry_with_its_folder(layer_dir):
     assert all(f["folder"] == ["Test Pricing Map", "SOUTHEAST", "Tiers"] for f in payload["features"])
 
 
+def test_each_feature_carries_its_folders_numbers_and_its_placemark(layer_dir):
+    """What the Layers panel's tree is keyed on (DEV-369): names repeat, numbers do not."""
+    write_kmz(layer_dir / "pricing.kmz")
+    features = parse_layer(layer_dir / "pricing.kmz")["features"]
+
+    # One number per folder, in step with the names, in document order.
+    assert all(f["folderIds"] == [0, 1, 2] for f in features)
+    # One placemark each, numbered through the file.
+    assert [f["placemark"] for f in features] == [0, 1, 2]
+
+
+# The quirks of the real map the tree has to survive: two sibling folders with
+# one name, a city drawn as a MultiGeometry of two polygons, a nameless folder
+# that is no row of its own, and folders and placemarks interleaved.
+TREE_KML = """<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document>
+  <name>Tree.kmz</name>
+  <Folder>
+    <name>NORTHEAST</name>
+    <Placemark><name>Hub</name><Point><coordinates>-71,42,0</coordinates></Point></Placemark>
+    <Folder>
+      <name>Private Tier Map</name>
+      <Placemark><name>Sterling</name><Point><coordinates>-77,39,0</coordinates></Point></Placemark>
+    </Folder>
+    <Folder>
+      <name>Private Tier Map</name>
+      <Placemark><name>Lowell</name><Point><coordinates>-71.3,42.6,0</coordinates></Point></Placemark>
+    </Folder>
+    <Folder>
+      <Placemark>
+        <name>Adelanto</name>
+        <MultiGeometry>
+          <Polygon><outerBoundaryIs><LinearRing><coordinates>
+            -117.4,34.5,0 -117.5,34.6,0 -117.6,34.5,0 -117.4,34.5,0
+          </coordinates></LinearRing></outerBoundaryIs></Polygon>
+          <Polygon><outerBoundaryIs><LinearRing><coordinates>
+            -117.3,34.5,0 -117.35,34.55,0 -117.38,34.5,0 -117.3,34.5,0
+          </coordinates></LinearRing></outerBoundaryIs></Polygon>
+        </MultiGeometry>
+      </Placemark>
+    </Folder>
+    <Placemark><name>Boston</name><Point><coordinates>-71.06,42.36,0</coordinates></Point></Placemark>
+  </Folder>
+</Document>
+</kml>
+"""
+
+
+def test_sibling_folders_of_one_name_keep_their_own_numbers(layer_dir):
+    write_kmz(layer_dir / "pricing.kmz", TREE_KML)
+    features = {f["name"]: f for f in parse_layer(layer_dir / "pricing.kmz")["features"] if f["kind"] == "point"}
+
+    sterling, lowell = features["Sterling"], features["Lowell"]
+    assert sterling["folder"] == lowell["folder"] == ["Tree.kmz", "NORTHEAST", "Private Tier Map"]
+    assert sterling["folderIds"] != lowell["folderIds"]
+    assert sterling["folderIds"][:2] == lowell["folderIds"][:2]
+
+
+def test_a_multigeometry_placemark_is_one_placemark(layer_dir):
+    write_kmz(layer_dir / "pricing.kmz", TREE_KML)
+    features = parse_layer(layer_dir / "pricing.kmz")["features"]
+
+    adelanto = [f for f in features if f.get("name") == "Adelanto"]
+    assert [f["kind"] for f in adelanto] == ["polygon", "polygon"]
+    assert adelanto[0]["placemark"] == adelanto[1]["placemark"]
+    # Everything else is a placemark of its own.
+    numbers = [f["placemark"] for f in features]
+    assert len(set(numbers)) == len(features) - 1
+
+
+def test_a_nameless_folder_is_no_folder_of_its_own(layer_dir):
+    write_kmz(layer_dir / "pricing.kmz", TREE_KML)
+    features = parse_layer(layer_dir / "pricing.kmz")["features"]
+
+    adelanto = next(f for f in features if f.get("name") == "Adelanto")
+    hub = next(f for f in features if f.get("name") == "Hub")
+    assert adelanto["folder"] == hub["folder"] == ["Tree.kmz", "NORTHEAST"]
+    assert adelanto["folderIds"] == hub["folderIds"]
+
+
+def test_features_arrive_in_document_order(layer_dir):
+    """Folders and placemarks interleaved, the order Google Earth lists them in."""
+    write_kmz(layer_dir / "pricing.kmz", TREE_KML)
+    names = [f["name"] for f in parse_layer(layer_dir / "pricing.kmz")["features"]]
+
+    assert names == ["Hub", "Sterling", "Lowell", "Adelanto", "Adelanto", "Boston"]
+
+
 def test_stylemap_resolves_to_its_normal_style(layer_dir):
     """Placemarks point at a StyleMap, so the 'normal' half is the real style."""
     write_kmz(layer_dir / "pricing.kmz")
