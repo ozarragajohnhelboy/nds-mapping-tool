@@ -133,4 +133,76 @@ async function recordSignIn(user) {
   }
 }
 
-module.exports = { isEnabled, verifyExternalUser, recordSignIn, getPool };
+/** How much of the stored username must already be typed before we name them. */
+const CLOSE_COVERAGE = 0.6;
+/** Ignore the first few letters. A short username still matches once it is complete. */
+const CLOSE_MIN_TYPED = 4;
+
+function likePrefix(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[\\%_]/g, (ch) => `\\${ch}`);
+}
+
+/**
+ * The one external account this typing is clearly finishing, or null.
+ *
+ * Not a per-letter hint. The typed text must be a prefix of exactly one
+ * username, and it must already cover most of that username (or be the
+ * whole thing). Two close rows, or a short prefix, stay silent.
+ */
+function pickCloseExternalAccount(typed, rows) {
+  const prefix = String(typed || "").trim().toLowerCase();
+  if (!prefix) return null;
+  const matches = (rows || []).filter((row) => String(row.username || "").startsWith(prefix));
+  if (matches.length !== 1) return null;
+  const username = String(matches[0].username);
+  const complete = prefix === username;
+  if (!complete && prefix.length < CLOSE_MIN_TYPED) return null;
+  if (prefix.length / username.length < CLOSE_COVERAGE) return null;
+  return {
+    username,
+    name: matches[0].display_name || matches[0].name || username,
+  };
+}
+
+/**
+ * Look up a close external username for the "Is this you?" prompt.
+ * Display name only — never the password hash, and never an AD identity.
+ *
+ * Returns { status: "ok", match } or { status: "unavailable", match: null }.
+ * match is null when nothing is close enough to name.
+ */
+async function suggestExternalUser(typed) {
+  const prefix = String(typed || "").trim().toLowerCase();
+  if (!prefix) return { status: "ok", match: null };
+  const db = getPool();
+  if (!db) return { status: "unavailable", match: null };
+
+  try {
+    const result = await db.query(
+      `SELECT username, display_name
+         FROM app_users
+        WHERE source = 'external'
+          AND password_hash IS NOT NULL
+          AND username LIKE $1 ESCAPE '\\'
+        ORDER BY length(username)
+        LIMIT 2`,
+      [`${likePrefix(prefix)}%`]
+    );
+    return { status: "ok", match: pickCloseExternalAccount(prefix, result.rows) };
+  } catch (err) {
+    console.error("[users] suggest failed:", err.message);
+    return { status: "unavailable", match: null };
+  }
+}
+
+module.exports = {
+  isEnabled,
+  verifyExternalUser,
+  recordSignIn,
+  suggestExternalUser,
+  pickCloseExternalAccount,
+  getPool,
+};

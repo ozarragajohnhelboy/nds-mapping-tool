@@ -18,6 +18,10 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}", "tests/**/*.test.{ts,tsx}"],
+    // My Places autosave waits 2s, and several App tests wait for that write.
+    // The default 5s cap is used up by setup once the runner is busy, which is
+    // how coverage on the GitHub runner reports a timeout instead of a result.
+    testTimeout: 15_000,
     coverage: {
       provider: "v8",
       reporter: ["text", "cobertura"],

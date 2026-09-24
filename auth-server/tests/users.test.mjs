@@ -229,3 +229,77 @@ describe("recordSignIn", () => {
     ).resolves.toBeUndefined();
   });
 });
+
+describe("pickCloseExternalAccount", () => {
+  const john = { username: "acme.jsmith", display_name: "John Smith" };
+  const jane = { username: "acme.jones", display_name: "Jane Jones" };
+
+  it("names the account once the typed prefix covers most of one username", () => {
+    const { pickCloseExternalAccount } = loadUsers();
+    expect(pickCloseExternalAccount("acme.jsm", [john])).toEqual({
+      username: "acme.jsmith",
+      name: "John Smith",
+    });
+  });
+
+  it("names the account at about 60 percent of one username", () => {
+    const { pickCloseExternalAccount } = loadUsers();
+    // acme.jsmith is 11 characters; 7 typed is just over 60 percent.
+    expect(pickCloseExternalAccount("acme.js", [john])).toEqual({
+      username: "acme.jsmith",
+      name: "John Smith",
+    });
+  });
+
+  it("stays silent on the first letters", () => {
+    const { pickCloseExternalAccount } = loadUsers();
+    expect(pickCloseExternalAccount("a", [john])).toBeNull();
+    expect(pickCloseExternalAccount("acme", [john])).toBeNull();
+    expect(pickCloseExternalAccount("acme.j", [john])).toBeNull();
+  });
+
+  it("stays silent when two usernames are still both possible", () => {
+    const { pickCloseExternalAccount } = loadUsers();
+    expect(pickCloseExternalAccount("acme.", [john, jane])).toBeNull();
+  });
+
+  it("names a short username only when it is complete", () => {
+    const { pickCloseExternalAccount } = loadUsers();
+    const bob = { username: "bob", display_name: "Bob" };
+    expect(pickCloseExternalAccount("bo", [bob])).toBeNull();
+    expect(pickCloseExternalAccount("bob", [bob])).toEqual({ username: "bob", name: "Bob" });
+  });
+});
+
+describe("suggestExternalUser", () => {
+  it("returns the close display name from app_users", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({
+      rows: [{ username: "acme.jsmith", display_name: "John Smith" }],
+    });
+    await expect(users.suggestExternalUser("acme.jsm")).resolves.toEqual({
+      status: "ok",
+      match: { username: "acme.jsmith", name: "John Smith" },
+    });
+    const [sql, params] = query.mock.calls[0];
+    expect(sql).toContain("source = 'external'");
+    expect(sql).not.toContain("password_hash,");
+    expect(params).toEqual(["acme.jsm%"]);
+  });
+
+  it("returns no match for an early prefix even if a row exists", async () => {
+    const users = loadUsers();
+    query.mockResolvedValue({
+      rows: [{ username: "acme.jsmith", display_name: "John Smith" }],
+    });
+    await expect(users.suggestExternalUser("ac")).resolves.toEqual({ status: "ok", match: null });
+  });
+
+  it("returns no match when the database is not configured", async () => {
+    const users = loadUsers({ databaseUrl: null });
+    await expect(users.suggestExternalUser("acme.jsm")).resolves.toEqual({
+      status: "unavailable",
+      match: null,
+    });
+  });
+});

@@ -70,9 +70,11 @@ ldap.createClient = () => {
 // ── users.js double ───────────────────────────────────────────────────────────
 const verifyExternalUser = vi.fn();
 const recordSignIn = vi.fn();
+const suggestExternalUser = vi.fn();
 const isEnabled = vi.fn(() => true);
 users.verifyExternalUser = verifyExternalUser;
 users.recordSignIn = recordSignIn;
+users.suggestExternalUser = suggestExternalUser;
 users.isEnabled = isEnabled;
 
 /** An AD search entry in the shape lookupAdUser() expects. */
@@ -101,6 +103,7 @@ beforeEach(() => {
   ldapScript.searchError = null;
   verifyExternalUser.mockReset().mockResolvedValue({ status: "invalid" });
   recordSignIn.mockReset().mockResolvedValue(undefined);
+  suggestExternalUser.mockReset().mockResolvedValue({ status: "ok", match: null });
   isEnabled.mockReset().mockReturnValue(true);
 });
 
@@ -124,10 +127,41 @@ describe("GET /api/auth/mode", () => {
     expect(res.body).toMatchObject({ network: "external", ntlm: false, clientIp: "8.8.8.8" });
   });
 
+  it("does not treat the HTTPS reverse proxy as an internal client", async () => {
+    const res = await request(app)
+      .get("/api/auth/mode")
+      .set("X-Real-IP", "192.168.0.1")
+      .set("X-Forwarded-For", "8.8.8.8");
+    expect(res.body).toMatchObject({ network: "external", ntlm: false, clientIp: "8.8.8.8" });
+  });
+
+  it("fails closed to external when only the reverse-proxy address is visible", async () => {
+    const res = await request(app).get("/api/auth/mode").set("X-Real-IP", "192.168.0.1");
+    expect(res.body).toMatchObject({ network: "external", ntlm: false, clientIp: "" });
+  });
+
   it("reports whether external accounts are configured", async () => {
     isEnabled.mockReturnValue(false);
     const res = await request(app).get("/api/auth/mode").set("X-Real-IP", "8.8.8.8");
     expect(res.body.externalAccounts).toBe(false);
+  });
+});
+
+describe("GET /api/auth/suggest", () => {
+  it("returns a close external display name and nothing else", async () => {
+    suggestExternalUser.mockResolvedValue({
+      status: "ok",
+      match: { username: "acme.jsmith", name: "John Smith" },
+    });
+    const res = await request(app).get("/api/auth/suggest").query({ q: "acme.jsm" });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ match: { username: "acme.jsmith", name: "John Smith" } });
+    expect(suggestExternalUser).toHaveBeenCalledWith("acme.jsm");
+  });
+
+  it("returns no match when the typing is not close enough", async () => {
+    const res = await request(app).get("/api/auth/suggest").query({ q: "ac" });
+    expect(res.body).toEqual({ match: null });
   });
 });
 
@@ -180,6 +214,14 @@ describe("POST /api/auth/login/ad", () => {
       .send({ username: "nds-26013", password: "pw" });
     expect(res.status).toBe(403);
     expect(res.body.error).toMatch(/NDS network/i);
+  });
+
+  it("rejects the HTTPS reverse proxy itself so AD bind is not reachable from the internet", async () => {
+    const res = await request(app)
+      .post("/api/auth/login/ad")
+      .set("X-Real-IP", "192.168.0.1")
+      .send({ username: "nds-26013", password: "pw" });
+    expect(res.status).toBe(403);
   });
 
   it("requires both fields for intranet clients", async () => {
@@ -304,8 +346,21 @@ describe("POST /api/auth/refresh", () => {
 });
 
 describe("GET /api/auth/ntlm", () => {
-  it("challenges a client that sent no NTLM header", async () => {
+  it("refuses the handshake for a client outside the NDS network", async () => {
+    const res = await request(app).get("/api/auth/ntlm").set("X-Real-IP", "8.8.8.8");
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/NDS network/i);
+    expect(res.headers["www-authenticate"]).toBeUndefined();
+  });
+
+  it("refuses the handshake when the only address is a proxy hop", async () => {
     const res = await request(app).get("/api/auth/ntlm");
+    expect(res.status).toBe(403);
+  });
+
+  it("challenges an intranet client that sent no NTLM header", async () => {
+    const res = await request(app).get("/api/auth/ntlm").set("X-Real-IP", "10.1.2.3");
     expect(res.status).toBe(401);
+    expect(res.headers["www-authenticate"]).toMatch(/NTLM/i);
   });
 });

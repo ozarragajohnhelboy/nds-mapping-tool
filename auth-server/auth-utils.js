@@ -94,10 +94,46 @@ function normalizeIpv4(address) {
   return text;
 }
 
-/** The address nginx forwarded (X-Real-IP), falling back to the socket peer. */
+/**
+ * Hops that terminate TLS or publish Docker ports — never a browser.
+ * Forwarded headers are read only when the TCP peer is one of these.
+ * A direct client cannot supply X-Real-IP or X-Forwarded-For and be believed.
+ * An address we cannot unwrap is treated as unknown (the caller then
+ * classifies the client as external — fail closed).
+ */
+const TRUSTED_PROXY_HOP_CIDRS = "192.168.0.1/32,127.0.0.1/32,172.16.0.0/12";
+
+function forwardedForHops(header) {
+  return String(header || "")
+    .split(",")
+    .map((part) => normalizeIpv4(part.trim()))
+    .filter(Boolean);
+}
+
+/**
+ * The browser address.
+ *
+ * The socket peer is the source of truth. X-Real-IP and X-Forwarded-For are
+ * a proxy's report, so they are read only when that peer is a trusted hop.
+ * A direct client who sends those headers is still identified by the socket.
+ */
 function clientIpFromRequest(req) {
-  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
-  return normalizeIpv4(req.headers["x-real-ip"] || forwarded || req.socket?.remoteAddress || "");
+  const trustedHops = parseCidrList(TRUSTED_PROXY_HOP_CIDRS);
+  const socket = normalizeIpv4(req.socket?.remoteAddress || "");
+  if (!socket || !isInternalClient(socket, trustedHops)) return socket;
+
+  const realIp = normalizeIpv4(req.headers["x-real-ip"] || "");
+  const hops = forwardedForHops(req.headers["x-forwarded-for"]);
+  const candidates = [];
+  if (realIp) candidates.push(realIp);
+  // Right-to-left: nginx $proxy_add_x_forwarded_for appends, so the rightmost
+  // non-proxy hop is the address the trusted proxy actually saw.
+  for (let i = hops.length - 1; i >= 0; i -= 1) candidates.push(hops[i]);
+
+  for (const address of candidates) {
+    if (!isInternalClient(address, trustedHops)) return address;
+  }
+  return "";
 }
 
 function ipv4ToInt(address) {

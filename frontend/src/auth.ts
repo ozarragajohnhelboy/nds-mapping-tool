@@ -19,6 +19,7 @@ import type { AuthUser } from "./types";
 /** nginx proxies /auth/ to the auth-server container. */
 const AUTH_BASE = "/auth";
 const TOKEN_KEY = "mappingTool_jwt";
+const LAST_EXTERNAL_KEY = "mappingTool_lastExternal";
 
 /** Renew once less than this remains before expiry (active users stay in). */
 const REFRESH_LEAD_MS = 60 * 60 * 1000;
@@ -50,7 +51,23 @@ export function clearToken(): void {
   sessionStorage.removeItem(TOKEN_KEY);
 }
 
-function decodeJwtPayload(token: string): { exp?: number } | null {
+/** External partner sessions are `app_users`. Anything else is a staff Windows session. */
+export function sessionSource(): "internal" | "external" {
+  const token = getToken();
+  const payload = token ? decodeJwtPayload(token) : null;
+  return payload?.source === "external" ? "external" : "internal";
+}
+
+/** Drop the session. Internal stays on a logged-out page; external returns to the partner form. */
+export function logout(): void {
+  const source = sessionSource();
+  clearToken();
+  window.dispatchEvent(new CustomEvent(AUTH_LOGOUT_EVENT, { detail: { source } }));
+}
+
+export const AUTH_LOGOUT_EVENT = "mapping-tool-auth-logout";
+
+function decodeJwtPayload(token: string): { exp?: number; source?: string } | null {
   try {
     const part = token.split(".")[1];
     if (!part) return null;
@@ -219,6 +236,13 @@ export async function loginWithPassword(
       const data = await response.json();
       if (data?.token) {
         setToken(data.token);
+        const account = data.user;
+        if (typeof account?.username === "string") {
+          rememberExternalAccount({
+            username: account.username,
+            name: typeof account.name === "string" && account.name !== "" ? account.name : account.username,
+          });
+        }
         return { user: data.user, invalidCredentials: false };
       }
     }
@@ -257,6 +281,57 @@ export async function loginWithAdPassword(
     return { user: null, invalidCredentials: false, error: await readError(response) };
   } catch (err) {
     return { user: null, invalidCredentials: false, error: describeNetworkError(err) };
+  }
+}
+
+export interface ExternalMatch {
+  username: string;
+  name: string;
+}
+
+/** Last partner on this browser. Name only — never the password. */
+export function rememberExternalAccount(account: ExternalMatch): void {
+  localStorage.setItem(
+    LAST_EXTERNAL_KEY,
+    JSON.stringify({ username: account.username, name: account.name }),
+  );
+}
+
+export function readRememberedExternal(): ExternalMatch | null {
+  try {
+    const raw = localStorage.getItem(LAST_EXTERNAL_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ExternalMatch>;
+    if (typeof parsed.username !== "string" || parsed.username === "") return null;
+    const name = typeof parsed.name === "string" && parsed.name !== "" ? parsed.name : parsed.username;
+    return { username: parsed.username, name };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Close `app_users` username for the partner "Is this you?" prompt.
+ * Null when the typing is still early, ambiguous, or the lookup failed.
+ * Display name only — this never checks Active Directory.
+ */
+export async function suggestExternalAccount(typed: string): Promise<ExternalMatch | null> {
+  const q = typed.trim();
+  if (!q) return null;
+  try {
+    const response = await fetch(
+      `${AUTH_BASE}/api/auth/suggest?q=${encodeURIComponent(q)}`,
+      { signal: authSignal() },
+    );
+    if (!response.ok) return null;
+    const data = await response.json();
+    const match = data?.match;
+    if (typeof match?.username === "string" && typeof match?.name === "string") {
+      return { username: match.username, name: match.name };
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 

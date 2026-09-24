@@ -212,20 +212,57 @@ describe("normalizeIpv4", () => {
 describe("clientIpFromRequest", () => {
   const req = (headers, remoteAddress) => ({ headers, socket: { remoteAddress } });
 
-  it("prefers X-Real-IP", () => {
+  it("ignores forwarded headers when the socket peer is not a trusted proxy", () => {
     expect(
-      clientIpFromRequest(req({ "x-real-ip": "10.1.2.3", "x-forwarded-for": "9.9.9.9" }, "8.8.8.8")),
+      clientIpFromRequest(req({ "x-real-ip": "10.1.2.3", "x-forwarded-for": "10.0.0.5" }, "8.8.8.8")),
+    ).toBe("8.8.8.8");
+  });
+
+  it("reads X-Real-IP only after the socket peer is a trusted proxy", () => {
+    expect(
+      clientIpFromRequest(req({ "x-real-ip": "10.1.2.3", "x-forwarded-for": "9.9.9.9" }, "127.0.0.1")),
     ).toBe("10.1.2.3");
   });
 
-  it("falls back to the first X-Forwarded-For hop", () => {
-    expect(clientIpFromRequest(req({ "x-forwarded-for": "9.9.9.9, 8.8.8.8" }, "1.1.1.1"))).toBe(
-      "9.9.9.9",
+  it("unwraps the HTTPS reverse proxy and uses the address it forwarded", () => {
+    expect(
+      clientIpFromRequest(
+        req({ "x-real-ip": "192.168.0.1", "x-forwarded-for": "8.8.8.8" }, "192.168.0.1"),
+      ),
+    ).toBe("8.8.8.8");
+  });
+
+  it("walks X-Forwarded-For from the right, skipping proxy hops", () => {
+    expect(
+      clientIpFromRequest(
+        req(
+          { "x-real-ip": "192.168.0.1", "x-forwarded-for": "203.0.113.10, 192.168.0.1" },
+          "192.168.0.1",
+        ),
+      ),
+    ).toBe("203.0.113.10");
+  });
+
+  it("ignores a spoofed private address sitting in front of the real public hop", () => {
+    expect(
+      clientIpFromRequest(
+        req({ "x-real-ip": "192.168.0.1", "x-forwarded-for": "10.0.0.5, 8.8.8.8" }, "192.168.0.1"),
+      ),
+    ).toBe("8.8.8.8");
+  });
+
+  it("returns empty when the only address is the reverse proxy (fail closed)", () => {
+    expect(clientIpFromRequest(req({ "x-real-ip": "192.168.0.1" }, "192.168.0.1"))).toBe("");
+  });
+
+  it("falls back to X-Forwarded-For when the trusted proxy sent no X-Real-IP", () => {
+    expect(clientIpFromRequest(req({ "x-forwarded-for": "9.9.9.9, 8.8.8.8" }, "127.0.0.1"))).toBe(
+      "8.8.8.8",
     );
   });
 
-  it("falls back to the socket peer, normalized", () => {
-    expect(clientIpFromRequest(req({}, "::ffff:172.20.0.4"))).toBe("172.20.0.4");
+  it("falls back to the socket peer when it is not a proxy hop", () => {
+    expect(clientIpFromRequest(req({}, "::ffff:10.1.2.3"))).toBe("10.1.2.3");
   });
 
   it("returns empty string when nothing identifies the client", () => {
