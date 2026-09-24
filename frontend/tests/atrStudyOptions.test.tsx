@@ -38,6 +38,8 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
+import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 /** Two regions that used to disagree about ATR naming: one that offered a
  *  count-type list and a duration, one that offered neither. The checkboxes
@@ -98,13 +100,14 @@ async function anAtrPinWithItsDetailsOpen(withCompany = false): Promise<HTMLElem
   fireEvent.change(input, {
     target: { files: [new File(["Location,Coordinates"], "sites.csv", { type: "text/csv" })] },
   });
+  await loadEveryLocation();
   await screen.findAllByText(/2 locations added/);
 
-  await user.selectOptions(within(card(1)).getByLabelText("Pin study type"), "ATR");
+  await user.selectOptions(await studyTypeSelect(card(1)), "ATR");
   if (withCompany) {
-    await user.selectOptions(within(card(2)).getByLabelText("Pin study type"), "ATR");
+    await user.selectOptions(await studyTypeSelect(card(2)), "ATR");
   }
-  await user.click(screen.getByRole("button", { name: "Show details for ATR-001" }));
+  await showDetails(card(1));
   return card(1);
 }
 

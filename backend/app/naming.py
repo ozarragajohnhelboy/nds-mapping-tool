@@ -22,7 +22,8 @@ Rules (unchanged from v3, plus the v4 name override):
   space: "TMC-001 ABC-12345". It is a tag on the location, not the location's
   number — the pin is numbered by the app like every other, so reordering the
   list rewrites the "-001" and leaves the id where it is.
-- TMC: optional free-text duration, then "(N PERSON)" when persons > 1.
+- TMC: optional free-text duration. The Person count is not in the name
+  (DEV-367); it used to follow as "(N PERSON)".
 - ATR: the ticked study options, always written "Volume Class Speed" in that
   order, then "(Large)" when the site has more than 2 lanes — minus whatever
   the ATR folder already says for every pin in it (DEV-356). Four counters all
@@ -58,6 +59,22 @@ ATR_STUDY_OPTIONS: tuple[tuple[str, str], ...] = (
 # What more than 2 lanes adds, and the one generated option in brackets. Last in
 # the name, after any study options, because it qualifies the whole count.
 ATR_LARGE_SUFFIX = "(Large)"
+
+# What a spreadsheet writes in a cell that is really empty. Mirrors EMPTY_CELLS
+# in frontend/src/naming.ts and _EMPTY_CELLS in kml_io.py.
+_EMPTY_CELLS = frozenset({"null", "undefined", "none", "nan", "n/a", "#n/a"})
+
+
+def _custom_id_of(p: Pin) -> str:
+    """The pin's Custom ID, or "" when it has none.
+
+    A pin stored before the import learnt to read a "null" cell as empty can
+    still carry the word itself, and it must not reach the name as
+    "TMC-006 null" (DEV-367). Mirrors customIdOf() in frontend/src/naming.ts.
+    """
+    custom_id = p.custom_id.strip()
+    return "" if custom_id.lower() in _EMPTY_CELLS else custom_id
+
 
 # The "-NNN" sequence group in a name (the number after the first hyphen).
 _SEQ = re.compile(r"-(\d+)")
@@ -244,7 +261,7 @@ def _tagged(name: str, p: Pin) -> str:
     their own records, so the exported placemark reads the way their paperwork
     does. Mirrors tagged() in frontend/src/naming.ts.
     """
-    custom_id = p.custom_id.strip()
+    custom_id = _custom_id_of(p)
     return f"{name} {custom_id}" if custom_id else name
 
 
@@ -263,7 +280,7 @@ def _tagged_override(name: str, p: Pin) -> str:
     is already carrying 821007. Mirrors taggedOverride() in
     frontend/src/naming.ts.
     """
-    custom_id = p.custom_id.strip()
+    custom_id = _custom_id_of(p)
     if not custom_id:
         return name
     if re.search(rf"(^|[\s-]){re.escape(custom_id)}($|[\s-])", name):
@@ -308,8 +325,8 @@ def _name_for(p: Pin, n: int, hoisted: Sequence[str] = ()) -> str:
         duration = p.tmc_duration.strip()
         if duration:
             name += f" {duration}"
-        if p.persons > 1:
-            name += f" ({p.persons} PERSON)"
+        # The Person count never reaches the name (DEV-367): it went on as
+        # "(2 PERSON)" until then, and is kept in the Person field alone.
         return name
 
     # ATR: the ticked study options in their fixed order, then "(Large)" for a
@@ -338,7 +355,7 @@ _UNSAFE_IN_FILENAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]+')
 # An extension the app itself puts on. Stripped before the chosen one is added
 # so a name already ending in ".kmz" — pasted, or typed by somebody being
 # thorough — does not export as "….kmz.kmz".
-_EXPORT_SUFFIX = re.compile(r"\.(kmz|kml)\s*$", re.IGNORECASE)
+_EXPORT_SUFFIX = re.compile(r"\.(kmz|kml|csv)\s*$", re.IGNORECASE)
 
 
 def safe_file_stem(name: str, fallback: str = "Output") -> str:

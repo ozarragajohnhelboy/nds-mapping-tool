@@ -51,6 +51,15 @@ import {
   straightLineMetres,
 } from "./pricingDistance";
 import {
+  isPricingRow,
+  outlinePricingMap,
+  PRICING_OFF,
+  PRICING_ROOT,
+  pricingRows,
+  pricingVisibility,
+  shownPricingFeatures,
+} from "./pricingMap";
+import {
   canSaveRuler,
   circleRing,
   distanceMetres,
@@ -83,6 +92,14 @@ import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./pa
 import { carriesStudyArea, newStudyArea, settleStudyAreas } from "./studyArea";
 import { withDwyAreaColor } from "./dwyArea";
 import { headerFileName, headerRegion, headerSettingsNote } from "./importHeader";
+import { withLocationDetails } from "./locationDetails";
+import { locationOption, routeOption, type LocationOption } from "./locationSelection";
+import {
+  lookUpPlace,
+  needsPlaceLookup,
+  placeFromRow,
+  routePlace,
+} from "./placeDetails";
 import type {
   AppConfig,
   CsvRow,
@@ -99,6 +116,8 @@ import type {
   PendingPlace,
   Pin,
   PinType,
+  PlaceDetails,
+  PlaceLookup,
   PricingDistance,
   ReferenceLayer,
   RouteEnd,
@@ -191,6 +210,7 @@ import { flatDistance } from "./geometry";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { DirectionsPanel } from "./components/DirectionsPanel";
 import { LayersPanel } from "./components/LayersPanel";
+import { LocationSelectionModal } from "./components/LocationSelectionModal";
 import {
   MapContextMenu,
   type DirectionsEnd,
@@ -200,6 +220,7 @@ import { MapCanvas } from "./components/MapCanvas";
 import { IconArt, IconPicker } from "./components/IconPicker";
 import { MapToolsMenu, type MapTool } from "./components/MapToolsMenu";
 import { PinPanel } from "./components/PinPanel";
+import { PRICING_TREE_ICONS } from "./components/PricingMapIcons";
 import { WorkspacePanel } from "./components/WorkspacePanel";
 import { PlacesPanel } from "./components/PlacesPanel";
 import { RulerPanel, type GroundState } from "./components/RulerPanel";
@@ -217,6 +238,7 @@ import {
   IconDownload,
   IconFolder,
   IconFolderPlus,
+  IconInfo,
   IconLayers,
   IconList,
   IconLock,
@@ -285,6 +307,17 @@ interface RouteUploadState {
   busy: boolean;
   error: boolean;
   message: string;
+}
+
+/**
+ * A file's locations, read and waiting on the analyst to say which of them to
+ * load (DEV-368). `settle` hands the answer back to the import that asked: the
+ * chosen locations' indexes into `options`, in file order, or null for Cancel.
+ */
+interface LocationSelection {
+  fileName: string;
+  options: LocationOption[];
+  settle: (chosen: number[] | null) => void;
 }
 
 /**
@@ -374,6 +407,10 @@ const errText = (err: unknown): string =>
   err instanceof Error ? err.message : String(err);
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The pause between one pin's place lookup and the next when a CSV is
+ *  exported — the import's geocoding pace, near enough. */
+const PLACE_LOOKUP_PAUSE_MS = 250;
 
 /**
  * Whether a keystroke landed in something the user is typing into. Backspace
@@ -478,6 +515,15 @@ function coordinateName(at: LatLon): string {
  * taking it out of the app's numbering. `name` is what the row turned out to be
  * called: the Location cell of a prepped row, or the address the geocoder
  * resolved an address row to.
+ *
+ * It keeps where the row says it is, in words — City, State, County, streets —
+ * for the CSV export (DEV-366). Deliberately not what the geocoder said while
+ * placing it: that answer is about the address typed, not the point it landed
+ * on. For an address Google could only match approximately — "US Alt 27 & I-85
+ * NB Ramps, Newnan, GA" came back as a spot on a road in Meriwether County —
+ * it is a stretch of road or a town, with no county of its own, and kept as
+ * the point's lookup it stopped the export from ever asking about the point
+ * (see placeDetails.needsPlaceLookup). The export asks about the point itself.
  */
 function csvPin(
   lat: number,
@@ -486,7 +532,11 @@ function csvPin(
   row: CsvRow,
   defaultOtherKey: string,
 ): Pin {
-  return { ...newPin(lat, lon, name, defaultOtherKey), customId: row.customId.trim() };
+  return {
+    ...newPin(lat, lon, name, defaultOtherKey),
+    customId: row.customId.trim(),
+    place: placeFromRow(row),
+  };
 }
 
 function routeLocationName(row: RouteLocationRow): string {
@@ -523,15 +573,23 @@ function pairCustomId(pair: RoutePair): string {
  * placed it.
  *
  * Given the client's id for the route where their list carries one, which tags
- * it alongside its number — ATR-001 821007 rather than ATR-001.
+ * it alongside its number — ATR-001 821007 rather than ATR-001 — and where the
+ * list says it is, for the CSV export (DEV-366): the route's city and state,
+ * and its road between the two cross streets (see placeDetails.routePlace).
  */
 function routeMidPin(
   at: LatLon,
   routeName: string,
   defaultOtherKey: string,
   customId = "",
+  place?: PlaceDetails,
 ): Pin {
-  return { ...newPin(at.lat, at.lon, routeName, defaultOtherKey), type: "ATR", customId };
+  return {
+    ...newPin(at.lat, at.lon, routeName, defaultOtherKey),
+    type: "ATR",
+    customId,
+    ...(place ? { place } : {}),
+  };
 }
 
 /**
@@ -977,13 +1035,22 @@ export default function App() {
   const [exportFormat, setExportFormat] = useState<ExportFormat | "">("");
 
   // The national pricing map: a reference backdrop, not part of the document
-  // above. It lives outside `doc` on purpose — that is what keeps it out of the
-  // undo history and out of the export, which only ever serialise `doc`.
+  // above, switched from its own entry in the Layers panel a folder or a single
+  // placemark at a time (DEV-369). It lives outside `doc` on purpose — that is
+  // what keeps it out of the undo history and out of the export, which only
+  // ever serialise `doc`.
   //
-  // It always starts off, and is deliberately not remembered across reloads: it
-  // covers the work rather than sitting beside it, so a session should begin on
-  // the map you are building, not on a backdrop left up from last time.
-  const [pricingMapOn, setPricingMapOn] = useState(false);
+  // Which of its rows are showing: every one of them off to start, and
+  // deliberately not remembered across reloads. It covers the work rather than
+  // sitting beside it, so a session should begin on the map you are building,
+  // not on a backdrop left up from last time. Only the items are stored, as
+  // for the basemap below — a folder's box is worked out from what is in it.
+  const [pricingVis, setPricingVis] = useState<LayerState>(PRICING_OFF);
+  // Which of its folders have been opened. Every one starts shut, Pricing Map
+  // itself included (see pricingMap.pricingRows), so the set starts empty.
+  const [pricingOpened, setPricingOpened] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
 
   // Which parts of Google's basemap the Layers panel is showing, and which of its
   // folders are rolled up. Held beside `doc` rather than in it for the same
@@ -1210,9 +1277,23 @@ export default function App() {
     "idle",
   );
   const [pricingMapError, setPricingMapError] = useState("");
-  // Whether the one fetch has been started. See the effect below for why this
+  // Whether a fetch is out or has landed. See loadPricingMap for why this
   // cannot be derived from pricingMapState.
   const pricingMapFetchedRef = useRef(false);
+  /**
+   * The pricing map's tree, from the file: its folders, nested and ordered as
+   * the file has them, and every placemark under them. Memoized on the layer,
+   * which only ever arrives once — the tree is some sixteen hundred rows.
+   */
+  const pricingOutline = useMemo(
+    () => (pricingMap ? outlinePricingMap(pricingMap) : null),
+    [pricingMap],
+  );
+  // What the map draws of it: every feature of every item the panel has ticked.
+  const pricingShown = useMemo(
+    () => shownPricingFeatures(pricingOutline, pricingVis),
+    [pricingOutline, pricingVis],
+  );
   // Pins with a mileage in flight, so their cards can say "Measuring…" rather
   // than sit unchanged for the second OSRM takes to answer. Deliberately not in
   // `doc`: a request that is still out is not a fact about the map, and undoing
@@ -1361,9 +1442,17 @@ export default function App() {
   const [uploadState, setUploadState] = useState<UploadState>(IDLE_UPLOAD);
   const [routeUploadState, setRouteUploadState] = useState<RouteUploadState>(IDLE_ROUTE_UPLOAD);
   const [generating, setGenerating] = useState(false);
+  // How far a CSV export's lookups have got — "Looking up 3 of 40…" on the
+  // export button while they run, "" otherwise (DEV-366).
+  const [exportProgress, setExportProgress] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
 
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
+  // The locations of a list just read, while the analyst picks which to load.
+  const [locationSelection, setLocationSelection] = useState<LocationSelection | null>(null);
+  // Either dialog is a decision waiting to be answered rather than a map, so
+  // the map's keyboard shortcuts stand down while one is up (see below).
+  const dialogOpen = confirm !== null || locationSelection !== null;
   const [toasts, setToasts] = useState<Toast[]>([]);
   // undefined = the profile lookup is still running.
   const [currentUser, setCurrentUser] = useState<CurrentUser | null | undefined>(undefined);
@@ -1398,15 +1487,28 @@ export default function App() {
   const exportSectionRef = useRef<HTMLDivElement>(null);
   const [mapTick, setMapTick] = useState(0);
   const toastSeq = useRef(0);
+  // Each toast's dismiss timer, until it fires. Cleared if the app goes first,
+  // so none outlives the page it was set on — a test's jsdom, torn down within
+  // the five seconds, is where one left running shows up.
+  const toastTimers = useRef(new Set<number>());
   const sidebarIsCollapsed = sidebarCollapsed && desktopSidebarLayout;
 
   const toast = useCallback((kind: ToastKind, text: string) => {
     const id = ++toastSeq.current;
     setToasts((prev) => [...prev, { id, kind, text }]);
-    window.setTimeout(
-      () => setToasts((prev) => prev.filter((t) => t.id !== id)),
-      5000,
-    );
+    const timer = window.setTimeout(() => {
+      toastTimers.current.delete(timer);
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 5000);
+    toastTimers.current.add(timer);
+  }, []);
+
+  useEffect(() => {
+    const timers = toastTimers.current;
+    return () => {
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
+    };
   }, []);
 
   useEffect(() => {
@@ -1481,8 +1583,13 @@ export default function App() {
             // Ids are stored, but a row written before they were will have
             // none — and a marker with no id can be neither keyed nor picked.
             // The server settles an ATR color a row written before colors
-            // existed lacks; settled here too, for an older server mid-deploy.
-            pins: [...d.pins, ...restored.pins.map((pin) => withAtrColor(withRestoredId(pin)))],
+            // existed lacks, and the location details a row written before
+            // those existed lacks; settled here too, for an older server
+            // mid-deploy.
+            pins: [
+              ...d.pins,
+              ...restored.pins.map((pin) => withLocationDetails(withAtrColor(withRestoredId(pin)))),
+            ],
             polygons: [...d.polygons, ...restored.polygons.map(withRestoredId)],
             paths: [...d.paths, ...restored.paths.map(withRestoredId)],
             cameras: [...d.cameras, ...restored.cameras.map(withRestoredId)],
@@ -1563,44 +1670,51 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [doc, placeDoc, region, toast]);
 
-  // Fetch the pricing map the first time it is switched on, and keep it after
-  // that — it is a few hundred KB that changes a few times a year, so switching
-  // it back off should not throw it away only to re-download it a minute later.
-  //
-  // A ref rather than a state guard: the effect writes the very state it would
-  // have to read, so anything derived from that state re-runs it. The ref is
-  // cleared again on failure, which is what makes toggling off and back on the
-  // natural way to retry a fetch that did not land.
-  useEffect(() => {
-    if (!pricingMapOn || pricingMapFetchedRef.current) return;
+  /**
+   * Fetch the pricing map the first time its entry in the Layers panel is
+   * opened or ticked, and keep it after that — it is a megabyte or two that
+   * changes a few times a year, so putting it away should not throw it away
+   * only to re-download it a minute later. A session that never touches the
+   * entry never fetches it.
+   *
+   * A ref rather than a state guard: a fetch started twice in one tick — the
+   * row opened and ticked in quick succession — would read the same stale
+   * state twice. It is let go again when the fetch finds nothing or fails, so
+   * the entry's "Retry" (or simply ticking it again) asks afresh.
+   *
+   * Whatever goes wrong stays inside the Pricing Map entry, which says so under
+   * its row. The rest of the map never waits on it: the basemap's layers, the
+   * pins and every tool carry on as if the pricing map had never been asked
+   * for. A tick given while the file was arriving is carried over to every row
+   * once it lands, and dropped if it never does — a ticked box over nothing
+   * would claim the map is showing something it is not.
+   */
+  const loadPricingMap = useCallback(() => {
+    if (pricingMapFetchedRef.current) return;
     pricingMapFetchedRef.current = true;
     setPricingMapState("loading");
     setPricingMapError("");
     fetchReferenceLayer()
       .then((layer) => {
         if (!layer) {
+          pricingMapFetchedRef.current = false;
           setPricingMapState("missing");
+          setPricingVis(PRICING_OFF);
           return;
         }
         setPricingMap(layer);
+        setPricingVis((was) =>
+          pricingVisibility(outlinePricingMap(layer), was[PRICING_ROOT] === true),
+        );
         setPricingMapState("idle");
       })
       .catch((err: unknown) => {
         pricingMapFetchedRef.current = false;
         setPricingMapState("error");
         setPricingMapError(errText(err));
-        toast("error", `Could not load the national pricing map: ${errText(err)}`);
+        setPricingVis(PRICING_OFF);
       });
-  }, [pricingMapOn, toast]);
-
-  // Switching it on with nothing in national_pricing_map/ is worth saying out
-  // loud once — the toggle going quiet would otherwise read as a broken button
-  // rather than as "no pricing map has been put in yet".
-  useEffect(() => {
-    if (pricingMapOn && pricingMapState === "missing") {
-      toast("info", "No pricing map file found in national_pricing_map/.");
-    }
-  }, [pricingMapOn, pricingMapState, toast]);
+  }, []);
 
 
   useEffect(() => {
@@ -1739,7 +1853,7 @@ export default function App() {
   // Backspace there must edit the text, not delete the pin behind it. A dialog
   // takes the key for the same reason.
   useEffect(() => {
-    if (confirm || !anyMapSelection) return;
+    if (dialogOpen || !anyMapSelection) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       if (isTextEntry(event.target)) return;
@@ -1748,14 +1862,14 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirm, anyMapSelection]);
+  }, [dialogOpen, anyMapSelection]);
 
   // The same key over a row picked in the Places panel that the map holds no
   // pick for — a route, a folder of pins, an opened file. Bound only while the
   // map has nothing picked, so a pin picked in both places is deleted once, by
   // the handler above, and never twice.
   useEffect(() => {
-    if (confirm || anyMapSelection || !placesPick) return;
+    if (dialogOpen || anyMapSelection || !placesPick) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
       if (isTextEntry(event.target)) return;
@@ -1764,7 +1878,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirm, anyMapSelection, placesPick]);
+  }, [dialogOpen, anyMapSelection, placesPick]);
 
   // Ctrl+Z walks the map back a step, Ctrl+Shift+Z (or Ctrl+Y, for the Windows
   // habit) forward again. Bound on the window, so the same guards the Delete
@@ -1780,7 +1894,7 @@ export default function App() {
   // and so is the ruler — a measurement being taken owns the key for as long as
   // it is being taken.
   useEffect(() => {
-    if (confirm || drawMode || pathMode || rulerOpen) return;
+    if (dialogOpen || drawMode || pathMode || rulerOpen) return;
     const onKey = (event: KeyboardEvent) => {
       if (!event.ctrlKey && !event.metaKey) return;
       const key = event.key.toLowerCase();
@@ -1792,7 +1906,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [confirm, drawMode, pathMode, rulerOpen]);
+  }, [dialogOpen, drawMode, pathMode, rulerOpen]);
 
   // Esc also backs out of Street View, so there is always a way home from the
   // panorama even if its own back button is obscured.
@@ -2154,6 +2268,89 @@ export default function App() {
   useEffect(() => {
     setSelectedIconId((prev) => (prev && !icons.some((i) => i.id === prev) ? null : prev));
   }, [icons]);
+
+  /**
+   * The pricing map's rows in the Layers panel — built once per file, since
+   * there are some sixteen hundred of them and nothing about them changes
+   * until the file does. The ticks live in `pricingVis`, not in the rows.
+   */
+  const pricingChildren = useMemo(
+    () => (pricingOutline ? pricingRows(pricingOutline.entries, PRICING_TREE_ICONS) : undefined),
+    [pricingOutline],
+  );
+  /**
+   * The Pricing Map entry of the Layers panel (DEV-369): where the pricing map
+   * is switched now that it no longer has a button of its own on the toolbar.
+   *
+   * The row stands for the whole file. Before the file has been fetched it is
+   * the only row there is — opening or ticking it is what fetches it — and it
+   * says under itself what is happening: loading, no file installed, or a file
+   * that could not be read, with the way to try again. Once the file is here
+   * the row holds its folders, every one of them shut and everything in them
+   * off, until the analyst opens and ticks what they want.
+   */
+  const pricingRoot: LayerNode = useMemo(() => {
+    const empty = pricingChildren !== undefined && pricingChildren.length === 0;
+    const unavailable = pricingMapState === "missing" || empty;
+    const retry = (label: string) => (
+      <button type="button" className="pricing-status-action" onClick={loadPricingMap}>
+        {label}
+      </button>
+    );
+    const status =
+      pricingMapState === "loading" ? (
+        <p className="pricing-status" role="status">
+          <IconSpinner size={12} />
+          <span>Loading the pricing map…</span>
+        </p>
+      ) : pricingMapState === "missing" ? (
+        <p className="pricing-status" role="status">
+          <IconInfo size={12} />
+          <span>No pricing map file found in national_pricing_map/.</span>
+          {retry("Check again")}
+        </p>
+      ) : pricingMapState === "error" ? (
+        <p className="pricing-status is-error" role="alert">
+          <IconAlert size={12} />
+          <span>The pricing map could not be loaded: {pricingMapError}</span>
+          {retry("Retry")}
+        </p>
+      ) : empty ? (
+        <p className="pricing-status" role="status">
+          <IconInfo size={12} />
+          <span>The pricing map file has nothing in it to draw.</span>
+        </p>
+      ) : undefined;
+    return {
+      id: PRICING_ROOT,
+      label: "Pricing Map",
+      icon:
+        pricingMapState === "loading" ? (
+          <IconSpinner size={13} />
+        ) : pricingMapState === "error" ? (
+          <IconAlert size={13} />
+        ) : (
+          <IconLayers size={13} />
+        ),
+      hint: `${pricingOutline?.title || "The national pricing map"} — reference only, never exported`,
+      collapsedByDefault: true,
+      wrapNames: true,
+      expandable: !unavailable,
+      disabled: unavailable,
+      status,
+      children: pricingChildren,
+    };
+  }, [pricingChildren, pricingOutline, pricingMapState, pricingMapError, loadPricingMap]);
+  // The Layers panel draws Google's basemap and the pricing map as one tree,
+  // Earth's way — each a database of its own at the top of it — while the two
+  // stay apart everywhere else: the basemap's switches restyle Google's map,
+  // the pricing map's pick overlays, and neither is handed the other's.
+  const layersPanelState = useMemo(() => ({ ...layers, ...pricingVis }), [layers, pricingVis]);
+  const layersPanelFlipped = useMemo(
+    () => new Set([...collapsedLayers, ...pricingOpened]),
+    [collapsedLayers, pricingOpened],
+  );
+
   if (!config) {
     return (
       <div className="boot-screen">
@@ -4428,6 +4625,15 @@ export default function App() {
   // ── Upload handling ─────────────────────────────────────────────────
 
   /**
+   * Ask which of a list's locations to load, and wait for the answer: the
+   * chosen ones' indexes in file order, or null when the analyst cancels
+   * (DEV-368). Both uploads ask it once the file has been read and before
+   * anything goes on the map, so a cancel leaves the map exactly as it was.
+   */
+  const chooseLocations = (fileName: string, options: LocationOption[]) =>
+    new Promise<number[] | null>((settle) => setLocationSelection({ fileName, options, settle }));
+
+  /**
    * A file picked in the sidebar's "Add locations" step.
    *
    * A KMZ or KML is opened into Temporary Places, the way Google Earth's
@@ -4436,15 +4642,17 @@ export default function App() {
    * to be asked, and now nobody is: opening a file takes nothing away, so a
    * second file is a second row rather than a decision about the first.
    *
-   * A CSV or XLSX lands there too, once its rows have been geocoded and
-   * numbered. It is a list of locations rather than a drawing, but the pins it
-   * produces are still one upload's worth of work — filed under the file's
-   * name so they can be hidden, kept and closed together, the way a route
-   * list's are — and not a handful of loose pins indistinguishable from ones
-   * dropped by hand.
+   * A CSV or XLSX lands there too, once the analyst has picked which of its
+   * locations to load and those have been geocoded and numbered. It is a list
+   * of locations rather than a drawing, but the pins it produces are still one
+   * upload's worth of work — filed under the file's name so they can be
+   * hidden, kept and closed together, the way a route list's are — and not a
+   * handful of loose pins indistinguishable from ones dropped by hand.
    */
   const handleFile = (file: File) => {
-    if (uploadState.busy || placesBusy) return; // one import at a time (CSV geocoding is long-running)
+    // One import at a time: CSV geocoding is long-running, and a list read a
+    // moment ago may still be waiting on the analyst to pick its locations.
+    if (uploadState.busy || placesBusy || locationSelection) return;
     const lower = file.name.toLowerCase();
     if (lower.endsWith(".kmz") || lower.endsWith(".kml")) {
       void openPlaceFiles([file]);
@@ -4465,13 +4673,15 @@ export default function App() {
     // geocoding can run a while, and the folder picked at the start is the one
     // the analyst meant. See openPlaceFiles.
     const into = newItemsGoTo;
+    // What the upload zone showed before this file, for a cancel to put back.
+    const before = uploadState;
     setUploadState({ loaded: true, busy: true, error: false, message: `Reading ${file.name}…` });
     try {
       // `metadata` is the header block a file in the standard import template
       // opens with (DEV-359). The backend has already kept its rows out of
       // `rows`, so only the table under it becomes pins.
-      const { rows, metadata } = await parseCsvFile(file);
-      if (rows.length === 0) {
+      const { rows: found, metadata } = await parseCsvFile(file);
+      if (found.length === 0) {
         setUploadState({
           loaded: false,
           busy: false,
@@ -4483,9 +4693,9 @@ export default function App() {
       // A prepped list already says where every location is, so it never
       // reaches the geocoder — and must not be turned away over a map that
       // hasn't finished loading. The check is made on what the file actually
-      // needs, which is only knowable once it has been read.
-      const addresses = rows.filter((row) => !rowCoordinates(row)).length;
-      if (addresses > 0 && mapsStatus !== "ready") {
+      // needs, which is only knowable once it has been read — and before the
+      // analyst is asked to pick anything out of a list that can't be placed yet.
+      if (found.some((row) => !rowCoordinates(row)) && mapsStatus !== "ready") {
         setUploadState({
           loaded: false,
           busy: false,
@@ -4494,6 +4704,30 @@ export default function App() {
         });
         return;
       }
+      // Nothing goes on the map until the analyst has said which of the
+      // file's locations to load (DEV-368). The header block is not one of
+      // them: it is the file's, and fills Configure & Export in below
+      // whichever locations are picked.
+      setUploadState({
+        loaded: true,
+        busy: true,
+        error: false,
+        message: `Choose which locations to load from ${file.name}…`,
+      });
+      const chosen = await chooseLocations(file.name, found.map(locationOption));
+      if (!chosen) {
+        setUploadState({
+          loaded: before.loaded,
+          busy: false,
+          error: false,
+          message: `Import cancelled — no locations were loaded from ${file.name}.`,
+        });
+        return;
+      }
+      // The picked ones, in file order — from here on the import is the one
+      // it always was, over these rows instead of every row.
+      const rows = chosen.map((index) => found[index]);
+      const addresses = rows.filter((row) => !rowCoordinates(row)).length;
       // Built on the first row that actually needs one, so a prepped list never
       // asks the Maps SDK for anything at all.
       let geocoder: google.maps.Geocoder | null = null;
@@ -4607,7 +4841,7 @@ export default function App() {
 
   // Route upload handling: each row of the list becomes a named pin and path.
   const handleRouteFile = (file: File) => {
-    if (routeUploadState.busy) return;
+    if (routeUploadState.busy || locationSelection) return;
     const lower = file.name.toLowerCase();
     if (!lower.endsWith(".csv") && !lower.endsWith(".xlsx")) {
       setRouteUploadState((prev) => ({
@@ -4624,6 +4858,8 @@ export default function App() {
     // Where the list will be filed, read as the upload is asked for — see
     // openPlaceFiles.
     const into = newItemsGoTo;
+    // What the upload showed before this file, for a cancel to put back.
+    const before = routeUploadState;
     setRouteUploadState({
       fileName: file.name,
       busy: true,
@@ -4635,9 +4871,8 @@ export default function App() {
       // `metadata` is the standard template's header block, as a location
       // list's is (DEV-359): the template's table reads as a route list too,
       // its rows with a Beginning and an End being the routes.
-      const { pairs, metadata } = await parseRouteFile(file);
-      const pairCount = pairs.length;
-      if (pairCount === 0) {
+      const { pairs: found, metadata } = await parseRouteFile(file);
+      if (found.length === 0) {
         setRouteUploadState((prev) => ({
           ...prev,
           busy: false,
@@ -4662,13 +4897,36 @@ export default function App() {
         return;
       }
 
+      // Nothing is routed until the analyst has said which of the file's
+      // routes to load (DEV-368), as for a location list — see importCsv.
+      setRouteUploadState((prev) => ({
+        ...prev,
+        message: `Choose which routes to load from ${file.name}...`,
+      }));
+      const chosen = await chooseLocations(file.name, found.map(routeOption));
+      if (!chosen) {
+        setRouteUploadState({
+          ...before,
+          busy: false,
+          error: false,
+          message: `Import cancelled - no routes were loaded from ${file.name}.`,
+        });
+        return;
+      }
+      const pairCount = chosen.length;
+
       const geocoder = new google.maps.Geocoder();
       const routed: RoutedPair[] = [];
       const failed: string[] = [];
       let routeFallbacks = 0;
 
       for (let i = 0; i < pairCount; i++) {
-        const pair = pairs[i];
+        // Named by its number in the file rather than its place among the
+        // picked ones, so "Route 012" is the list's twelfth route however many
+        // were loaded around it — and loading a file in batches never names
+        // two routes alike.
+        const number = chosen[i] + 1;
+        const pair = found[chosen[i]];
         const routeLabel =
           `${routeLocationName(pair.beginning)} to ${routeLocationName(pair.ending)}`;
         setRouteUploadState((prev) => ({
@@ -4705,7 +4963,7 @@ export default function App() {
           ending: end,
           points: routePoints,
           label: routeLabel,
-          number: i + 1,
+          number,
         });
         // Paces the road-routing service between pairs, whether or not this one
         // needed a geocode to get here.
@@ -4729,7 +4987,13 @@ export default function App() {
         // The pin goes at the middle of the road the route drives, not at the
         // middle of the straight line between its ends — see pointAlongRoute.
         const middle = routeStopPositions(route.points, 1)[0] ?? route.beginning;
-        const pin = routeMidPin(middle, name, config!.defaultOtherKey, pairCustomId(route.rows));
+        const pin = routeMidPin(
+          middle,
+          name,
+          config!.defaultOtherKey,
+          pairCustomId(route.rows),
+          routePlace(route.rows.beginning, route.rows.ending),
+        );
         addedPins.push(pin);
         addedRoutes.push(
           newRoute(
@@ -4928,22 +5192,96 @@ export default function App() {
     return tally.join(", ");
   };
 
+  /**
+   * A CSV export's pins with whatever their import left out looked up from
+   * their coordinates first (DEV-366) — the city, county and state from
+   * Google, the streets meeting there from the road network. See
+   * placeDetails.ts for which pins need it and what is asked.
+   *
+   * One pin at a time and paced, as the import's geocoding is, so a long list
+   * stays inside what both services allow; the button counts through them.
+   * What comes back goes out in this export, and — quietly, since it is a
+   * finding rather than an edit — onto the pins themselves, so the next export
+   * and the next session need not ask again while a pin stays where it is. A
+   * pin nobody could look up still gets its row, with "null" where the words
+   * would have been.
+   */
+  const withPlaceLookups = async (
+    request: ExportRequest,
+  ): Promise<{ request: ExportRequest; unanswered: number }> => {
+    const wanted = request.pins.filter(needsPlaceLookup);
+    if (wanted.length === 0) return { request, unanswered: 0 };
+    if (mapsStatus !== "ready") return { request, unanswered: wanted.length };
+    geocoderRef.current ??= new google.maps.Geocoder();
+    const found = new Map<string, PlaceLookup>();
+    const keep = new Map<string, PlaceLookup>();
+    for (let i = 0; i < wanted.length; i++) {
+      setExportProgress(`Looking up ${i + 1} of ${wanted.length}…`);
+      const answer = await lookUpPlace(geocoderRef.current, wanted[i]);
+      if (answer) {
+        found.set(wanted[i].id, answer.lookup);
+        if (answer.settled) keep.set(wanted[i].id, answer.lookup);
+      }
+      if (i < wanted.length - 1) await sleep(PLACE_LOOKUP_PAUSE_MS);
+    }
+    setExportProgress("");
+    if (keep.size > 0) {
+      updateQuietly((d) =>
+        withPins(
+          d,
+          d.pins.map((pin) => {
+            const lookup = keep.get(pin.id);
+            return lookup ? { ...pin, placeLookup: lookup } : pin;
+          }),
+        ),
+      );
+    }
+    return {
+      request: {
+        ...request,
+        pins: request.pins.map((pin) => {
+          const lookup = found.get(pin.id);
+          return lookup ? { ...pin, placeLookup: lookup } : pin;
+        }),
+      },
+      unanswered: wanted.length - found.size,
+    };
+  };
+
   /** Write one export and hand it to the browser as a download. */
   const runExport = async (request: ExportRequest, items: PlaceDoc) => {
     setSuccessMessage("");
     setGenerating(true);
     try {
-      const blob = await generateKmz(request);
+      const { request: sent, unanswered } =
+        request.format === "csv"
+          ? await withPlaceLookups(request)
+          : { request, unanswered: 0 };
+      const blob = await generateKmz(sent);
       // The typed name with the chosen extension on it once, and nothing in it
       // a filesystem would refuse — the same rule the backend names the
       // attachment by, so the toast can promise the name the file actually has.
       const saved = exportFileName(request.fileName, request.format);
       downloadBlob(blob, saved);
-      setSuccessMessage(`✓ Saved as ${saved} — ${describeExport(items)}`);
+      // A CSV holds the pins and nothing else, so it says only what pins went.
+      const written =
+        request.format === "csv"
+          ? describeExport({ ...items, polygons: [], paths: [], cameras: [], icons: [] })
+          : describeExport(items);
+      setSuccessMessage(`✓ Saved as ${saved} — ${written}`);
       toast("success", `${request.format.toUpperCase()} generated and downloaded.`);
+      if (unanswered > 0) {
+        toast(
+          "info",
+          `${unanswered} pin${unanswered !== 1 ? "s" : ""} could not be looked up` +
+            (mapsStatus !== "ready" ? " — Google Maps isn't available" : "") +
+            ", so the city, county, state or streets their import left out are null in the CSV.",
+        );
+      }
     } catch (err) {
       toast("error", `Generate failed: ${errText(err)}`);
     } finally {
+      setExportProgress("");
       setGenerating(false);
     }
   };
@@ -5142,6 +5480,9 @@ export default function App() {
         // of the workspace grid, and the grid is what has to know it is open.
         panelOpen ? "drawer-open" : ""
       }`}
+      // Out of reach behind the location picker, which is portalled outside
+      // it: nothing on the map is for changing while a list waits on it.
+      inert={locationSelection !== null}
     >
       <header className="app-header">
         <div className="sidebar-brand">
@@ -5307,6 +5648,7 @@ export default function App() {
                   locked={!mapHasContent}
                   selectedCount={selectedCount}
                   generating={generating}
+                  progress={exportProgress}
                   successMessage={successMessage}
                   onRegionChange={changeRegion}
                   onFileNameChange={setFileName}
@@ -5375,15 +5717,41 @@ export default function App() {
             open={layersOpen} onToggle={() => setLayersOpen((open) => !open)}
             hiddenCount={hiddenCount(basemapTree, layers)}
             hiddenNote="Parts of Google's basemap switched off — your own work is unchanged">
-            <p className="workspace-panel-note">Choose what appears on the basemap.</p>
+            <p className="workspace-panel-note">
+              Choose what appears under your work: Google&apos;s basemap and the pricing map.
+            </p>
             <LayersPanel
               title="Layers"
               id="layers"
-              tree={basemapTree}
-              state={layers}
-              collapsed={collapsedLayers}
-              onToggle={(node) => setLayers((state) => toggleLayer(node, state))}
-              onCollapse={collapseLayerGroup}
+              // Pricing Map first: it is what analysts open this panel for.
+              tree={[pricingRoot, ...basemapTree]}
+              state={layersPanelState}
+              collapsed={layersPanelFlipped}
+              onToggle={(node) => {
+                if (!isPricingRow(node.id)) {
+                  setLayers((state) => toggleLayer(node, state));
+                  return;
+                }
+                // Visibility only: a tick decides what is drawn, never what
+                // is open, and the file is fetched on the first one.
+                setPricingVis((state) => toggleLayer(node, state));
+                loadPricingMap();
+              }}
+              onCollapse={(id) => {
+                if (!isPricingRow(id)) {
+                  collapseLayerGroup(id);
+                  return;
+                }
+                // Opening a folder shows nothing and shutting one hides
+                // nothing — only its checkbox does either. Opening the entry
+                // itself is how its rows are asked for.
+                setPricingOpened((was) => {
+                  const next = new Set(was);
+                  if (!next.delete(id)) next.add(id);
+                  return next;
+                });
+                if (id === PRICING_ROOT) loadPricingMap();
+              }}
             />
           </WorkspacePanel>
           </div>
@@ -5501,41 +5869,6 @@ export default function App() {
                     </span>
                   </button>
                 )}
-                {/* The national pricing map, laid under the work as a backdrop.
-                    A toggle rather than a tool: it arms nothing and changes
-                    nothing — it only decides whether the tiers are visible
-                    behind the pins, so it never joins the tools menu and never
-                    turns anything else off. */}
-                {!streetViewOpen && (
-                  <button
-                    type="button"
-                    className={`btn btn-sm map-drop-toggle map-pricing-toggle ${
-                      pricingMapOn ? "is-active" : ""
-                    }`}
-                    aria-label="Pricing map"
-                    aria-pressed={pricingMapOn}
-                    disabled={pricingMapState === "loading"}
-                    title={
-                      pricingMapState === "loading"
-                        ? "Loading the national pricing map…"
-                        : pricingMapState === "missing"
-                          ? "No pricing map file found in national_pricing_map/"
-                          : pricingMapState === "error"
-                            ? `The national pricing map could not be loaded: ${pricingMapError}`
-                            : pricingMapOn
-                              ? `Hide ${pricingMap?.name ?? "the national pricing map"} — reference only, never exported`
-                              : "Show the national pricing map behind your pins — reference only, never exported"
-                    }
-                    onClick={() => setPricingMapOn((was) => !was)}
-                  >
-                    {pricingMapState === "loading" ? (
-                      <IconSpinner size={14} />
-                    ) : (
-                      <IconLayers size={14} />
-                    )}
-                    <span className="map-pricing-label">Pricing map</span>
-                  </button>
-                )}
                 <div className="map-view-toggle" role="group" aria-label="Map view">
                   <button
                     type="button"
@@ -5593,7 +5926,7 @@ export default function App() {
               iconShapes={config.iconShapes}
               routes={routes}
               referenceLayer={pricingMap}
-              showReferenceLayer={pricingMapOn}
+              referenceShown={pricingShown}
               layers={layers}
               hiddenIds={hiddenIds}
               fitItemIds={fitItemIds}
@@ -6135,6 +6468,20 @@ export default function App() {
       />
       <Toasts toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
       <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+      {locationSelection && (
+        <LocationSelectionModal
+          fileName={locationSelection.fileName}
+          options={locationSelection.options}
+          onLoad={(chosen) => {
+            setLocationSelection(null);
+            locationSelection.settle(chosen);
+          }}
+          onCancel={() => {
+            setLocationSelection(null);
+            locationSelection.settle(null);
+          }}
+        />
+      )}
     </div>
   );
 }

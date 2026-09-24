@@ -2,6 +2,8 @@
 // loading the other: places.ts is built over these types, and the saved
 // document below carries a piece of the panel's model back.
 import type { AtrStudyOption, StudyFolderNames, StudyFolderType } from "./naming";
+// Its own module, which reads only this one's types, so there is no cycle.
+import { withLocationDetails } from "./locationDetails";
 
 /** SOURCE is the "not classified yet" state: a pin uploaded from a client's own
  *  KMZ/KML that still wears that file's name, pushpin color and folder until an
@@ -225,7 +227,30 @@ export interface Pin {
   /** Full export-name override. When non-blank it is used verbatim as the
    *  pin's name, replacing the auto-composed "<label|type>-NNN …". */
   nameOverride: string;
-  persons: number;
+  /** How many people are assigned to the location — the card's Person field,
+   *  on every study type (DEV-365). A whole number, 0 or more, or null while
+   *  nobody has given one. It was TMC's own Persons field first; since DEV-367
+   *  it no longer reaches a TMC pin's name as "(2 PERSON)". */
+  persons: number | null;
+  /** How many cameras are assigned to the location — the card's Camera field,
+   *  on every study type. A whole number, 0 or more, or null while nobody has
+   *  given one. Never part of the name. */
+  cameraCount: number | null;
+  /** The analyst's own notes about this location, as typed: line breaks and
+   *  all. Not the uploaded file's note, which is `description`. */
+  locationNotes: string;
+  /** Where the location is in words, as the list it was imported from said
+   *  (DEV-366) — City, State, a County column, the streets its Street cell
+   *  names. Absent, or "" for a part, for anything the import did not give,
+   *  and for a pin that came from anywhere else. What the CSV export writes
+   *  first; see placeDetails.ts. */
+  place?: PlaceDetails;
+  /** What was looked up about the pin's coordinate for the CSV export —
+   *  Google's city, county and state, and the streets meeting there — to fill
+   *  in whatever `place` leaves blank. About the point it was asked for, not
+   *  the pin: once the pin is dragged elsewhere it is not used, and the next
+   *  CSV export asks again. Absent (or null from the server) until then. */
+  placeLookup?: PlaceLookup | null;
   tmcDuration: string;
   /** What is being measured at this ATR, as three independent options in place
    *  of the region-specific "count type" list and free-text duration they
@@ -296,6 +321,26 @@ export type ServerPin = Omit<Pin, "id">;
 export interface LatLon {
   lat: number;
   lon: number;
+}
+
+/**
+ * Where a location is, in words (DEV-366): the columns the CSV export writes
+ * beside a pin's coordinates. "" is a part nobody knows. Up to three streets,
+ * since a count location is usually a junction; the state as its abbreviation.
+ * Mirrors PlaceDetails in backend/app/models.py.
+ */
+export interface PlaceDetails {
+  city: string;
+  county: string;
+  state: string;
+  mainStreet: string;
+  secondaryStreet: string;
+  tertiaryStreet: string;
+}
+
+/** What was found out about one coordinate — `at` — for the CSV export. */
+export interface PlaceLookup extends PlaceDetails {
+  at: LatLon;
 }
 
 /** A polygon's outer boundary drawn on the map (editable) and carried into the export. */
@@ -614,14 +659,15 @@ export interface OtherPreset {
 }
 
 /**
- * Which of the two forms an export is written in.
+ * Which form an export is written in.
  *
- * The same document either way — a KMZ is the KML zipped up as doc.kml, which
- * is what Google Earth saves by default and what the app has always produced.
- * A plain KML is for the client whose system reads the file without unzipping
- * it first, which is the whole of why the choice exists.
+ * KMZ and KML are the same document — a KMZ is the KML zipped up as doc.kml,
+ * which is what Google Earth saves by default and what the app has always
+ * produced. A plain KML is for the client whose system reads the file without
+ * unzipping it first. A CSV is not a map (DEV-366): it is a table of the pins,
+ * one row each, with what is known about where each one is.
  */
-export type ExportFormat = "kmz" | "kml";
+export type ExportFormat = "kmz" | "kml" | "csv";
 
 export interface AppConfig {
   version: string;
@@ -669,6 +715,14 @@ export interface CsvRow {
    *  list without one, which is what sends the row to the geocoder instead. */
   lat: number | null;
   lon: number | null;
+  /** The rest of where the row says it is (DEV-366), kept on its pin for the
+   *  CSV export: a County column, and the streets — from Main/Secondary/
+   *  Tertiary Street columns, or split out of the Street cell. Blank for a
+   *  prepped row's Location, which names the place rather than a street. */
+  county?: string;
+  mainStreet?: string;
+  secondaryStreet?: string;
+  tertiaryStreet?: string;
 }
 
 /**
@@ -983,7 +1037,11 @@ export function newPin(
     label: "",
     customId: "",
     nameOverride: "",
-    persons: 1,
+    // No count until somebody gives one: an empty box, rather than a 1 the
+    // export would report as one person assigned to the location.
+    persons: null,
+    cameraCount: null,
+    locationNotes: "",
     tmcDuration: "",
     // Every study option starts unticked, so a new ATR pin is simply "ATR-001"
     // until an analyst says what is being counted there.
@@ -1014,7 +1072,9 @@ export function newPin(
  * a valid key whenever the pin comes back to that type. So does everything the
  * pin was uploaded with (name, color, folder, description): that is where the
  * pin came from, which no amount of classifying changes — a client's pin keeps
- * the client's name until somebody deliberately types a new one.
+ * the client's name until somebody deliberately types a new one. And so do the
+ * location details every type shares — camera and person counts and the notes
+ * (DEV-365): they describe the place, not the study done there.
  */
 export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin {
   const study = {
@@ -1028,7 +1088,6 @@ export function retypePin(pin: Pin, type: PinType, defaultOtherKey: string): Pin
     type,
     label: "",
     nameOverride: "",
-    persons: type === "TMC" ? pin.persons : 1,
     tmcDuration: type === "TMC" ? pin.tmcDuration : "",
     ...study,
     atrColorKey:
@@ -1044,17 +1103,19 @@ export function preferAppNameForClassifiedImport(pin: Pin, appName: string): Pin
 }
 
 export function withClientId(pin: ServerPin): Pin {
-  return withAtrColor({
-    ...pin,
-    otherSuffix: pin.otherSuffix ?? "",
-    customId: pin.customId ?? "",
-    nameOverride: pin.nameOverride ?? "",
-    sourceName: pin.sourceName ?? "",
-    sourceColorKey: pin.sourceColorKey ?? "",
-    sourceFolder: pin.sourceFolder ?? [],
-    description: pin.description ?? "",
-    id: newId(),
-  });
+  return withLocationDetails(
+    withAtrColor({
+      ...pin,
+      otherSuffix: pin.otherSuffix ?? "",
+      customId: pin.customId ?? "",
+      nameOverride: pin.nameOverride ?? "",
+      sourceName: pin.sourceName ?? "",
+      sourceColorKey: pin.sourceColorKey ?? "",
+      sourceFolder: pin.sourceFolder ?? [],
+      description: pin.description ?? "",
+      id: newId(),
+    }),
+  );
 }
 
 /**
@@ -1172,6 +1233,19 @@ interface ReferenceFeatureBase {
   name?: string;
   /** Folder path from the KML tree, outermost first. */
   folder?: string[];
+  /**
+   * Each of those folders' own number in the file, in step with `folder`.
+   * What tells two sibling folders of the same name apart — the real map has
+   * a pair — so the Layers panel's tree is keyed on these, not on the names.
+   * Absent from a layer a browser cached before they were served.
+   */
+  folderIds?: number[];
+  /**
+   * Which <Placemark> the geometry came from, numbered through the file. The
+   * pieces of one MultiGeometry placemark share it, and are one row of the
+   * tree. Absent where `folderIds` is.
+   */
+  placemark?: number;
   style?: ReferenceStyle;
 }
 
@@ -1181,7 +1255,7 @@ export type ReferenceFeature =
   | (ReferenceFeatureBase & { kind: "polygon"; rings: ReferencePoint[][] });
 
 export interface ReferenceLayer {
-  /** The KML document's own title, shown in the toggle's tooltip. */
+  /** The KML document's own title — or the file's name, when it has none. */
   name: string;
   fileName: string;
   /** The source file's mtime — what "updated" means for a swapped-in KMZ. */

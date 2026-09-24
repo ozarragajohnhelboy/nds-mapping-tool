@@ -50,7 +50,6 @@ vi.mock("./maps", () => ({
 import {
   fetchConfig,
   fetchMyPlaces,
-  fetchReferenceLayer,
   generateKmz,
   parseCsvFile,
   parseFile,
@@ -92,6 +91,8 @@ const serverPin = (origName: string): ServerPin => ({
   customId: "",
   nameOverride: "",
   persons: 1,
+  cameraCount: null,
+  locationNotes: "",
   tmcDuration: "",
   atrVolume: false,
   atrClass: false,
@@ -203,6 +204,15 @@ const returnToTemporary = (fileName: string) =>
  */
 async function importTwoPins(): Promise<void> {
   await openStudyFile();
+}
+
+/**
+ * Load every location of the list just uploaded. A location list stops to ask
+ * which of its locations to load before anything goes on the map (DEV-368);
+ * these tests want them all, which is what the picker opens on.
+ */
+async function loadEveryLocation(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: /^Load \(\d+\)$/ }));
 }
 
 beforeAll(() => {
@@ -426,6 +436,12 @@ describe("importing a prepped location list", () => {
     });
   };
 
+  /** Upload it, and load every location in it once the picker asks. */
+  const importList = async (name?: string) => {
+    uploadCsv(name);
+    await loadEveryLocation();
+  };
+
   it("places every row and tags it with the Custom ID the file gave", async () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [
@@ -435,7 +451,7 @@ describe("importing a prepped location list", () => {
         prepped("5300 S Irving St", 39.618748, -105.030289),
       ],
     });
-    uploadCsv();
+    await importList();
 
     await screen.findAllByText(/3 locations added/);
     expect(pinNames()).toEqual([
@@ -457,7 +473,7 @@ describe("importing a prepped location list", () => {
         prepped("3600 W Berry Ave", 39.61685, -105.036116),
       ],
     });
-    uploadCsv("test coordinates.csv");
+    await importList("test coordinates.csv");
     await screen.findAllByText(/2 locations added/);
     // And the sidebar says what to do with it next.
     await screen.findByText(/Drag test coordinates\.csv onto My Places to keep it/);
@@ -483,7 +499,7 @@ describe("importing a prepped location list", () => {
         prepped("3600 W Berry Ave", 39.61685, -105.036116, "ABC-12346"),
       ],
     });
-    uploadCsv();
+    await importList();
     await screen.findAllByText(/2 locations added/);
     expect(pinNames()).toEqual(["TMC-001 ABC-12345", "TMC-002 ABC-12346"]);
 
@@ -521,7 +537,7 @@ describe("importing a prepped location list", () => {
         prepped("Degarmo Rd", 41.71, -73.79, "821017"),
       ],
     });
-    uploadCsv();
+    await importList();
     await screen.findAllByText(/3 locations added/);
     expect(pinNames()).toEqual([
       "TMC-001 821007",
@@ -552,7 +568,7 @@ describe("importing a prepped location list", () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [prepped("Creek Rd", 41.79, -73.93, "821007")],
     });
-    uploadCsv();
+    await importList();
     await screen.findAllByText(/1 location added/);
 
     await user.click(
@@ -572,11 +588,12 @@ describe("importing a prepped location list", () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [prepped("E. Mineral Ave / E. Kettle", 39.576794, -104.980516, "ABC-12352")],
     });
-    uploadCsv();
+    await importList();
 
     await screen.findAllByText(/1 location added/);
-    expect(pinDrawer().querySelector(".pin-origin")?.textContent).toBe(
-      "Source: E. Mineral Ave / E. Kettle",
+    // On the card as its address, without the old "Source:" (DEV-367).
+    expect(pinDrawer().querySelector(".pin-address")?.textContent).toBe(
+      "E. Mineral Ave / E. Kettle",
     );
   });
 
@@ -584,7 +601,7 @@ describe("importing a prepped location list", () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [prepped("7900 S Broadway", 39.572946, -105.988335, "ABC-12351")],
     });
-    uploadCsv();
+    await importList();
 
     await screen.findAllByText(/1 location added/);
     expect(pinDrawer().querySelector(".coord-text")?.textContent).toBe(
@@ -596,7 +613,7 @@ describe("importing a prepped location list", () => {
     vi.mocked(parseCsvFile).mockResolvedValue({
       rows: [prepped("2200 W Ridge Road", 39.599578, -105.014023, "ABC-12348")],
     });
-    uploadCsv();
+    await importList();
 
     await screen.findAllByText(
       /1 location added\. 1 placed from the Coordinates column\. 1 tagged with their Custom ID\./,
@@ -704,110 +721,10 @@ describe("the map view", () => {
   });
 });
 
-/**
- * The national pricing map is a backdrop, not part of the map being built. The
- * promises it has to keep are that it costs nothing until somebody asks for it,
- * that it survives a reload, and — above all — that it never becomes the user's
- * content. The last one is structural: the layer is held outside `doc`, so the
- * export and the undo history cannot see it. These check the visible half.
- */
-describe("the national pricing map", () => {
-  const pricingToggle = () => screen.getByRole("button", { name: /Pricing map/ });
-
-  const LAYER = {
-    name: "National Pricing Map updated 3.2.2026",
-    fileName: "pricing.kmz",
-    updatedAt: 1_700_000_000,
-    features: [{ kind: "point" as const, at: [-83.9, 35.9] as [number, number] }],
-  };
-
-  beforeEach(() => {
-    localStorage.clear();
-    vi.mocked(fetchReferenceLayer).mockReset().mockResolvedValue(LAYER);
-  });
-
-  it("is off, and unfetched, until it is asked for", async () => {
-    await renderApp();
-    expect(pricingToggle()).toHaveAttribute("aria-pressed", "false");
-    expect(fetchReferenceLayer).not.toHaveBeenCalled();
-  });
-
-  it("fetches the layer the first time it is switched on", async () => {
-    await renderApp();
-    await userEvent.click(pricingToggle());
-
-    await waitFor(() => expect(fetchReferenceLayer).toHaveBeenCalledTimes(1));
-    expect(pricingToggle()).toHaveAttribute("aria-pressed", "true");
-  });
-
-  it("keeps the layer when it is switched off, rather than re-downloading it", async () => {
-    await renderApp();
-    await userEvent.click(pricingToggle());
-    await waitFor(() => expect(fetchReferenceLayer).toHaveBeenCalledTimes(1));
-
-    await userEvent.click(pricingToggle());
-    await userEvent.click(pricingToggle());
-
-    expect(pricingToggle()).toHaveAttribute("aria-pressed", "true");
-    expect(fetchReferenceLayer).toHaveBeenCalledTimes(1);
-  });
-
-  // Every session starts on the map being built. The toggle is deliberately not
-  // remembered: a backdrop switched on once used to come back up over the work
-  // on every reload, until somebody found the button again and switched it off.
-  it("comes back off after a reload, however it was left", async () => {
-    await renderApp();
-    await userEvent.click(pricingToggle());
-    await waitFor(() => expect(pricingToggle()).toHaveAttribute("aria-pressed", "true"));
-
-    cleanup(); // a refresh: the app is rebuilt, browser storage is not cleared
-    await renderApp();
-
-    expect(pricingToggle()).toHaveAttribute("aria-pressed", "false");
-    // And nothing was fetched to put it back up.
-    expect(fetchReferenceLayer).toHaveBeenCalledTimes(1);
-  });
-
-  it("says so when the folder holds no pricing map", async () => {
-    vi.mocked(fetchReferenceLayer).mockResolvedValue(null);
-    await renderApp();
-
-    await userEvent.click(pricingToggle());
-
-    await screen.findByText(/No pricing map file found/);
-  });
-
-  it("reports a file it cannot read without breaking the map", async () => {
-    vi.mocked(fetchReferenceLayer).mockRejectedValue(new Error("not a readable KMZ"));
-    await renderApp();
-
-    await userEvent.click(pricingToggle());
-
-    await screen.findByText(/Could not load the national pricing map: not a readable KMZ/);
-    // The rest of the map is untouched — the layer was only ever a backdrop —
-    // and the toggle stays live, so switching it off and on retries the fetch.
-    expect(pricingToggle()).toBeEnabled();
-    expect(undoButton()).toBeInTheDocument();
-  });
-
-  it("never becomes part of the map being built", async () => {
-    await renderApp();
-    await importTwoPins();
-    const namesBefore = pinNames();
-
-    await userEvent.click(pricingToggle());
-    await waitFor(() => expect(fetchReferenceLayer).toHaveBeenCalledTimes(1));
-    await userEvent.click(pricingToggle());
-
-    // Switching a backdrop on and off is not an edit: it leaves no undo step
-    // and adds nothing to the map. That is the same fact the export relies on —
-    // the layer is held outside the document generateKmz is built from, so
-    // there is no argument it could ride out on.
-    expect(pinNames()).toEqual(namesBefore);
-    // Still the import — the toggle added no step of its own on top of it.
-    expect(undoButton()).toHaveAccessibleName("Undo opening study.kmz");
-  });
-});
+// The national pricing map lives in the Layers panel now, with a folder tree of
+// its own (DEV-369). Its tests — costs nothing until asked for, comes back off
+// after a reload, never becomes content — are in
+// tests/pricingMapLayersApp.test.tsx, beside the rest of that ticket's.
 
 /**
  * A route is a set of things that have to stay together: two dots, the line
@@ -1199,6 +1116,8 @@ describe("camera labels", () => {
     // Retyping that pin sends it to the front of the (empty) ATR run, so it is
     // ATR-001 now — and the camera has to be CAM-001 or it files under TMC-001.
     const card = pinDrawer().querySelector<HTMLElement>(".pin-card:nth-of-type(2)")!;
+    // The type is in the card's details since DEV-367.
+    await user.click(within(card).getByRole("button", { name: /^Show details for/ }));
     await user.selectOptions(within(card).getByLabelText("Pin study type"), "ATR");
     expect(pinNames()).toEqual(["TMC-001", "ATR-001"]);
     await waitFor(() => expect(field).toHaveValue("CAM-001"));
@@ -2146,6 +2065,7 @@ describe("places", () => {
       fireEvent.change(input, {
         target: { files: [new File(["Location,Coordinates"], "prepped.csv", { type: "text/csv" })] },
       });
+      await loadEveryLocation();
       await screen.findAllByText(/1 location added/);
       expect(pinNames()).toEqual(["TMC-001 821007"]);
       openPlacesPanel();
@@ -2679,6 +2599,7 @@ describe("places", () => {
       fireEvent.change(input, {
         target: { files: [new File(["Location,Coordinates"], name, { type: "text/csv" })] },
       });
+      await loadEveryLocation();
       await screen.findAllByText(/2 locations added/);
     }
 

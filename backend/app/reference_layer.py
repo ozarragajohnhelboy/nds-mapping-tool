@@ -17,10 +17,11 @@ The conversion is lossy on purpose:
 - <LookAt>/<Camera> viewpoints, altitudes and 15-decimal coordinate noise are
   dropped; 5 decimals is ~1 m, far past what a pricing radius needs.
 - Styles collapse to what a browser overlay can draw: stroke, fill, width, icon.
-Together those turn a 17 MB KML into a payload nginx gzips to a few hundred KB.
+Together those turn a 17 MB KML into a payload nginx gzips to a couple of MB.
 """
 from __future__ import annotations
 
+import itertools
 import logging
 import re
 import zipfile
@@ -270,18 +271,54 @@ def _geometries(elem: Any) -> Iterator[dict[str, Any]]:
             yield from _geometries(child)
 
 
-def _walk(container: Any, styles: dict[str, dict[str, Any]], folder: list[str]) -> Iterator[dict[str, Any]]:
+class _Ordinals:
+    """Running numbers for the folders and placemarks met on the walk.
+
+    They are what the Layers panel's tree is keyed on, because names alone do
+    not tell the file's rows apart: the real map has two sibling folders both
+    called "Northeast Private Tier Map", and the same tier name on a polygon
+    and on the outline drawn round it. Numbered in document order, so they are
+    stable for as long as the file is.
+    """
+
+    def __init__(self) -> None:
+        self.folders = itertools.count()
+        self.placemarks = itertools.count()
+
+
+def _walk(
+    container: Any,
+    styles: dict[str, dict[str, Any]],
+    folder: list[str],
+    folder_ids: list[int],
+    ordinals: _Ordinals,
+) -> Iterator[dict[str, Any]]:
     """Depth-first walk yielding one feature per drawable geometry.
 
     Folders are carried down as a path so the frontend can group the layer the
-    way Google Earth's sidebar does, without a second pass over the tree.
+    way Google Earth's sidebar does, without a second pass over the tree: the
+    names, and beside them each folder's own number (`folderIds`, in step with
+    `folder`). Every feature also carries its placemark's number, so the pieces
+    of one <MultiGeometry> placemark stay one row there — one checkbox for the
+    whole of a city drawn as five polygons. A nameless container is no row of
+    its own and adds nothing to either path.
     """
     for child in container:
         tag = _local(child.tag)
         if tag in ("Document", "Folder"):
             name = _direct_child_text(child, "name")
-            yield from _walk(child, styles, folder + [name] if name else folder)
+            if name:
+                yield from _walk(
+                    child,
+                    styles,
+                    folder + [name],
+                    folder_ids + [next(ordinals.folders)],
+                    ordinals,
+                )
+            else:
+                yield from _walk(child, styles, folder, folder_ids, ordinals)
         elif tag == "Placemark":
+            placemark = next(ordinals.placemarks)
             style = dict(styles.get(_direct_child_text(child, "styleUrl").lstrip("#"), {}))
             # An inline <Style> on the placemark itself wins over the shared id.
             inline = _direct_child(child, "Style")
@@ -289,11 +326,12 @@ def _walk(container: Any, styles: dict[str, dict[str, Any]], folder: list[str]) 
                 style.update(_style_of(inline))
             name = _direct_child_text(child, "name")
             for geometry in _geometries(child):
-                feature: dict[str, Any] = {**geometry}
+                feature: dict[str, Any] = {**geometry, "placemark": placemark}
                 if name:
                     feature["name"] = name
                 if folder:
                     feature["folder"] = folder
+                    feature["folderIds"] = folder_ids
                 if style:
                     feature["style"] = style
                 yield feature
@@ -387,7 +425,7 @@ def parse_layer(path: Path) -> dict[str, Any]:
         raise ReferenceLayerError(f"{path.name} is not valid KML: {exc}") from exc
 
     styles = _collect_styles(root)
-    features = list(_walk(root, styles, []))
+    features = list(_walk(root, styles, [], [], _Ordinals()))
     document = _descendant(root, "Document")
     title = _direct_child_text(document, "name") if document is not None else ""
 

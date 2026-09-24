@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { OtherPreset, Pin, PinType } from "../types";
 import { pinAccentHex } from "../types";
+import { pinAddress } from "../locationDetails";
 import { PinDetails } from "./PinDetails";
 import { PricingDistanceRow } from "./PricingDistanceRow";
-import { IconChevronRight, IconPin, IconX } from "./icons";
+import { IconChevronDown, IconPin, IconTrash } from "./icons";
 
 interface Props {
   pin: Pin;
@@ -60,6 +61,7 @@ export function PinCard({
   onFocusMap,
 }: Props) {
   const accent = pinAccentHex(pin, presets, defaultOtherKey);
+  const address = pinAddress(pin, name);
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = `pin-details-${pin.id}`;
@@ -104,25 +106,32 @@ export function PinCard({
       onMouseLeave={() => onHover(false)}
       onClick={(event) => {
         const target = event.target as HTMLElement;
-        if (!target.closest("button, input, select, label")) onFocusMap();
+        if (!target.closest("button, input, select, textarea, label")) onFocusMap();
       }}
     >
+      {/* The summary (DEV-367): what the pin is, where it is and its
+          coordinate, one line each, with its two controls stacked in a column
+          of their own on the right. Everything that is edited — the study
+          type included — is in the details the lower control opens. */}
       <div className="pin-card-head">
-        <label className="pin-select" title="Select this pin for bulk study changes">
-          <input
-            type="checkbox"
-            checked={selected}
-            aria-label={`Select ${name}`}
-            onChange={onToggleSelect}
-          />
-        </label>
-        <div className="pin-card-title">
-          <div className="pin-name" title={`Current export name: ${name}`}>
-            {name}
+        <div className="pin-card-summary">
+          <div className="pin-card-title-row">
+            <label className="pin-select" title="Select this pin for bulk study changes">
+              <input
+                type="checkbox"
+                checked={selected}
+                aria-label={`Select ${name}`}
+                onChange={onToggleSelect}
+              />
+            </label>
+            <div className="pin-name" title={`Current export name: ${name}`}>
+              {name}
+            </div>
           </div>
-          {pin.origName !== name && (
-            <div className="pin-origin" title={`Imported as ${pin.origName}`}>
-              Source: {pin.origName}
+          {address && (
+            <div className="pin-address" title={address}>
+              <IconPin size={13} />
+              <span className="pin-address-text">{address}</span>
             </div>
           )}
           <div className="coord-text">
@@ -135,47 +144,28 @@ export function PinCard({
             </span>
           </div>
         </div>
-        <button
-          className="icon-btn pin-focus-btn"
-          title="Focus this pin on the map"
-          aria-label={`Focus ${name} on the map`}
-          onClick={onFocusMap}
-        >
-          <IconPin size={13} />
-        </button>
-        <select
-          className="tag-select"
-          value={pin.type}
-          aria-label="Pin study type"
-          onChange={(event) => onTypeChange(event.target.value as PinType)}
-        >
-          {/* Always offered, so classifying a pin by mistake is one click to
-              undo: back to unassigned restores the name it was uploaded with. */}
-          <option value="SOURCE">— unassigned —</option>
-          <option value="TMC">TMC</option>
-          <option value="ATR">ATR</option>
-          <option value="DWY">DWY</option>
-          <option value="OTHER">OTHER</option>
-        </select>
-        <button
-          type="button"
-          className="pin-details-toggle"
-          aria-expanded={detailsOpen}
-          aria-controls={detailsId}
-          aria-label={detailsOpen ? `Hide details for ${name}` : `Show details for ${name}`}
-          onClick={() => setDetailsOpen((open) => !open)}
-          title={detailsOpen ? "Hide pin details" : "Show pin details"}
-        >
-          <IconChevronRight size={13} />
-        </button>
-        <button
-          className="icon-btn icon-btn-danger"
-          title="Remove this pin"
-          aria-label={`Remove pin ${name}`}
-          onClick={onDelete}
-        >
-          <IconX size={13} />
-        </button>
+        <div className="pin-card-actions">
+          <button
+            type="button"
+            className="icon-btn icon-btn-danger"
+            title="Remove this pin"
+            aria-label={`Remove pin ${name}`}
+            onClick={onDelete}
+          >
+            <IconTrash size={14} />
+          </button>
+          <button
+            type="button"
+            className="pin-details-toggle"
+            aria-expanded={detailsOpen}
+            aria-controls={detailsId}
+            aria-label={detailsOpen ? `Hide details for ${name}` : `Show details for ${name}`}
+            onClick={() => setDetailsOpen((open) => !open)}
+            title={detailsOpen ? "Hide pin details" : "Show pin details"}
+          >
+            <IconChevronDown size={14} />
+          </button>
+        </div>
       </div>
 
       <PricingDistanceRow pin={pin} measuring={measuring} onClear={onClearMeasure} />
@@ -190,6 +180,7 @@ export function PinCard({
             defaultOtherKey={defaultOtherKey}
             onPatch={onPatch}
             onCommitName={onCommitName}
+            onTypeChange={onTypeChange}
           />
         </div>
       )}

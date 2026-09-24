@@ -65,7 +65,9 @@ def a_pin(**over) -> dict:
         "label": "",
         "customId": "",
         "nameOverride": "",
-        "persons": 1,
+        "persons": None,
+        "cameraCount": None,
+        "locationNotes": "",
         "tmcDuration": "",
         "atrVolume": False,
         "atrClass": False,
@@ -409,6 +411,59 @@ def test_a_dwy_pin_its_teal_area_and_its_folder_name_are_kept(client):
         ("a2", ""),
     ]
     assert document["studyFolders"] == {"DWY": "Driveways"}
+
+
+def test_every_pins_location_details_survive_a_sign_out(client):
+    """DEV-365: Camera, Person and Location Notes on every type, each pin's own
+    — zero is a count, and a count nobody gave stays empty."""
+    notes = 'Gate code 4471 — ask for "Sam".\n\nPark on the east side & walk in.'
+    details = [
+        ("t1", "TMC", 2, 3, notes),
+        ("a1", "ATR", 0, 0, ""),
+        ("d1", "DWY", 1, None, "Two driveways"),
+        ("o1", "OTHER", None, 4, ""),
+    ]
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [
+                a_pin(id=pin_id, type=pin_type, cameraCount=cams, persons=people,
+                      locationNotes=text)
+                for pin_id, pin_type, cams, people, text in details
+            ]
+        },
+    )
+
+    pins = client.get("/api/my-places").json()["document"]["pins"]
+    assert [
+        (pin["id"], pin["type"], pin["cameraCount"], pin["persons"], pin["locationNotes"])
+        for pin in pins
+    ] == details
+
+
+def test_a_row_saved_before_location_details_keeps_only_tmc_person_counts(client, store):
+    """Saved when only a TMC pin had a Persons field: a TMC pin keeps its count,
+    and every other type loses the 1 it was made with, which nobody entered."""
+    legacy = []
+    for pin_id, pin_type, persons in (("t1", "TMC", 3), ("t2", "TMC", 1), ("a1", "ATR", 1),
+                                      ("o1", "OTHER", 1)):
+        pin = a_pin(id=pin_id, type=pin_type, persons=persons)
+        del pin["cameraCount"], pin["locationNotes"]
+        legacy.append(pin)
+    store.rows["nds-26013"] = {"pins": legacy}
+
+    pins = client.get("/api/my-places").json()["document"]["pins"]
+    assert [(pin["id"], pin["persons"]) for pin in pins] == [
+        ("t1", 3), ("t2", 1), ("a1", None), ("o1", None),
+    ]
+    assert all(pin["cameraCount"] is None and pin["locationNotes"] == "" for pin in pins)
+
+
+@pytest.mark.parametrize("field", ["cameraCount", "persons"])
+@pytest.mark.parametrize("value", [-1, 2.5, "two"])
+def test_a_count_that_is_not_a_whole_number_is_refused(client, field, value):
+    response = client.put("/api/my-places", json={"pins": [a_pin(**{field: value})]})
+    assert response.status_code == 422
 
 
 def test_an_area_color_this_build_does_not_know_does_not_lose_the_row(client, store):

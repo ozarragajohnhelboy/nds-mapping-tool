@@ -43,6 +43,8 @@ vi.mock("../src/maps", () => ({
 }));
 
 import { fetchConfig, fetchMyPlaces, generateKmz, parseCsvFile } from "../src/api";
+import { loadEveryLocation } from "./locationSelectionHelpers";
+import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 /** South Central was the one region with a red/green toggle; the swatches have
  *  to be the same three in it and everywhere else. */
@@ -111,7 +113,7 @@ const tick = (details: HTMLElement, ...names: string[]) =>
 
 /** Show a card's details, whatever it is called by now. */
 async function openDetails(details: HTMLElement): Promise<void> {
-  await userEvent.click(within(details).getByRole("button", { name: /^Show details for/ }));
+  await showDetails(details);
 }
 
 /** The pin wears `label` everywhere the panel shows it: its swatch is the one
@@ -141,10 +143,11 @@ async function twoAtrPins(): Promise<HTMLElement> {
   fireEvent.change(input, {
     target: { files: [new File(["Location,Coordinates"], "sites.csv", { type: "text/csv" })] },
   });
+  await loadEveryLocation();
   await screen.findAllByText(/2 locations added/);
 
-  await user.selectOptions(within(card(1)).getByLabelText("Pin study type"), "ATR");
-  await user.selectOptions(within(card(2)).getByLabelText("Pin study type"), "ATR");
+  await user.selectOptions(await studyTypeSelect(card(1)), "ATR");
+  await user.selectOptions(await studyTypeSelect(card(2)), "ATR");
   expect(pinNames()).toEqual(["ATR-001", "ATR-002"]);
   await openDetails(card(1));
   return card(1);
@@ -220,10 +223,10 @@ describe("the Pin color control", () => {
     await start();
     await twoAtrPins();
     const pinId = card(2).dataset.pinId!;
-    await userEvent.selectOptions(within(cardFor(pinId)).getByLabelText("Pin study type"), "TMC");
+    await userEvent.selectOptions(await studyTypeSelect(cardFor(pinId)), "TMC");
     await openDetails(cardFor(pinId));
 
-    expect(within(cardFor(pinId)).getByText("Persons")).toBeInTheDocument();
+    expect(within(cardFor(pinId)).getByText("Duration")).toBeInTheDocument();
     expect(within(cardFor(pinId)).queryByRole("radiogroup", { name: "Pin color" })).toBeNull();
   });
 });
@@ -391,8 +394,8 @@ describe("retyping", () => {
     await tick(details, "Class");
     expectWearing(details, "Purple");
 
-    await user.selectOptions(within(cardFor(pinId)).getByLabelText("Pin study type"), "TMC");
-    await user.selectOptions(within(cardFor(pinId)).getByLabelText("Pin study type"), "ATR");
+    await user.selectOptions(await studyTypeSelect(cardFor(pinId)), "TMC");
+    await user.selectOptions(await studyTypeSelect(cardFor(pinId)), "ATR");
     const back = cardFor(pinId);
     if (!within(back).queryByRole("radiogroup", { name: "Pin color" })) await openDetails(back);
 

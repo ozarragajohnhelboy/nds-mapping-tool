@@ -148,6 +148,12 @@ _TABLE_HEADINGS = frozenset(
         "city",
         "state",
         "customid",
+        # The columns the CSV export writes that a location list may carry too
+        # (DEV-366) — so the export's own sheet reads back as a list.
+        "county",
+        "mainstreet",
+        "secondarystreet",
+        "tertiarystreet",
     }
 )
 # An end of a route that already names both of its roads — "US Alt 27 & April
@@ -155,6 +161,9 @@ _TABLE_HEADINGS = frozenset(
 # than the cross street alone. The "&" an analyst has always typed between two
 # roads, or the "@" some write instead. See _junction.
 _NAMES_A_JUNCTION_RE = re.compile(r"[&@]")
+# The columns a list may name a location's streets in one by one (DEV-366), in
+# the order the CSV export writes them: main, secondary, tertiary.
+_STREET_COLUMNS = ("mainstreet", "secondarystreet", "tertiarystreet")
 # Where Excel counts its dates from. A cell somebody typed "9/21/2026" into is
 # stored in an .xlsx as the number of days since this — 46286 — and only the
 # cell's number format, which is not read here, says it is a date at all.
@@ -955,6 +964,23 @@ def _custom_id(raw: list[str], index: int | None) -> str:
     return match.group(1) if match else value
 
 
+def _streets(text: str) -> tuple[str, str, str]:
+    """The main, secondary and tertiary street a Street cell names (DEV-366).
+
+    "Main St & Oak Ave" is a junction of two, split on the "&" an analyst types
+    between roads or the "@" some write instead — the same marks _junction
+    reads. A road with a slash in it ("SR 16/US 29") is one road with two names,
+    so a slash splits nothing. A fourth road and beyond stay on the third,
+    joined the way they were written, rather than being dropped.
+    """
+    parts = [part.strip() for part in _NAMES_A_JUNCTION_RE.split(text)]
+    parts = [part for part in parts if part]
+    if len(parts) > 3:
+        parts = [*parts[:2], " & ".join(parts[2:])]
+    main, secondary, tertiary = [*parts, "", "", ""][:3]
+    return main, secondary, tertiary
+
+
 def _location_rows(raw_rows: list[list[str]], headed: bool = False) -> list[CsvRow]:
     """Location rows out of either layout; skips blank lines and a header row.
 
@@ -970,7 +996,12 @@ def _location_rows(raw_rows: list[list[str]], headed: bool = False) -> list[CsvR
     coordinates turned out to be unreadable.
 
     A "Custom ID" column comes along in either — the client's own reference for
-    the location, which the import names its pins by.
+    the location, which the import names its pins by. So do a County column and
+    Main, Secondary and Tertiary Street columns (DEV-366), which are what the
+    CSV export writes: a list carrying its streets one to a column is read as
+    though its Street cell had named them all, and one with a Street cell has
+    its streets split out of that. A Location is a place's name, not a street,
+    and names none.
 
     `headed` says the first row is known to be the headings — the standard
     template's table, found by them — rather than left to the guess above.
@@ -980,6 +1011,10 @@ def _location_rows(raw_rows: list[list[str]], headed: bool = False) -> list[CsvR
     state_index: int | None = 2
     custom_id_index: int | None = None
     coordinates_index: int | None = None
+    county_index: int | None = None
+    street_indexes: tuple[int | None, ...] = ()
+    # Whether the Street a row is read with is really its Location.
+    street_is_location = False
 
     if raw_rows and (headed or _CSV_HEADER_RE.search(" ".join(raw_rows[0]))):
         header = [cell.strip().lower() for cell in raw_rows[0]]
@@ -989,17 +1024,34 @@ def _location_rows(raw_rows: list[list[str]], headed: bool = False) -> list[CsvR
         custom_id_index = _named_index(header, "customid")
         coordinates_index = _named_index(header, "coordinates", "coordinate")
         location_index = _named_index(header, "location", "locations")
+        county_index = _named_index(header, "county")
+        street_indexes = tuple(_named_index(header, name) for name in _STREET_COLUMNS)
+        streets_named = any(index is not None for index in street_indexes)
         if coordinates_index is None and location_index is None:
-            street_index = 0 if street_index is None else street_index
+            # A list naming its streets column by column has them there, not
+            # in whatever its first column happens to be.
+            if street_index is None and not streets_named:
+                street_index = 0
             city_index = 1 if city_index is None else city_index
             state_index = 2 if state_index is None else state_index
         elif street_index is None:
             street_index = location_index
+            street_is_location = location_index is not None
         raw_rows = raw_rows[1:]
 
     rows: list[CsvRow] = []
     for raw in raw_rows:
+        named = tuple(_cell(raw, index) for index in street_indexes)
         street = _cell(raw, street_index)
+        if any(named):
+            streets = (*named, "", "", "")[:3]
+            # What the row is called, and geocoded from, when it has no Street
+            # cell of its own: the junction its columns name.
+            street = street or " & ".join(part for part in named if part)
+        elif street_is_location:
+            streets = ("", "", "")
+        else:
+            streets = _streets(street)
         city = _cell(raw, city_index)
         state = _cell(raw, state_index)
         at = _coordinate_pair(_cell(raw, coordinates_index))
@@ -1017,6 +1069,10 @@ def _location_rows(raw_rows: list[list[str]], headed: bool = False) -> list[CsvR
                 custom_id=_custom_id(raw, custom_id_index),
                 lat=at[0] if at else None,
                 lon=at[1] if at else None,
+                county=_cell(raw, county_index),
+                main_street=streets[0],
+                secondary_street=streets[1],
+                tertiary_street=streets[2],
             )
         )
     return rows
@@ -1184,14 +1240,20 @@ def _junction(main_road: str, cross_street: str) -> str:
 
 
 def _route_end(main_road: str, cross_street: str, city: str, state: str, custom_id: str) -> CsvRow:
-    """One end of a route, in the shape every location downstream is read in."""
+    """One end of a route, in the shape every location downstream is read in —
+    its streets included, which for "Creek Rd & East Dorsey Ln" are the main
+    road and the cross street the run begins or ends at."""
     street = _junction(main_road, cross_street)
+    main_street, secondary_street, tertiary_street = _streets(street)
     return CsvRow(
         street=street,
         city=city,
         state=state,
         address=", ".join(part for part in (street, city, state) if part),
         custom_id=custom_id,
+        main_street=main_street,
+        secondary_street=secondary_street,
+        tertiary_street=tertiary_street,
     )
 
 

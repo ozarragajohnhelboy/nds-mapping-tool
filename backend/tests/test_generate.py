@@ -94,7 +94,7 @@ def test_a_kept_client_name_still_takes_the_study_settings():
             other_suffix="212"),
     ]
     assert build_names(pins) == [
-        "Bon Air St 6HR (2 PERSON)",
+        "Bon Air St 6HR",
         "W 9th St Volume Class",
         "Front St",
         "Live Oak Rd",  # no automatic "-001" bolted onto a client's name

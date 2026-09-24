@@ -100,6 +100,7 @@ recovery:
 """
 import io
 import json
+import re
 import zipfile
 from typing import Callable
 
@@ -597,6 +598,50 @@ def _render_folders(
     return tree.get((), "") + render(())
 
 
+def _pin_placemark_ids(pins: list[Pin]) -> list[str]:
+    """Each pin's placemark id — tmc-pin-001, atr-pin-001, … — numbered per
+    type in list order, whatever folder the pin ends up in."""
+    counters = {"TMC": 0, "ATR": 0, "DWY": 0, "OTHER": 0, "SOURCE": 0}
+    ids: list[str] = []
+    for pin in pins:
+        counters[pin.type] += 1
+        ids.append(f"{PIN_ID_PREFIX[pin.type]}-{pad(counters[pin.type])}")
+    return ids
+
+
+# A pin's own placemark, by the id _pin_placemark_ids gives it. Names, notes,
+# descriptions and folder names are all escaped on the way into the document,
+# so nothing but a pin can open with this.
+_PIN_PLACEMARK_RE = re.compile(r'<Placemark id="([a-z]+-pin-\d+)">')
+
+
+def pin_document_order(
+    pins: list[Pin],
+    polygons: list[MapPolygon] | None = None,
+    cameras: list[MapCamera] | None = None,
+    paths: list[MapPath] | None = None,
+    icons: list[MapIcon] | None = None,
+    nodes: list[ExportNode] | None = None,
+    study_folders: dict[str, str] | None = None,
+) -> list[int]:
+    """The indexes of `pins` in the order the exported document lists them —
+    which is the order the Places panel shows them in (DEV-366).
+
+    Read off the document build_kml writes rather than worked out a second
+    time: the arrangement has a good many rules — a client's folders, the type
+    folders after them, a folder's own rows ahead of the folders inside it, and
+    a client's path or camera claiming a folder before a pin fills it — and a
+    copy of them kept for the CSV would be a second arrangement to drift. So
+    the CSV's rows come in exactly the order Google Earth lists the KMZ's pins.
+    A pin the document somehow left out still gets its row, after the rest.
+    """
+    kml = build_kml(pins, polygons, cameras, paths, icons, nodes, study_folders)
+    index_of = {placemark_id: index for index, placemark_id in enumerate(_pin_placemark_ids(pins))}
+    order = [index_of[found] for found in _PIN_PLACEMARK_RE.findall(kml) if found in index_of]
+    listed = set(order)
+    return order + [index for index in range(len(pins)) if index not in listed]
+
+
 def build_kml(
     pins: list[Pin],
     polygons: list[MapPolygon] | None = None,
@@ -692,11 +737,7 @@ def build_kml(
     # filed: a pin's number is its place in its type's run across the map, not
     # within whichever folder it is written in.
     names = build_names(pins)
-    counters = {"TMC": 0, "ATR": 0, "DWY": 0, "OTHER": 0, "SOURCE": 0}
-    pin_ids: list[str] = []
-    for pin in pins:
-        counters[pin.type] += 1
-        pin_ids.append(f"{PIN_ID_PREFIX[pin.type]}-{pad(counters[pin.type])}")
+    pin_ids = _pin_placemark_ids(pins)
     camera_ids = [f"camera-{pad(index + 1)}" for index in range(len(cameras))]
     icon_ids = [f"icon-{pad(index + 1)}" for index in range(len(icons))]
     known = {node.key for node in nodes}

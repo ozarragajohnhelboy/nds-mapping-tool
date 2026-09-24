@@ -31,6 +31,7 @@ from .database import (
     record_file_activity,
     save_my_places,
 )
+from .csv_export import build_csv
 from .kml_io import ParseError, parse_location_file, parse_route_file, parse_upload
 from .kmz_builder import build_kml, build_kmz
 from .naming import export_filename
@@ -285,7 +286,7 @@ async def parse_route_list(request: Request, file: UploadFile = File(...)) -> Pa
 
 @router.post("/generate")
 def generate(payload: GenerateRequest, request: Request) -> Response:
-    """Build the KMZ or KML and return it as a download."""
+    """Build the KMZ, KML or CSV and return it as a download."""
     # Pins are the usual content, but a map carrying only cameras, icons, paths
     # or study areas is still a map worth a file — only an empty one has nothing
     # to say.
@@ -297,10 +298,11 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
         or payload.paths
     ):
         raise HTTPException(status_code=422, detail="Nothing to export.")
-    # The same document either way — build_kmz is build_kml zipped — so the
-    # choice is only how it is packaged, and nothing downstream of here has to
-    # know which was asked for beyond the extension and the media type.
     export_format = payload.export_format
+    # A CSV is a row per pin and nothing else, so a map without one would be a
+    # file of headings — said here instead of handed over as a download.
+    if export_format == "csv" and not payload.pins:
+        raise HTTPException(status_code=422, detail="There are no pins to export as CSV.")
     args = (
         payload.pins,
         payload.polygons,
@@ -310,11 +312,15 @@ def generate(payload: GenerateRequest, request: Request) -> Response:
         payload.nodes,
         payload.study_folders,
     )
-    content = (
-        build_kmz(*args)
-        if export_format == "kmz"
-        else build_kml(*args).encode("utf-8")
-    )
+    # The same document as a KMZ or a KML — build_kmz is build_kml zipped — so
+    # between those two the choice is only how it is packaged. A CSV is the pins
+    # of that document as a table, in the order the document lists them.
+    if export_format == "kmz":
+        content = build_kmz(*args)
+    elif export_format == "csv":
+        content = build_csv(*args)
+    else:
+        content = build_kml(*args).encode("utf-8")
     # The name the analyst typed, made safe to save under and given the chosen
     # extension once — see naming.export_filename. The browser names the
     # download by the same rule, so the attachment and the file on their disk

@@ -12,6 +12,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { arrange } from "../src/arrangement";
 import type { ArrangedRow } from "../src/arrangement";
 import { generateKmz } from "../src/api";
@@ -70,7 +71,7 @@ const optionValues = (select: HTMLElement) =>
 describe("the study-type dropdowns", () => {
   const presets = [{ key: "blue", label: "Blue", hex: "#4a7fe7" }];
 
-  it("list DWY directly below ATR on a pin's card", () => {
+  it("list DWY directly below ATR on a pin's card", async () => {
     const dwy = pin("DWY");
     render(
       <PinCard
@@ -96,8 +97,10 @@ describe("the study-type dropdowns", () => {
         onFocusMap={vi.fn()}
       />,
     );
+    // In the card's details since DEV-367, as the four study types alone.
+    await userEvent.click(screen.getByRole("button", { name: /^Show details for/ }));
     const select = screen.getByLabelText("Pin study type");
-    expect(optionValues(select)).toEqual(["SOURCE", "TMC", "ATR", "DWY", "OTHER"]);
+    expect(optionValues(select)).toEqual(["TMC", "ATR", "DWY", "OTHER"]);
     expect(select).toHaveValue("DWY");
   });
 
@@ -115,7 +118,6 @@ describe("the study-type dropdowns", () => {
       />,
     );
     expect(optionValues(screen.getByLabelText("Pin study type"))).toEqual([
-      "SOURCE",
       "TMC",
       "ATR",
       "DWY",
@@ -172,7 +174,7 @@ describe("the study-type dropdowns", () => {
 });
 
 describe("a DWY pin's details", () => {
-  it("are the Name field and nothing else", () => {
+  it("have no study settings: only the location details every pin has, and the name", () => {
     const { container } = render(
       <PinDetails
         pin={pin("DWY", { tmcDuration: "6HR", atrVolume: true, atrLarge: true })}
@@ -182,14 +184,26 @@ describe("a DWY pin's details", () => {
         defaultOtherKey="blue"
         onPatch={vi.fn()}
         onCommitName={vi.fn()}
+        onTypeChange={vi.fn()}
       />,
     );
     const name = screen.getByRole("textbox", { name: "Name for Mall entrance" });
     expect(name).toHaveValue("DWY-001");
-    // One field, and it is the name: no Duration, Persons, study options,
-    // lane count, count type, color or suffix for a driveway count.
-    expect(container.querySelectorAll("input, select, textarea")).toHaveLength(1);
-    for (const label of ["Duration", "Persons", "Study options", "More than 2 lanes", "Pin color"]) {
+    // No Duration, study options, lane count, count type, color or suffix for
+    // a driveway count — just the study type, name, streets and the location
+    // details every pin has (DEV-365, DEV-367).
+    expect(
+      Array.from(container.querySelectorAll("input, select, textarea"), (field) => field.id),
+    ).toEqual([
+      expect.stringMatching(/^pin-type-/),
+      expect.stringMatching(/^export-name-/),
+      expect.stringMatching(/^main-street-/),
+      expect.stringMatching(/^secondary-street-/),
+      expect.stringMatching(/^person-count-/),
+      expect.stringMatching(/^camera-count-/),
+      expect.stringMatching(/^location-notes-/),
+    ]);
+    for (const label of ["Duration", "Study options", "More than 2 lanes", "Pin color"]) {
       expect(screen.queryByText(label)).toBeNull();
     }
     expect(screen.queryByRole("checkbox")).toBeNull();
@@ -206,10 +220,13 @@ describe("a DWY pin's details", () => {
         defaultOtherKey="blue"
         onPatch={vi.fn()}
         onCommitName={vi.fn()}
+        onTypeChange={vi.fn()}
       />,
     );
     expect(screen.getByText("From the uploaded file")).toBeInTheDocument();
-    expect(screen.getAllByRole("textbox")).toHaveLength(1);
+    // Name, both streets, Person, Camera and Location Notes — the uploaded note
+    // is read-only.
+    expect(screen.getAllByRole("textbox")).toHaveLength(6);
   });
 });
 
@@ -267,6 +284,7 @@ describe("retyping a pin to DWY", () => {
       atrColorKey: "purple",
       label: "X",
       nameOverride: "Count 7",
+      persons: 2,
     });
     const dwy = retypePin(atr, "DWY", "blue");
     expect(dwy.type).toBe("DWY");
@@ -282,7 +300,8 @@ describe("retyping a pin to DWY", () => {
       "",
       "",
     ]);
-    expect(dwy.persons).toBe(1);
+    // Not a setting of the old type: a location detail every type shares.
+    expect(dwy.persons).toBe(2);
   });
 });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { RouteUploadPanel } from "./RouteUploadPanel";
 
@@ -48,7 +48,7 @@ describe("RouteUploadPanel", () => {
 
   it("names the file it is holding, and says what it wants until it has one", () => {
     const { rerender } = renderPanel();
-    expect(screen.getByText("CSV or XLSX")).toBeInTheDocument();
+    expect(screen.getByText("Drop CSV / XLSX or click")).toBeInTheDocument();
 
     rerender(<RouteUploadPanel {...defaults} fileName="routes.csv" />);
     expect(screen.getByText("routes.csv")).toBeInTheDocument();
@@ -76,5 +76,52 @@ describe("RouteUploadPanel", () => {
   it("cannot be used again while an import is running", () => {
     renderPanel({ busy: true });
     expect(uploadButton()).toBeDisabled();
+  });
+
+  /** Dropped as well as picked — the way the pins upload has always taken one. */
+  describe("dropping a file onto it", () => {
+    it("hands the dropped file to the parent", () => {
+      const onFile = vi.fn();
+      renderPanel({ onFile });
+      const file = routeCsv();
+
+      fireEvent.drop(uploadButton(), { dataTransfer: { files: [file] } });
+
+      expect(onFile).toHaveBeenCalledExactlyOnceWith(file);
+    });
+
+    it("ignores a drop that carries no file", () => {
+      const onFile = vi.fn();
+      renderPanel({ onFile });
+
+      fireEvent.drop(uploadButton(), { dataTransfer: { files: [] } });
+
+      expect(onFile).not.toHaveBeenCalled();
+    });
+
+    it("lights the button while a file is dragged over it", () => {
+      renderPanel();
+
+      fireEvent.dragEnter(uploadButton(), { dataTransfer: { files: [] } });
+      expect(uploadButton()).toHaveClass("dragover");
+
+      fireEvent.dragLeave(uploadButton());
+      expect(uploadButton()).not.toHaveClass("dragover");
+
+      fireEvent.dragOver(uploadButton(), { dataTransfer: { files: [] } });
+      expect(uploadButton()).toHaveClass("dragover");
+
+      fireEvent.drop(uploadButton(), { dataTransfer: { files: [] } });
+      expect(uploadButton()).not.toHaveClass("dragover");
+    });
+
+    it("is refused while an import is already running", () => {
+      const onFile = vi.fn();
+      renderPanel({ busy: true, onFile });
+
+      fireEvent.drop(uploadButton(), { dataTransfer: { files: [routeCsv()] } });
+
+      expect(onFile).not.toHaveBeenCalled();
+    });
   });
 });

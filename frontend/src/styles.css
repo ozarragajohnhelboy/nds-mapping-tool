@@ -100,7 +100,8 @@ body {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 
@@ -414,7 +415,8 @@ html[data-theme="dark"] .theme-icon-moon { color: var(--pine-950); transform: ro
 .icon-btn:disabled { cursor: not-allowed; opacity: 0.45; }
 
 input,
-select {
+select,
+textarea {
   width: 100%;
   min-height: 40px;
   border: 1px solid var(--border-strong);
@@ -425,12 +427,12 @@ select {
   transition: border-color 160ms, box-shadow 160ms, background-color 160ms;
 }
 
-input { padding: 9px 11px; }
+input, textarea { padding: 9px 11px; }
 select { padding: 8px 32px 8px 11px; }
-input::placeholder { color: #9aa7a3; }
-input:hover:not(:disabled), select:hover:not(:disabled) { border-color: #a7b5b0; }
-input:focus, select:focus { outline: none; border-color: var(--amber-500); box-shadow: var(--focus-ring); }
-input:disabled, select:disabled { cursor: not-allowed; background: #f0f2ee; color: #8b9793; }
+input::placeholder, textarea::placeholder { color: #9aa7a3; }
+input:hover:not(:disabled), select:hover:not(:disabled), textarea:hover:not(:disabled) { border-color: #a7b5b0; }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--amber-500); box-shadow: var(--focus-ring); }
+input:disabled, select:disabled, textarea:disabled { cursor: not-allowed; background: #f0f2ee; color: #8b9793; }
 
 /* Workflow sidebar */
 
@@ -780,7 +782,8 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
   min-height: 58px;
   align-items: center;
   padding: 10px 11px;
-  border: 1px solid var(--border-strong);
+  /* Dashed like the pins upload zone, since it takes a dropped file too. */
+  border: 1px dashed var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-soft);
   color: var(--ink);
@@ -788,16 +791,17 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
   cursor: pointer;
   transition: transform 180ms var(--ease-out), border-color 180ms, background-color 180ms;
 }
-.route-file-button:hover:not(:disabled) { transform: translate3d(0, -1px, 0); border-color: var(--amber-500); background: var(--amber-100); }
+.route-file-button:hover:not(:disabled),
+.route-file-button.dragover { transform: translate3d(0, -1px, 0); border-color: var(--amber-500); background: var(--amber-100); }
 .route-file-button:disabled { cursor: progress; }
-.route-file-button.loaded { border-color: #79b79d; background: var(--green-soft); }
+.route-file-button.loaded { border-style: solid; border-color: #79b79d; background: var(--green-soft); }
 .route-file-icon { display: grid; width: 32px; height: 32px; place-items: center; border-radius: var(--radius-sm); background: var(--surface); color: var(--pine-700); }
 .route-file-copy { display: grid; min-width: 0; gap: 2px; }
 .route-file-copy strong { font-size: var(--fs-sm); }
 .route-file-copy small { overflow: hidden; color: var(--ink-faint); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 
 .field-group + .field-group { margin-top: 11px; }
-.field-group > label, .field-group > .field-label, .extra-field > label, .name-field-label > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.field-group > label, .field-group > .field-label, .extra-field > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .bulk-row, .filename-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .btn-generate { width: 100%; min-height: 44px; margin-top: 16px; }
 .mini-input, .mini-select { min-height: 36px; padding-block: 7px; font-size: var(--fs-sm); }
@@ -896,8 +900,6 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
   .map-toolbar .map-history-btn, .map-toolbar .map-delete-toggle { width: 32px; padding-inline: 0; }
 }
 @container map-workspace (max-width: 520px) {
-  .map-pricing-label { display: none; }
-  .map-toolbar .map-pricing-toggle { width: 32px; padding-inline: 0; }
   .map-toolbar-actions { gap: 4px; }
 }
 
@@ -1116,20 +1118,6 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
    — cap the label so naming a big pick never squeezes the rest of the toolbar.
    The button's title carries the whole name. */
 .map-delete-label { overflow: hidden; max-width: 20ch; text-overflow: ellipsis; }
-
-/* The national pricing map toggle. It shares .map-drop-toggle's shape with the
-   tools and delete buttons beside it, but not their meaning: this one arms
-   nothing and edits nothing, it only lays company reference tiers under the
-   work. Active it goes amber rather than .map-drop-toggle's pine, which is the
-   app's colour for "a mode is running" — nothing is running here, something is
-   merely being shown. */
-.map-pricing-toggle.is-active { border-color: transparent; background: var(--amber-500); color: var(--pine-900); }
-.map-pricing-toggle.is-active:hover:not(:disabled) { background: var(--amber-400); }
-/* Narrow toolbars drop the word and keep the layers glyph — the tooltip still
-   says what it does, and the row has three other controls competing for width. */
-@media (max-width: 1180px) {
-  .map-pricing-label { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; }
-}
 
 /* Names carried by the pricing map's own markers. Deliberately quieter than
    .pin-map-label: the user's pins wear an opaque chip and own the foreground,
@@ -1871,40 +1859,34 @@ html[data-theme="dark"] .route-atr-tag { color: #f08d8d; }
 }
 .camera-card .icon-btn { width: 30px; height: 30px; border-color: transparent; background: transparent; }
 .camera-card .icon-btn-danger:hover { border-color: #f2c7c7; background: var(--red-soft); color: var(--red); }
-/* Two rows rather than one. Everything used to sit on a single flex line, so
-   the name and coordinates shared whatever the ~180px of controls left over —
-   about 100px, which truncated street names and wrapped the readout onto a
-   second line. Dropping the coordinates (and the study select) to their own
-   row gives the name the full width and the readout room to stay on one line,
-   which is what lets the panel itself be narrow.
-   .pin-card-title is display:contents so its three children become grid items
-   directly; the markup in PinCard is unchanged. */
+/* The collapsed card (DEV-367): the summary on the left — checkbox and name,
+   then the address beside a location pin, then the coordinate, one line each —
+   and a column of its own on the right, ruled off from it, holding the delete
+   control above the expand control. The column is the height of the summary,
+   so the two controls split it between them rather than crowding the name. */
 .pin-card-head {
   display: grid;
-  /* c1 checkbox · c2 name · c3-c5 the three icon buttons. The select spans
-     c3-c5 on row 2, which is why it must not be wider than they are together. */
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
-  align-items: center;
-  gap: 6px 8px;
-  padding: 10px 10px 10px 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
   border-bottom: 1px solid var(--border);
   background: var(--surface-soft);
 }
 .pin-card:not(.is-expanded) .pin-card-head { border-bottom: 0; }
-.pin-card-title { display: contents; }
+.pin-card-summary { display: grid; min-width: 0; align-content: center; gap: 5px; padding: 10px 10px 10px 12px; }
+.pin-card-title-row { display: flex; min-width: 0; align-items: center; gap: 9px; }
 .pin-select { display: inline-flex; grid-row: 1; grid-column: 1; align-items: center; cursor: pointer; }
 .pin-select input { width: 16px; height: 16px; min-height: 16px; margin: 0; accent-color: var(--amber-500); cursor: pointer; }
-.pin-name { grid-row: 1; grid-column: 2; overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-.pin-card-head .pin-focus-btn { grid-row: 1; grid-column: 3; }
-.pin-card-head .pin-details-toggle { grid-row: 1; grid-column: 4; }
-.pin-card-head .icon-btn-danger { grid-row: 1; grid-column: 5; }
-.pin-origin { grid-row: 2; grid-column: 1 / -1; overflow: hidden; color: var(--ink-soft); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
-.coord-text { grid-row: 3; grid-column: 1 / 3; min-height: 19px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); white-space: nowrap; }
-.pin-card-head .tag-select { grid-row: 3; grid-column: 3 / -1; }
-/* The source line only renders when the export name differs from the imported
-   one, so without it the readout row moves up rather than leaving a gap. */
-.pin-card-head:not(:has(.pin-origin)) .coord-text,
-.pin-card-head:not(:has(.pin-origin)) .tag-select { grid-row: 2; }
+.pin-name { grid-row: 1; grid-column: 2; min-width: 0; overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+/* Cut short with an ellipsis; the whole address is the row's tooltip. */
+.pin-address { display: flex; min-width: 0; align-items: center; gap: 6px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); }
+.pin-address > svg { flex: 0 0 auto; color: var(--ink-faint); }
+.pin-address-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coord-text { min-height: 19px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); white-space: nowrap; }
+.pin-card-actions { display: grid; grid-template-rows: 1fr 1fr; width: 40px; border-left: 1px solid var(--border); }
+.pin-card .pin-card-actions > button { display: grid; width: 100%; height: 100%; min-height: 34px; place-items: center; border: 0; border-radius: 0; }
+.pin-card .pin-card-actions > button + button { border-top: 1px solid var(--border); }
+.pin-card-actions .pin-details-toggle:hover { transform: none; }
+.pin-card-actions .pin-details-toggle svg { transform: none; }
+.pin-card-actions .pin-details-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 /* Read-only provenance from the uploaded file: the folder the pin keeps in the
    export, and the client's own note about the location. */
 /* The card's read-only tail, below the export name. Ruled off because
@@ -1921,10 +1903,6 @@ html[data-theme="dark"] .route-atr-tag { color: #f08d8d; }
    the line box a constant height, so the card never reflows as the type grows. */
 .coord-part { display: inline-block; line-height: 18px; transition: color 150ms ease-out, font-size 150ms var(--ease-out); }
 .coord-part.is-moving { color: var(--amber-400); font-size: var(--fs-sm); font-weight: 700; }
-/* Sized to the three icon-button columns it sits under, so the grid tracks are
-   driven by the buttons and the select just fills them. Wider than the old
-   92px, which clipped "— unassigned —" to "— unassigr". */
-.tag-select { width: 100%; min-height: 33px; padding: 5px 24px 5px 8px; font-size: var(--fs-xs); }
 .pin-details-toggle { display: inline-grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--ink-faint); cursor: pointer; transition: transform 160ms var(--ease-out), border-color 160ms, background-color 160ms, color 160ms; }
 .pin-details-toggle:hover { transform: translate3d(0, -1px, 0); border-color: var(--pine-100); background: var(--pine-100); color: var(--pine-800); }
 .pin-details-toggle svg { transform: rotate(90deg); transition: transform 160ms var(--ease-out); }
@@ -2246,6 +2224,40 @@ html[data-theme="dark"] .layer-twisty:hover { background: rgba(255, 255, 255, 0.
    the part that is cut short: a rolled-up group of three hundred pins has the
    number as the one thing it can still say about itself. */
 .layer-count { flex: 0 0 auto; margin-left: -3px; color: var(--ink-soft); font-weight: 500; }
+/* A pricing-map placemark's own picture — the paddle or pushpin the map draws
+   for it — at the footprint of the glyphs around it. */
+.layer-icon-image { display: block; width: 14px; height: 14px; object-fit: contain; }
+
+/* A branch whose names wrap rather than being cut (LayerNode.wrapNames) — the
+   pricing map's, whose tiers differ only at the end of a long name. Its rows
+   grow with their names, so the triangle, box and glyph sit on the first line
+   the way they sit on a one-line row, rather than floating to the middle of
+   a two-line one. */
+.wraps-names .layer-name { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.wraps-names .layer-row,
+.wraps-names .layer-label { align-items: flex-start; }
+.wraps-names .layer-twisty { margin-top: 4px; }
+.wraps-names .layer-label > .layer-check,
+.wraps-names .layer-label > .layer-icon { margin-top: 2px; }
+
+/* What a row says about itself under its name — the pricing map's loading, no
+   file installed, or a file that could not be read. Indented past the row's
+   triangle and checkbox so its glyph sits under the row's own, which makes it
+   read as the row's line rather than as a row of its own, and set in the
+   panel's note type: it is a state, not a switch. */
+.layer-status { padding: 0 6px 5px calc((var(--layer-depth) - 1) * 15px + 45px); }
+/* Glyph and words side by side however long the message runs — a file's own
+   error can take three lines in a panel this narrow — with the way to try
+   again under the words rather than under the glyph. */
+.pricing-status { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 4px 6px; color: var(--ink-soft); font-size: var(--fs-xs); line-height: 1.4; overflow-wrap: anywhere; }
+.pricing-status > svg { margin-top: 2px; color: var(--ink-faint); }
+.pricing-status.is-error { color: #b04d4d; }
+.pricing-status.is-error > svg { color: var(--red); }
+html[data-theme="dark"] .pricing-status.is-error { color: #f08f8f; }
+.pricing-status-action { grid-column: 2; justify-self: start; min-height: 0; padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+.pricing-status-action:hover { border-color: var(--pine-700); }
+html[data-theme="dark"] .pricing-status-action:hover { border-color: var(--amber-500); }
+.pricing-status-action:focus-visible { box-shadow: var(--focus-ring); outline: none; }
 
 /* One item's row: the name is a button beside the checkbox rather than a label
    over it. Same footprint as the label so the two kinds of row line up, and
@@ -2371,29 +2383,61 @@ html[data-theme="dark"] .layer-check:indeterminate {
 .check-line-standalone { margin-top: 11px; }
 /* The ATR pin's color swatches (DEV-357), under the study options that set them. */
 .atr-color-field { margin-top: 12px; }
-.atr-color-field .swatch:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
-/* Export-name field — the pin's final KMZ name, styled as a first-class text
-   input with a leading pin glyph so it reads as the card's primary control. */
-.name-field-group { margin-top: 12px; }
-/* The label row, with the one-click swap between the name a client's file gave
-   this pin and the app's own automatic name sitting opposite it. */
-.name-field-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.name-swap-btn { max-width: 60%; overflow: hidden; margin-bottom: 6px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
+/* The expanded details (DEV-367): a label column and a control column, one
+   row per field — Study, Name, Main St, Secondary St, the line joining the
+   streets, Person, Camera, Location Notes. A narrow third column holds the
+   swap beside the two street boxes; a row with nothing there runs its control
+   across it. */
+.detail-rows { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; align-items: center; gap: 8px 10px; }
+.detail-label { color: var(--ink-soft); font: 600 var(--fs-xs) var(--mono); }
+.detail-label-top { align-self: start; padding-top: 9px; }
+.detail-control { grid-column: 2; min-width: 0; }
+.detail-wide { grid-column: 2 / -1; }
+.detail-study { grid-column: 2 / -1; justify-self: start; width: auto; min-width: 128px; }
+.name-field-group { display: grid; gap: 6px; justify-items: start; }
+.name-field-group > input { width: 100%; font-weight: 600; }
+.name-swap-btn { max-width: 100%; overflow: hidden; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
 .name-swap-btn:hover { border-color: var(--amber-500); color: var(--ink); background: var(--surface); }
 .name-swap-btn:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
-.name-field { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 160ms; }
-.name-field:hover { border-color: #a7b5b0; }
-.name-field:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
-.name-field > svg { flex: 0 0 auto; color: var(--amber-500); }
-.name-field-input { flex: 1 1 auto; width: auto; min-width: 0; min-height: 0; padding: 9px 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); font-size: var(--fs-sm); }
-.name-field-input:hover, .name-field-input:focus { border: 0; background: transparent; }
-.name-field-input:focus, .name-field-input:focus-visible { box-shadow: none !important; }
+/* Beside both street boxes at once, so it reads as trading the two. */
+.street-swap-btn { display: grid; grid-row: span 2; grid-column: 3; align-self: stretch; width: 30px; place-items: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-soft); color: var(--ink-soft); cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
+.street-swap-btn:hover:not(:disabled) { border-color: var(--amber-500); color: var(--ink); background: var(--surface); }
+.street-swap-btn:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
+.street-swap-btn:disabled { opacity: 0.45; cursor: default; }
+.street-description { grid-column: 2 / -1; min-height: 1em; margin-top: -3px; color: var(--ink-faint); font: italic var(--fs-micro) var(--mono); overflow-wrap: anywhere; }
+.street-description:empty { display: none; }
+/* A count box with its up and down arrows stacked against its right edge. */
+.count-field { display: flex; align-items: stretch; }
+.count-field .count-input { flex: 1 1 auto; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; text-align: center; font-weight: 600; }
+.count-stepper { display: grid; grid-template-rows: 1fr 1fr; width: 28px; border: 1px solid var(--border-strong); border-left: 0; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; overflow: hidden; }
+.count-step { display: grid; place-items: center; padding: 0; border: 0; border-radius: 0; background: var(--surface-soft); color: var(--ink-soft); cursor: pointer; }
+.count-step + .count-step { border-top: 1px solid var(--border-strong); }
+.count-step:hover:not(:disabled) { background: var(--pine-100); color: var(--pine-800); }
+.count-step:disabled { color: var(--ink-faint); opacity: 0.5; cursor: default; }
+.count-step-up svg { transform: rotate(180deg); }
+/* Grows with what is typed, from three lines to about twelve, then scrolls;
+   dragged taller by hand where a browser cannot grow a box by itself. */
+.location-notes {
+  display: block;
+  min-height: calc(3lh + 16px);
+  max-height: calc(12lh + 16px);
+  line-height: 1.5;
+  resize: vertical;
+  field-sizing: content;
+  overflow-wrap: anywhere;
+}
+/* The study type's own settings, ruled off under the details every type shares. */
+.detail-study-settings { margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--border); }
+.atr-color-field .swatch:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
 
 html[data-theme="dark"] input:disabled,
-html[data-theme="dark"] select:disabled { background: #101830; color: #7686b8; }
-html[data-theme="dark"] input::placeholder { color: #7d8cc0; }
+html[data-theme="dark"] select:disabled,
+html[data-theme="dark"] textarea:disabled { background: #101830; color: #7686b8; }
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder { color: #7d8cc0; }
 html[data-theme="dark"] input:hover:not(:disabled),
-html[data-theme="dark"] select:hover:not(:disabled) { border-color: #4a5b95; }
+html[data-theme="dark"] select:hover:not(:disabled),
+html[data-theme="dark"] textarea:hover:not(:disabled) { border-color: #4a5b95; }
 html[data-theme="dark"] .workflow-section.is-locked { background: #111a33; }
 html[data-theme="dark"] .upload-zone { border-color: #3d4c7f; }
 html[data-theme="dark"] .map-area { background: #101833; }
@@ -2404,10 +2448,8 @@ html[data-theme="dark"] .map-overlay-passive { background: transparent; }
 html[data-theme="dark"] .map-overlay-card { border-color: rgba(255, 255, 255, 0.1); background: rgba(20, 29, 56, 0.94); }
 html[data-theme="dark"] .pin-panel { background: rgba(20, 29, 56, 0.98); }
 html[data-theme="dark"] .pin-card:hover { border-color: #4a5b95; }
-html[data-theme="dark"] .name-field > svg { color: var(--amber-400); }
 html[data-theme="dark"] .map-tools-item.is-active .map-tools-item-icon,
 html[data-theme="dark"] .map-tools-item-check { color: var(--amber-400); }
-html[data-theme="dark"] .name-field:hover { border-color: #4a5b95; }
 html[data-theme="dark"] .success-message { border-color: rgba(85, 199, 146, 0.3); color: #72d9aa; }
 html[data-theme="dark"] .btn-outline-danger { border-color: rgba(216, 84, 84, 0.45); }
 html[data-theme="dark"] .hint-warn { color: #f08f8f; }
@@ -2429,7 +2471,8 @@ html[data-theme="dark"] .toast-close { color: #94a3d6; }
 .pin-card-head,
 .modal,
 input,
-select {
+select,
+textarea {
   transition-property: background-color, border-color, color, box-shadow;
   transition-duration: 240ms;
   transition-timing-function: ease;
@@ -2442,6 +2485,35 @@ select {
 .modal-title { color: var(--ink); font-size: 16px; font-weight: 800; letter-spacing: -0.02em; }
 .modal-message { margin-top: 8px; color: var(--ink-soft); font-size: var(--fs-md); line-height: 1.65; overflow-wrap: anywhere; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 20px; }
+
+/* Which of a file's locations to load (DEV-368). One column: the heading, the
+   Range boxes and Select All stay where they are, the list under them scrolls,
+   and Load stays in reach at the foot however long the file is. Row
+   checkboxes and Select All line up down the left edge. */
+.modal.location-select { display: flex; width: min(520px, 100%); max-height: min(680px, calc(100vh - 48px)); flex-direction: column; padding: 0; overflow: hidden; }
+.location-select-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 16px 12px 20px; }
+.location-select-headings { min-width: 0; }
+.location-select-sub { margin-top: 3px; color: var(--ink-faint); font: var(--fs-xs) var(--mono); overflow-wrap: anywhere; }
+.location-select-close { width: 32px; height: 32px; margin-top: -4px; }
+.location-select-range { display: flex; align-items: center; gap: 9px; padding: 0 20px; color: var(--ink-soft); font-size: var(--fs-sm); font-weight: 700; }
+.location-select-range input { width: 76px; min-height: 34px; padding: 6px 8px; font: 600 var(--fs-md) var(--mono); text-align: center; }
+.location-select-range input[aria-invalid="true"] { border-color: var(--red); }
+/* A line kept for it either way, so the list does not jump when a message
+   comes and goes under the boxes. Its colours are .hint's and .hint-warn's. */
+.location-select-hint { min-height: 17px; margin-top: 6px; padding: 0 20px; }
+.location-select-all { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding: 8px 20px; border-block: 1px solid var(--border); background: var(--surface-soft); }
+.location-select-all label { display: inline-flex; align-items: center; gap: 9px; color: var(--ink); font-size: var(--fs-sm); font-weight: 700; cursor: pointer; }
+.location-select-count { color: var(--ink-faint); font: var(--fs-xs) var(--mono); white-space: nowrap; }
+.location-select-list { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; padding: 6px 10px; list-style: none; scrollbar-gutter: stable; }
+.location-select-row { display: grid; grid-template-columns: 15px 4ch minmax(0, 1fr); align-items: start; gap: 9px; padding: 6px 10px; border-radius: var(--radius-xs); cursor: pointer; }
+.location-select-row:hover { background: var(--surface-soft); }
+.location-select-row .layer-check { margin-top: 2px; }
+.location-select-num { color: var(--ink-faint); font: 600 var(--fs-xs)/19px var(--mono); text-align: right; }
+.location-select-text { display: grid; min-width: 0; gap: 1px; }
+.location-select-label { color: var(--ink); font-size: var(--fs-sm); font-weight: 600; line-height: 19px; overflow-wrap: anywhere; }
+.location-select-detail { color: var(--ink-faint); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.location-select-foot { display: flex; justify-content: center; gap: 9px; padding: 12px 20px; border-top: 1px solid var(--border); background: var(--surface-warm); }
+.location-select-load { min-width: 120px; }
 .toast-stack { position: fixed; z-index: 1100; right: 20px; bottom: 20px; display: flex; width: min(390px, calc(100vw - 40px)); flex-direction: column; gap: 9px; }
 .toast { display: flex; align-items: flex-start; gap: 10px; padding: 12px 13px; border: 1px solid rgba(255, 255, 255, 0.12); border-left: 3px solid var(--blue); border-radius: 12px; background: var(--pine-950); color: #edf6f3; box-shadow: var(--shadow-lg); font-size: var(--fs-sm); line-height: 1.55; animation: reveal-up 0.28s var(--ease-out) both; }
 .toast > svg { flex: 0 0 auto; margin-top: 1px; }

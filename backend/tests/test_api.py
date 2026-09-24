@@ -120,7 +120,7 @@ def test_config_exposes_domain_constants(client):
     # The size of the square round a TMC pin, metres a side: the browser
     # builds the square from this number and nothing else.
     assert body["studyAreaSideMeters"] == 30
-    assert body["exportFormats"] == ["kmz", "kml"]
+    assert body["exportFormats"] == ["kmz", "kml", "csv"]
     assert body["defaultExportFormat"] == "kmz"
     assert "googleMapsApiKey" in body
 
@@ -161,7 +161,8 @@ def test_parse_csv_endpoint(client):
     assert response.status_code == 200
     assert response.json()["rows"] == [
         {"street": "Main St", "city": "Austin", "state": "TX",
-         "address": "Main St, Austin, TX", "customId": "", "lat": None, "lon": None}
+         "address": "Main St, Austin, TX", "customId": "", "lat": None, "lon": None,
+         "county": "", "mainStreet": "Main St", "secondaryStreet": "", "tertiaryStreet": ""}
     ]
 
 
@@ -182,7 +183,9 @@ def test_parse_csv_endpoint_reads_the_prepped_layout(client):
     assert response.json()["rows"] == [
         {"street": "W. Belleview Ave and S. Hawthorn", "city": "", "state": "",
          "address": "W. Belleview Ave and S. Hawthorn", "customId": "ABC-12345",
-         "lat": 39.624046, "lon": -105.027586}
+         "lat": 39.624046, "lon": -105.027586,
+         # A Location is what the place is called, not a street (DEV-366).
+         "county": "", "mainStreet": "", "secondaryStreet": "", "tertiaryStreet": ""}
     ]
 
 
@@ -244,10 +247,12 @@ def test_parse_csv_endpoint_reads_the_standard_template(client):
     assert body["rows"] == [
         {"street": "US Alt 27 & Bridge St", "city": "Newnan", "state": "GA",
          "address": "US Alt 27 & Bridge St, Newnan, GA", "customId": "",
-         "lat": None, "lon": None},
+         "lat": None, "lon": None, "county": "",
+         "mainStreet": "US Alt 27", "secondaryStreet": "Bridge St", "tertiaryStreet": ""},
         {"street": "Airport Rd & W Broad St", "city": "Newnan", "state": "GA",
          "address": "Airport Rd & W Broad St, Newnan, GA", "customId": "",
-         "lat": None, "lon": None},
+         "lat": None, "lon": None, "county": "",
+         "mainStreet": "Airport Rd", "secondaryStreet": "W Broad St", "tertiaryStreet": ""},
     ]
 
 
@@ -282,6 +287,10 @@ def test_parse_route_file_endpoint_splits_a_row_into_its_two_ends(client):
                 "customId": "821007",
                 "lat": None,
                 "lon": None,
+                "county": "",
+                "mainStreet": "Creek Rd",
+                "secondaryStreet": "East Dorsey Ln",
+                "tertiaryStreet": "",
             },
             "ending": {
                 "street": "Creek Rd & NY 9G",
@@ -291,6 +300,10 @@ def test_parse_route_file_endpoint_splits_a_row_into_its_two_ends(client):
                 "customId": "821007",
                 "lat": None,
                 "lon": None,
+                "county": "",
+                "mainStreet": "Creek Rd",
+                "secondaryStreet": "NY 9G",
+                "tertiaryStreet": "",
             },
         }
     ]
@@ -362,7 +375,7 @@ def test_generate_endpoint_returns_kmz(client):
     assert "My%20Map.kmz" in response.headers["content-disposition"]
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         kml = archive.read("doc.kml").decode("utf-8")
-    assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
+    assert "<name>TMC-001 6HR</name>" in kml
     # The one counter in the file is doing Volume and Class, so its folder says
     # so and the pin does not have to (DEV-356). A caller that sends no folder
     # names — as this payload does — gets them worked out here, so the words
@@ -512,7 +525,7 @@ def test_generate_endpoint_returns_plain_kml_when_asked(client):
     assert "My%20Map.kml" in response.headers["content-disposition"]
     kml = response.content.decode("utf-8")
     assert kml.startswith("<?xml")
-    assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
+    assert "<name>TMC-001 6HR</name>" in kml
 
 
 @pytest.mark.parametrize("export_format", ["kmz", "kml"])

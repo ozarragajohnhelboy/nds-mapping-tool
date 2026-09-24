@@ -60,9 +60,10 @@ def test_blank_label_falls_back_to_type():
     assert build_name([make("ATR", label="   ")], 0) == "ATR-001"
 
 
-def test_tmc_duration_and_persons():
+def test_tmc_duration_and_no_persons():
+    """The person count is not in the name (DEV-367)."""
     pin = make("TMC", tmc_duration="6HR", persons=3)
-    assert build_name([pin], 0) == "TMC-001 6HR (3 PERSON)"
+    assert build_name([pin], 0) == "TMC-001 6HR"
 
 
 def test_tmc_single_person_has_no_suffix():
@@ -404,9 +405,9 @@ def test_the_study_settings_follow_the_id():
     assert atr_name(pin) == "ATR-001 821007 Volume Class (Large)"
 
 
-def test_a_tmc_wears_its_id_ahead_of_its_duration_and_persons():
+def test_a_tmc_wears_its_id_ahead_of_its_duration():
     pin = make("TMC", custom_id="ABC-12345", tmc_duration="6HR", persons=2)
-    assert build_name([pin], 0) == "TMC-001 ABC-12345 6HR (2 PERSON)"
+    assert build_name([pin], 0) == "TMC-001 ABC-12345 6HR"
 
 
 def test_custom_id_follows_a_label():
@@ -430,6 +431,13 @@ def test_reordering_moves_the_number_and_leaves_the_id_alone():
 
 def test_blank_custom_id_leaves_no_trailing_space_behind():
     assert build_name([make("ATR", custom_id="   ")], 0) == "ATR-001"
+
+
+@pytest.mark.parametrize("empty", ["null", "NULL", " null ", "undefined", "N/A"])
+def test_a_custom_id_that_only_says_it_is_empty_is_no_custom_id(empty):
+    """DEV-367: a pin stored with the word "null" is TMC-006, not "TMC-006 null"."""
+    assert build_name([make("TMC", custom_id=empty)], 0) == "TMC-001"
+    assert build_name([make("TMC", custom_id=empty, name_override="Gate 7")], 0) == "Gate 7"
 
 
 def test_a_custom_id_rides_along_on_a_name_override():
@@ -546,6 +554,10 @@ def test_a_typed_name_becomes_a_filename(typed, expected):
         # Typed for one format, exported as the other: the extension is the
         # format actually being written, and there is still only one of it.
         ("MAP_Acme_v1.kmz", "kml", "MAP_Acme_v1.kml"),
+        # The CSV export (DEV-366) takes the same name, with its own extension.
+        ("MAP_Acme_v1", "csv", "MAP_Acme_v1.csv"),
+        ("MAP_Acme_v1.kmz", "csv", "MAP_Acme_v1.csv"),
+        ("MAP_Acme_v1.csv", "kmz", "MAP_Acme_v1.kmz"),
         # A version is the end of the name, not an extension — ".v2" stays.
         ("MAP_Acme.v2", "kmz", "MAP_Acme.v2.kmz"),
     ],

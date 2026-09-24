@@ -133,6 +133,27 @@ export interface LayerNode {
    * file leaves out, and never a basemap layer.
    */
   exportable?: boolean;
+  /**
+   * The row is a group whose rows are not here yet — the pricing map's, before
+   * its file has been fetched. It gets a triangle all the same, because opening
+   * it is how the rows are asked for; until they arrive it stores a state of
+   * its own like any leaf, so a tick given to it early is not lost.
+   */
+  expandable?: boolean;
+  /**
+   * A line drawn under the row, whether or not its branch is open — what the
+   * row has to say about itself that its name cannot: a file still arriving,
+   * or one that could not be read, with the way to try again. The panel draws
+   * it where it is told and knows nothing else about it.
+   */
+  status?: JSX.Element;
+  /**
+   * Names in this row's branch wrap onto a second line rather than being cut
+   * short. The pricing map's are long and differ at the end — three tiers
+   * called "SOUTHEAST - Knoxville - Tier 1/2/3 (…)" — and five folders deep
+   * in a 280px sidebar, cutting them leaves three rows that read the same.
+   */
+  wrapNames?: boolean;
   children?: LayerNode[];
 }
 
