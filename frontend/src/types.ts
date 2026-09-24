@@ -1233,6 +1233,19 @@ interface ReferenceFeatureBase {
   name?: string;
   /** Folder path from the KML tree, outermost first. */
   folder?: string[];
+  /**
+   * Each of those folders' own number in the file, in step with `folder`.
+   * What tells two sibling folders of the same name apart — the real map has
+   * a pair — so the Layers panel's tree is keyed on these, not on the names.
+   * Absent from a layer a browser cached before they were served.
+   */
+  folderIds?: number[];
+  /**
+   * Which <Placemark> the geometry came from, numbered through the file. The
+   * pieces of one MultiGeometry placemark share it, and are one row of the
+   * tree. Absent where `folderIds` is.
+   */
+  placemark?: number;
   style?: ReferenceStyle;
 }
 
@@ -1242,7 +1255,7 @@ export type ReferenceFeature =
   | (ReferenceFeatureBase & { kind: "polygon"; rings: ReferencePoint[][] });
 
 export interface ReferenceLayer {
-  /** The KML document's own title, shown in the toggle's tooltip. */
+  /** The KML document's own title — or the file's name, when it has none. */
   name: string;
   fileName: string;
   /** The source file's mtime — what "updated" means for a swapped-in KMZ. */

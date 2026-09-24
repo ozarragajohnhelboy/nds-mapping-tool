@@ -49,6 +49,15 @@ import {
   straightLineMetres,
 } from "./pricingDistance";
 import {
+  isPricingRow,
+  outlinePricingMap,
+  PRICING_OFF,
+  PRICING_ROOT,
+  pricingRows,
+  pricingVisibility,
+  shownPricingFeatures,
+} from "./pricingMap";
+import {
   canSaveRuler,
   circleRing,
   distanceMetres,
@@ -209,6 +218,7 @@ import { MapCanvas } from "./components/MapCanvas";
 import { IconArt, IconPicker } from "./components/IconPicker";
 import { MapToolsMenu, type MapTool } from "./components/MapToolsMenu";
 import { PinPanel } from "./components/PinPanel";
+import { PRICING_TREE_ICONS } from "./components/PricingMapIcons";
 import { WorkspacePanel } from "./components/WorkspacePanel";
 import { PlacesPanel } from "./components/PlacesPanel";
 import { RulerPanel, type GroundState } from "./components/RulerPanel";
@@ -226,6 +236,7 @@ import {
   IconDownload,
   IconFolder,
   IconFolderPlus,
+  IconInfo,
   IconLayers,
   IconList,
   IconLock,
@@ -1023,13 +1034,22 @@ export default function App() {
   const [exportFormat, setExportFormat] = useState<ExportFormat | "">("");
 
   // The national pricing map: a reference backdrop, not part of the document
-  // above. It lives outside `doc` on purpose — that is what keeps it out of the
-  // undo history and out of the export, which only ever serialise `doc`.
+  // above, switched from its own entry in the Layers panel a folder or a single
+  // placemark at a time (DEV-369). It lives outside `doc` on purpose — that is
+  // what keeps it out of the undo history and out of the export, which only
+  // ever serialise `doc`.
   //
-  // It always starts off, and is deliberately not remembered across reloads: it
-  // covers the work rather than sitting beside it, so a session should begin on
-  // the map you are building, not on a backdrop left up from last time.
-  const [pricingMapOn, setPricingMapOn] = useState(false);
+  // Which of its rows are showing: every one of them off to start, and
+  // deliberately not remembered across reloads. It covers the work rather than
+  // sitting beside it, so a session should begin on the map you are building,
+  // not on a backdrop left up from last time. Only the items are stored, as
+  // for the basemap below — a folder's box is worked out from what is in it.
+  const [pricingVis, setPricingVis] = useState<LayerState>(PRICING_OFF);
+  // Which of its folders have been opened. Every one starts shut, Pricing Map
+  // itself included (see pricingMap.pricingRows), so the set starts empty.
+  const [pricingOpened, setPricingOpened] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
 
   // Which parts of Google's basemap the Layers panel is showing, and which of its
   // folders are rolled up. Held beside `doc` rather than in it for the same
@@ -1256,9 +1276,23 @@ export default function App() {
     "idle",
   );
   const [pricingMapError, setPricingMapError] = useState("");
-  // Whether the one fetch has been started. See the effect below for why this
+  // Whether a fetch is out or has landed. See loadPricingMap for why this
   // cannot be derived from pricingMapState.
   const pricingMapFetchedRef = useRef(false);
+  /**
+   * The pricing map's tree, from the file: its folders, nested and ordered as
+   * the file has them, and every placemark under them. Memoized on the layer,
+   * which only ever arrives once — the tree is some sixteen hundred rows.
+   */
+  const pricingOutline = useMemo(
+    () => (pricingMap ? outlinePricingMap(pricingMap) : null),
+    [pricingMap],
+  );
+  // What the map draws of it: every feature of every item the panel has ticked.
+  const pricingShown = useMemo(
+    () => shownPricingFeatures(pricingOutline, pricingVis),
+    [pricingOutline, pricingVis],
+  );
   // Pins with a mileage in flight, so their cards can say "Measuring…" rather
   // than sit unchanged for the second OSRM takes to answer. Deliberately not in
   // `doc`: a request that is still out is not a fact about the map, and undoing
@@ -1635,44 +1669,51 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [doc, placeDoc, region, toast]);
 
-  // Fetch the pricing map the first time it is switched on, and keep it after
-  // that — it is a few hundred KB that changes a few times a year, so switching
-  // it back off should not throw it away only to re-download it a minute later.
-  //
-  // A ref rather than a state guard: the effect writes the very state it would
-  // have to read, so anything derived from that state re-runs it. The ref is
-  // cleared again on failure, which is what makes toggling off and back on the
-  // natural way to retry a fetch that did not land.
-  useEffect(() => {
-    if (!pricingMapOn || pricingMapFetchedRef.current) return;
+  /**
+   * Fetch the pricing map the first time its entry in the Layers panel is
+   * opened or ticked, and keep it after that — it is a megabyte or two that
+   * changes a few times a year, so putting it away should not throw it away
+   * only to re-download it a minute later. A session that never touches the
+   * entry never fetches it.
+   *
+   * A ref rather than a state guard: a fetch started twice in one tick — the
+   * row opened and ticked in quick succession — would read the same stale
+   * state twice. It is let go again when the fetch finds nothing or fails, so
+   * the entry's "Retry" (or simply ticking it again) asks afresh.
+   *
+   * Whatever goes wrong stays inside the Pricing Map entry, which says so under
+   * its row. The rest of the map never waits on it: the basemap's layers, the
+   * pins and every tool carry on as if the pricing map had never been asked
+   * for. A tick given while the file was arriving is carried over to every row
+   * once it lands, and dropped if it never does — a ticked box over nothing
+   * would claim the map is showing something it is not.
+   */
+  const loadPricingMap = useCallback(() => {
+    if (pricingMapFetchedRef.current) return;
     pricingMapFetchedRef.current = true;
     setPricingMapState("loading");
     setPricingMapError("");
     fetchReferenceLayer()
       .then((layer) => {
         if (!layer) {
+          pricingMapFetchedRef.current = false;
           setPricingMapState("missing");
+          setPricingVis(PRICING_OFF);
           return;
         }
         setPricingMap(layer);
+        setPricingVis((was) =>
+          pricingVisibility(outlinePricingMap(layer), was[PRICING_ROOT] === true),
+        );
         setPricingMapState("idle");
       })
       .catch((err: unknown) => {
         pricingMapFetchedRef.current = false;
         setPricingMapState("error");
         setPricingMapError(errText(err));
-        toast("error", `Could not load the national pricing map: ${errText(err)}`);
+        setPricingVis(PRICING_OFF);
       });
-  }, [pricingMapOn, toast]);
-
-  // Switching it on with nothing in national_pricing_map/ is worth saying out
-  // loud once — the toggle going quiet would otherwise read as a broken button
-  // rather than as "no pricing map has been put in yet".
-  useEffect(() => {
-    if (pricingMapOn && pricingMapState === "missing") {
-      toast("info", "No pricing map file found in national_pricing_map/.");
-    }
-  }, [pricingMapOn, pricingMapState, toast]);
+  }, []);
 
 
   useEffect(() => {
@@ -2226,6 +2267,89 @@ export default function App() {
   useEffect(() => {
     setSelectedIconId((prev) => (prev && !icons.some((i) => i.id === prev) ? null : prev));
   }, [icons]);
+
+  /**
+   * The pricing map's rows in the Layers panel — built once per file, since
+   * there are some sixteen hundred of them and nothing about them changes
+   * until the file does. The ticks live in `pricingVis`, not in the rows.
+   */
+  const pricingChildren = useMemo(
+    () => (pricingOutline ? pricingRows(pricingOutline.entries, PRICING_TREE_ICONS) : undefined),
+    [pricingOutline],
+  );
+  /**
+   * The Pricing Map entry of the Layers panel (DEV-369): where the pricing map
+   * is switched now that it no longer has a button of its own on the toolbar.
+   *
+   * The row stands for the whole file. Before the file has been fetched it is
+   * the only row there is — opening or ticking it is what fetches it — and it
+   * says under itself what is happening: loading, no file installed, or a file
+   * that could not be read, with the way to try again. Once the file is here
+   * the row holds its folders, every one of them shut and everything in them
+   * off, until the analyst opens and ticks what they want.
+   */
+  const pricingRoot: LayerNode = useMemo(() => {
+    const empty = pricingChildren !== undefined && pricingChildren.length === 0;
+    const unavailable = pricingMapState === "missing" || empty;
+    const retry = (label: string) => (
+      <button type="button" className="pricing-status-action" onClick={loadPricingMap}>
+        {label}
+      </button>
+    );
+    const status =
+      pricingMapState === "loading" ? (
+        <p className="pricing-status" role="status">
+          <IconSpinner size={12} />
+          <span>Loading the pricing map…</span>
+        </p>
+      ) : pricingMapState === "missing" ? (
+        <p className="pricing-status" role="status">
+          <IconInfo size={12} />
+          <span>No pricing map file found in national_pricing_map/.</span>
+          {retry("Check again")}
+        </p>
+      ) : pricingMapState === "error" ? (
+        <p className="pricing-status is-error" role="alert">
+          <IconAlert size={12} />
+          <span>The pricing map could not be loaded: {pricingMapError}</span>
+          {retry("Retry")}
+        </p>
+      ) : empty ? (
+        <p className="pricing-status" role="status">
+          <IconInfo size={12} />
+          <span>The pricing map file has nothing in it to draw.</span>
+        </p>
+      ) : undefined;
+    return {
+      id: PRICING_ROOT,
+      label: "Pricing Map",
+      icon:
+        pricingMapState === "loading" ? (
+          <IconSpinner size={13} />
+        ) : pricingMapState === "error" ? (
+          <IconAlert size={13} />
+        ) : (
+          <IconLayers size={13} />
+        ),
+      hint: `${pricingOutline?.title || "The national pricing map"} — reference only, never exported`,
+      collapsedByDefault: true,
+      wrapNames: true,
+      expandable: !unavailable,
+      disabled: unavailable,
+      status,
+      children: pricingChildren,
+    };
+  }, [pricingChildren, pricingOutline, pricingMapState, pricingMapError, loadPricingMap]);
+  // The Layers panel draws Google's basemap and the pricing map as one tree,
+  // Earth's way — each a database of its own at the top of it — while the two
+  // stay apart everywhere else: the basemap's switches restyle Google's map,
+  // the pricing map's pick overlays, and neither is handed the other's.
+  const layersPanelState = useMemo(() => ({ ...layers, ...pricingVis }), [layers, pricingVis]);
+  const layersPanelFlipped = useMemo(
+    () => new Set([...collapsedLayers, ...pricingOpened]),
+    [collapsedLayers, pricingOpened],
+  );
+
   if (!config) {
     return (
       <div className="boot-screen">
@@ -5592,15 +5716,41 @@ export default function App() {
             open={layersOpen} onToggle={() => setLayersOpen((open) => !open)}
             hiddenCount={hiddenCount(basemapTree, layers)}
             hiddenNote="Parts of Google's basemap switched off — your own work is unchanged">
-            <p className="workspace-panel-note">Choose what appears on the basemap.</p>
+            <p className="workspace-panel-note">
+              Choose what appears under your work: Google&apos;s basemap and the pricing map.
+            </p>
             <LayersPanel
               title="Layers"
               id="layers"
-              tree={basemapTree}
-              state={layers}
-              collapsed={collapsedLayers}
-              onToggle={(node) => setLayers((state) => toggleLayer(node, state))}
-              onCollapse={collapseLayerGroup}
+              // Pricing Map first: it is what analysts open this panel for.
+              tree={[pricingRoot, ...basemapTree]}
+              state={layersPanelState}
+              collapsed={layersPanelFlipped}
+              onToggle={(node) => {
+                if (!isPricingRow(node.id)) {
+                  setLayers((state) => toggleLayer(node, state));
+                  return;
+                }
+                // Visibility only: a tick decides what is drawn, never what
+                // is open, and the file is fetched on the first one.
+                setPricingVis((state) => toggleLayer(node, state));
+                loadPricingMap();
+              }}
+              onCollapse={(id) => {
+                if (!isPricingRow(id)) {
+                  collapseLayerGroup(id);
+                  return;
+                }
+                // Opening a folder shows nothing and shutting one hides
+                // nothing — only its checkbox does either. Opening the entry
+                // itself is how its rows are asked for.
+                setPricingOpened((was) => {
+                  const next = new Set(was);
+                  if (!next.delete(id)) next.add(id);
+                  return next;
+                });
+                if (id === PRICING_ROOT) loadPricingMap();
+              }}
             />
           </WorkspacePanel>
           </div>
@@ -5724,41 +5874,6 @@ export default function App() {
                     </span>
                   </button>
                 )}
-                {/* The national pricing map, laid under the work as a backdrop.
-                    A toggle rather than a tool: it arms nothing and changes
-                    nothing — it only decides whether the tiers are visible
-                    behind the pins, so it never joins the tools menu and never
-                    turns anything else off. */}
-                {!streetViewOpen && (
-                  <button
-                    type="button"
-                    className={`btn btn-sm map-drop-toggle map-pricing-toggle ${
-                      pricingMapOn ? "is-active" : ""
-                    }`}
-                    aria-label="Pricing map"
-                    aria-pressed={pricingMapOn}
-                    disabled={pricingMapState === "loading"}
-                    title={
-                      pricingMapState === "loading"
-                        ? "Loading the national pricing map…"
-                        : pricingMapState === "missing"
-                          ? "No pricing map file found in national_pricing_map/"
-                          : pricingMapState === "error"
-                            ? `The national pricing map could not be loaded: ${pricingMapError}`
-                            : pricingMapOn
-                              ? `Hide ${pricingMap?.name ?? "the national pricing map"} — reference only, never exported`
-                              : "Show the national pricing map behind your pins — reference only, never exported"
-                    }
-                    onClick={() => setPricingMapOn((was) => !was)}
-                  >
-                    {pricingMapState === "loading" ? (
-                      <IconSpinner size={14} />
-                    ) : (
-                      <IconLayers size={14} />
-                    )}
-                    <span className="map-pricing-label">Pricing map</span>
-                  </button>
-                )}
                 <div className="map-view-toggle" role="group" aria-label="Map view">
                   <button
                     type="button"
@@ -5816,7 +5931,7 @@ export default function App() {
               iconShapes={config.iconShapes}
               routes={routes}
               referenceLayer={pricingMap}
-              showReferenceLayer={pricingMapOn}
+              referenceShown={pricingShown}
               layers={layers}
               hiddenIds={hiddenIds}
               fitItemIds={fitItemIds}

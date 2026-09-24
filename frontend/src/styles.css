@@ -851,8 +851,6 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
   .map-toolbar .map-history-btn, .map-toolbar .map-delete-toggle { width: 32px; padding-inline: 0; }
 }
 @container map-workspace (max-width: 520px) {
-  .map-pricing-label { display: none; }
-  .map-toolbar .map-pricing-toggle { width: 32px; padding-inline: 0; }
   .map-toolbar-actions { gap: 4px; }
 }
 
@@ -1071,20 +1069,6 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
    — cap the label so naming a big pick never squeezes the rest of the toolbar.
    The button's title carries the whole name. */
 .map-delete-label { overflow: hidden; max-width: 20ch; text-overflow: ellipsis; }
-
-/* The national pricing map toggle. It shares .map-drop-toggle's shape with the
-   tools and delete buttons beside it, but not their meaning: this one arms
-   nothing and edits nothing, it only lays company reference tiers under the
-   work. Active it goes amber rather than .map-drop-toggle's pine, which is the
-   app's colour for "a mode is running" — nothing is running here, something is
-   merely being shown. */
-.map-pricing-toggle.is-active { border-color: transparent; background: var(--amber-500); color: var(--pine-900); }
-.map-pricing-toggle.is-active:hover:not(:disabled) { background: var(--amber-400); }
-/* Narrow toolbars drop the word and keep the layers glyph — the tooltip still
-   says what it does, and the row has three other controls competing for width. */
-@media (max-width: 1180px) {
-  .map-pricing-label { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; }
-}
 
 /* Names carried by the pricing map's own markers. Deliberately quieter than
    .pin-map-label: the user's pins wear an opaque chip and own the foreground,
@@ -2187,6 +2171,40 @@ html[data-theme="dark"] .layer-twisty:hover { background: rgba(255, 255, 255, 0.
    the part that is cut short: a rolled-up group of three hundred pins has the
    number as the one thing it can still say about itself. */
 .layer-count { flex: 0 0 auto; margin-left: -3px; color: var(--ink-soft); font-weight: 500; }
+/* A pricing-map placemark's own picture — the paddle or pushpin the map draws
+   for it — at the footprint of the glyphs around it. */
+.layer-icon-image { display: block; width: 14px; height: 14px; object-fit: contain; }
+
+/* A branch whose names wrap rather than being cut (LayerNode.wrapNames) — the
+   pricing map's, whose tiers differ only at the end of a long name. Its rows
+   grow with their names, so the triangle, box and glyph sit on the first line
+   the way they sit on a one-line row, rather than floating to the middle of
+   a two-line one. */
+.wraps-names .layer-name { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.wraps-names .layer-row,
+.wraps-names .layer-label { align-items: flex-start; }
+.wraps-names .layer-twisty { margin-top: 4px; }
+.wraps-names .layer-label > .layer-check,
+.wraps-names .layer-label > .layer-icon { margin-top: 2px; }
+
+/* What a row says about itself under its name — the pricing map's loading, no
+   file installed, or a file that could not be read. Indented past the row's
+   triangle and checkbox so its glyph sits under the row's own, which makes it
+   read as the row's line rather than as a row of its own, and set in the
+   panel's note type: it is a state, not a switch. */
+.layer-status { padding: 0 6px 5px calc((var(--layer-depth) - 1) * 15px + 45px); }
+/* Glyph and words side by side however long the message runs — a file's own
+   error can take three lines in a panel this narrow — with the way to try
+   again under the words rather than under the glyph. */
+.pricing-status { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 4px 6px; color: var(--ink-soft); font-size: var(--fs-xs); line-height: 1.4; overflow-wrap: anywhere; }
+.pricing-status > svg { margin-top: 2px; color: var(--ink-faint); }
+.pricing-status.is-error { color: #b04d4d; }
+.pricing-status.is-error > svg { color: var(--red); }
+html[data-theme="dark"] .pricing-status.is-error { color: #f08f8f; }
+.pricing-status-action { grid-column: 2; justify-self: start; min-height: 0; padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+.pricing-status-action:hover { border-color: var(--pine-700); }
+html[data-theme="dark"] .pricing-status-action:hover { border-color: var(--amber-500); }
+.pricing-status-action:focus-visible { box-shadow: var(--focus-ring); outline: none; }
 
 /* One item's row: the name is a button beside the checkbox rather than a label
    over it. Same footprint as the label so the two kinds of row line up, and
