@@ -750,7 +750,7 @@ html[data-theme="dark"] .section-lock { background: linear-gradient(180deg, rgba
 .route-file-copy small { overflow: hidden; color: var(--ink-faint); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 
 .field-group + .field-group { margin-top: 11px; }
-.field-group > label, .field-group > .field-label, .extra-field > label, .name-field-label > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.field-group > label, .field-group > .field-label, .extra-field > label { display: block; margin-bottom: 6px; color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
 .bulk-row, .filename-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
 .btn-generate { width: 100%; min-height: 44px; margin-top: 16px; }
 .mini-input, .mini-select { min-height: 36px; padding-block: 7px; font-size: var(--fs-sm); }
@@ -1820,40 +1820,34 @@ html[data-theme="dark"] .route-atr-tag { color: #f08d8d; }
 }
 .camera-card .icon-btn { width: 30px; height: 30px; border-color: transparent; background: transparent; }
 .camera-card .icon-btn-danger:hover { border-color: #f2c7c7; background: var(--red-soft); color: var(--red); }
-/* Two rows rather than one. Everything used to sit on a single flex line, so
-   the name and coordinates shared whatever the ~180px of controls left over —
-   about 100px, which truncated street names and wrapped the readout onto a
-   second line. Dropping the coordinates (and the study select) to their own
-   row gives the name the full width and the readout room to stay on one line,
-   which is what lets the panel itself be narrow.
-   .pin-card-title is display:contents so its three children become grid items
-   directly; the markup in PinCard is unchanged. */
+/* The collapsed card (DEV-367): the summary on the left — checkbox and name,
+   then the address beside a location pin, then the coordinate, one line each —
+   and a column of its own on the right, ruled off from it, holding the delete
+   control above the expand control. The column is the height of the summary,
+   so the two controls split it between them rather than crowding the name. */
 .pin-card-head {
   display: grid;
-  /* c1 checkbox · c2 name · c3-c5 the three icon buttons. The select spans
-     c3-c5 on row 2, which is why it must not be wider than they are together. */
-  grid-template-columns: auto minmax(0, 1fr) auto auto auto;
-  align-items: center;
-  gap: 6px 8px;
-  padding: 10px 10px 10px 12px;
+  grid-template-columns: minmax(0, 1fr) auto;
   border-bottom: 1px solid var(--border);
   background: var(--surface-soft);
 }
 .pin-card:not(.is-expanded) .pin-card-head { border-bottom: 0; }
-.pin-card-title { display: contents; }
+.pin-card-summary { display: grid; min-width: 0; align-content: center; gap: 5px; padding: 10px 10px 10px 12px; }
+.pin-card-title-row { display: flex; min-width: 0; align-items: center; gap: 9px; }
 .pin-select { display: inline-flex; grid-row: 1; grid-column: 1; align-items: center; cursor: pointer; }
 .pin-select input { width: 16px; height: 16px; min-height: 16px; margin: 0; accent-color: var(--amber-500); cursor: pointer; }
-.pin-name { grid-row: 1; grid-column: 2; overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-.pin-card-head .pin-focus-btn { grid-row: 1; grid-column: 3; }
-.pin-card-head .pin-details-toggle { grid-row: 1; grid-column: 4; }
-.pin-card-head .icon-btn-danger { grid-row: 1; grid-column: 5; }
-.pin-origin { grid-row: 2; grid-column: 1 / -1; overflow: hidden; color: var(--ink-soft); font: var(--fs-xs) var(--mono); text-overflow: ellipsis; white-space: nowrap; }
-.coord-text { grid-row: 3; grid-column: 1 / 3; min-height: 19px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); white-space: nowrap; }
-.pin-card-head .tag-select { grid-row: 3; grid-column: 3 / -1; }
-/* The source line only renders when the export name differs from the imported
-   one, so without it the readout row moves up rather than leaving a gap. */
-.pin-card-head:not(:has(.pin-origin)) .coord-text,
-.pin-card-head:not(:has(.pin-origin)) .tag-select { grid-row: 2; }
+.pin-name { grid-row: 1; grid-column: 2; min-width: 0; overflow: hidden; color: var(--ink); font-size: var(--fs-md); font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+/* Cut short with an ellipsis; the whole address is the row's tooltip. */
+.pin-address { display: flex; min-width: 0; align-items: center; gap: 6px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); }
+.pin-address > svg { flex: 0 0 auto; color: var(--ink-faint); }
+.pin-address-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.coord-text { min-height: 19px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); white-space: nowrap; }
+.pin-card-actions { display: grid; grid-template-rows: 1fr 1fr; width: 40px; border-left: 1px solid var(--border); }
+.pin-card .pin-card-actions > button { display: grid; width: 100%; height: 100%; min-height: 34px; place-items: center; border: 0; border-radius: 0; }
+.pin-card .pin-card-actions > button + button { border-top: 1px solid var(--border); }
+.pin-card-actions .pin-details-toggle:hover { transform: none; }
+.pin-card-actions .pin-details-toggle svg { transform: none; }
+.pin-card-actions .pin-details-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
 /* Read-only provenance from the uploaded file: the folder the pin keeps in the
    export, and the client's own note about the location. */
 /* The card's read-only tail, below the export name. Ruled off because
@@ -1870,10 +1864,6 @@ html[data-theme="dark"] .route-atr-tag { color: #f08d8d; }
    the line box a constant height, so the card never reflows as the type grows. */
 .coord-part { display: inline-block; line-height: 18px; transition: color 150ms ease-out, font-size 150ms var(--ease-out); }
 .coord-part.is-moving { color: var(--amber-400); font-size: var(--fs-sm); font-weight: 700; }
-/* Sized to the three icon-button columns it sits under, so the grid tracks are
-   driven by the buttons and the select just fills them. Wider than the old
-   92px, which clipped "— unassigned —" to "— unassigr". */
-.tag-select { width: 100%; min-height: 33px; padding: 5px 24px 5px 8px; font-size: var(--fs-xs); }
 .pin-details-toggle { display: inline-grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--ink-faint); cursor: pointer; transition: transform 160ms var(--ease-out), border-color 160ms, background-color 160ms, color 160ms; }
 .pin-details-toggle:hover { transform: translate3d(0, -1px, 0); border-color: var(--pine-100); background: var(--pine-100); color: var(--pine-800); }
 .pin-details-toggle svg { transform: rotate(90deg); transition: transform 160ms var(--ease-out); }
@@ -2320,12 +2310,38 @@ html[data-theme="dark"] .layer-check:indeterminate {
 .check-line-standalone { margin-top: 11px; }
 /* The ATR pin's color swatches (DEV-357), under the study options that set them. */
 .atr-color-field { margin-top: 12px; }
-/* Location details (DEV-365): Camera and Person side by side under whatever
-   study settings the type has — or at the top, for a type with none — then the
-   notes across the full width. */
-.location-counts { margin-top: 12px; }
-.location-counts:first-child { margin-top: 0; }
-.location-notes-field { margin-top: 10px; }
+/* The expanded details (DEV-367): a label column and a control column, one
+   row per field — Study, Name, Main St, Secondary St, the line joining the
+   streets, Person, Camera, Location Notes. A narrow third column holds the
+   swap beside the two street boxes; a row with nothing there runs its control
+   across it. */
+.detail-rows { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto; align-items: center; gap: 8px 10px; }
+.detail-label { color: var(--ink-soft); font: 600 var(--fs-xs) var(--mono); }
+.detail-label-top { align-self: start; padding-top: 9px; }
+.detail-control { grid-column: 2; min-width: 0; }
+.detail-wide { grid-column: 2 / -1; }
+.detail-study { grid-column: 2 / -1; justify-self: start; width: auto; min-width: 128px; }
+.name-field-group { display: grid; gap: 6px; justify-items: start; }
+.name-field-group > input { width: 100%; font-weight: 600; }
+.name-swap-btn { max-width: 100%; overflow: hidden; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
+.name-swap-btn:hover { border-color: var(--amber-500); color: var(--ink); background: var(--surface); }
+.name-swap-btn:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
+/* Beside both street boxes at once, so it reads as trading the two. */
+.street-swap-btn { display: grid; grid-row: span 2; grid-column: 3; align-self: stretch; width: 30px; place-items: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-soft); color: var(--ink-soft); cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
+.street-swap-btn:hover:not(:disabled) { border-color: var(--amber-500); color: var(--ink); background: var(--surface); }
+.street-swap-btn:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
+.street-swap-btn:disabled { opacity: 0.45; cursor: default; }
+.street-description { grid-column: 2 / -1; min-height: 1em; margin-top: -3px; color: var(--ink-faint); font: italic var(--fs-micro) var(--mono); overflow-wrap: anywhere; }
+.street-description:empty { display: none; }
+/* A count box with its up and down arrows stacked against its right edge. */
+.count-field { display: flex; align-items: stretch; }
+.count-field .count-input { flex: 1 1 auto; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; text-align: center; font-weight: 600; }
+.count-stepper { display: grid; grid-template-rows: 1fr 1fr; width: 28px; border: 1px solid var(--border-strong); border-left: 0; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; overflow: hidden; }
+.count-step { display: grid; place-items: center; padding: 0; border: 0; border-radius: 0; background: var(--surface-soft); color: var(--ink-soft); cursor: pointer; }
+.count-step + .count-step { border-top: 1px solid var(--border-strong); }
+.count-step:hover:not(:disabled) { background: var(--pine-100); color: var(--pine-800); }
+.count-step:disabled { color: var(--ink-faint); opacity: 0.5; cursor: default; }
+.count-step-up svg { transform: rotate(180deg); }
 /* Grows with what is typed, from three lines to about twelve, then scrolls;
    dragged taller by hand where a browser cannot grow a box by itself. */
 .location-notes {
@@ -2337,23 +2353,9 @@ html[data-theme="dark"] .layer-check:indeterminate {
   field-sizing: content;
   overflow-wrap: anywhere;
 }
+/* The study type's own settings, ruled off under the details every type shares. */
+.detail-study-settings { margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--border); }
 .atr-color-field .swatch:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
-/* Export-name field — the pin's final KMZ name, styled as a first-class text
-   input with a leading pin glyph so it reads as the card's primary control. */
-.name-field-group { margin-top: 12px; }
-/* The label row, with the one-click swap between the name a client's file gave
-   this pin and the app's own automatic name sitting opposite it. */
-.name-field-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.name-swap-btn { max-width: 60%; overflow: hidden; margin-bottom: 6px; padding: 2px 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-soft); color: var(--ink-soft); font: 500 var(--fs-micro) var(--mono); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
-.name-swap-btn:hover { border-color: var(--amber-500); color: var(--ink); background: var(--surface); }
-.name-swap-btn:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
-.name-field { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color 160ms, box-shadow 160ms, background-color 160ms; }
-.name-field:hover { border-color: #a7b5b0; }
-.name-field:focus-within { border-color: var(--amber-500); box-shadow: var(--focus-ring); }
-.name-field > svg { flex: 0 0 auto; color: var(--amber-500); }
-.name-field-input { flex: 1 1 auto; width: auto; min-width: 0; min-height: 0; padding: 9px 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); font-size: var(--fs-sm); }
-.name-field-input:hover, .name-field-input:focus { border: 0; background: transparent; }
-.name-field-input:focus, .name-field-input:focus-visible { box-shadow: none !important; }
 
 html[data-theme="dark"] input:disabled,
 html[data-theme="dark"] select:disabled,
@@ -2373,10 +2375,8 @@ html[data-theme="dark"] .map-overlay-passive { background: transparent; }
 html[data-theme="dark"] .map-overlay-card { border-color: rgba(255, 255, 255, 0.1); background: rgba(20, 29, 56, 0.94); }
 html[data-theme="dark"] .pin-panel { background: rgba(20, 29, 56, 0.98); }
 html[data-theme="dark"] .pin-card:hover { border-color: #4a5b95; }
-html[data-theme="dark"] .name-field > svg { color: var(--amber-400); }
 html[data-theme="dark"] .map-tools-item.is-active .map-tools-item-icon,
 html[data-theme="dark"] .map-tools-item-check { color: var(--amber-400); }
-html[data-theme="dark"] .name-field:hover { border-color: #4a5b95; }
 html[data-theme="dark"] .success-message { border-color: rgba(85, 199, 146, 0.3); color: #72d9aa; }
 html[data-theme="dark"] .btn-outline-danger { border-color: rgba(216, 84, 84, 0.45); }
 html[data-theme="dark"] .hint-warn { color: #f08f8f; }

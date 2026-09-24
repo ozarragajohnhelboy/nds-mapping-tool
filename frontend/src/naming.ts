@@ -10,6 +10,22 @@ import type { Pin } from "./types";
 
 export const pad = (n: number): string => String(n).padStart(3, "0");
 
+/** What a spreadsheet writes in a cell that is really empty — the standard
+ *  template's "null", JavaScript's "undefined" and the like. Compared
+ *  lower-cased. Mirrors _EMPTY_CELLS in backend/app/kml_io.py. */
+const EMPTY_CELLS = new Set(["null", "undefined", "none", "nan", "n/a", "#n/a"]);
+
+/**
+ * The pin's Custom ID, or "" when it has none. A pin stored before the import
+ * learnt to read a "null" cell as empty can still carry the word itself, and
+ * it must not reach the name as "TMC-006 null" (DEV-367). Mirrors
+ * _custom_id_of() in backend/app/naming.py.
+ */
+export function customIdOf(pin: Pin): string {
+  const customId = pin.customId.trim();
+  return EMPTY_CELLS.has(customId.toLowerCase()) ? "" : customId;
+}
+
 /**
  * A name with the client's own reference for the location after it.
  *
@@ -24,7 +40,7 @@ export const pad = (n: number): string => String(n).padStart(3, "0");
  * does — "ATR-001 821007", not "ATR-001 (821007)".
  */
 const tagged = (name: string, pin: Pin): string => {
-  const customId = pin.customId.trim();
+  const customId = customIdOf(pin);
   return customId ? `${name} ${customId}` : name;
 };
 
@@ -50,7 +66,7 @@ const carriesId = (name: string, customId: string): boolean =>
  * on it — is not tagged a second time.
  */
 const taggedOverride = (name: string, pin: Pin): string => {
-  const customId = pin.customId.trim();
+  const customId = customIdOf(pin);
   if (!customId || carriesId(name, customId)) return name;
   return `${name} ${customId}`;
 };
@@ -351,7 +367,7 @@ export function withAtrOptions(pin: Pin, next: Partial<AtrOptions>): string {
   // No typed name to keep: the automatic one already follows the checkboxes.
   if (!typed) return pin.nameOverride;
 
-  const customId = pin.customId.trim();
+  const customId = customIdOf(pin);
   const idTail = customId && typed.endsWith(` ${customId}`) ? ` ${customId}` : "";
   const body = idTail ? typed.slice(0, -idTail.length) : typed;
 
@@ -400,7 +416,8 @@ function nameFor(p: Pin, n: number, hoisted: readonly AtrStudyOption[] = []): st
   if (p.type === "TMC") {
     const duration = p.tmcDuration.trim();
     if (duration) name += ` ${duration}`;
-    if ((p.persons ?? 0) > 1) name += ` (${p.persons} PERSON)`;
+    // The Person count never reaches the name (DEV-367): it went on as
+    // "(2 PERSON)" until then, and is kept in the Person field alone.
     return name;
   }
 

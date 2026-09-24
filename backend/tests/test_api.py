@@ -375,7 +375,7 @@ def test_generate_endpoint_returns_kmz(client):
     assert "My%20Map.kmz" in response.headers["content-disposition"]
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         kml = archive.read("doc.kml").decode("utf-8")
-    assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
+    assert "<name>TMC-001 6HR</name>" in kml
     # The one counter in the file is doing Volume and Class, so its folder says
     # so and the pin does not have to (DEV-356). A caller that sends no folder
     # names — as this payload does — gets them worked out here, so the words
@@ -525,7 +525,7 @@ def test_generate_endpoint_returns_plain_kml_when_asked(client):
     assert "My%20Map.kml" in response.headers["content-disposition"]
     kml = response.content.decode("utf-8")
     assert kml.startswith("<?xml")
-    assert "<name>TMC-001 6HR (2 PERSON)</name>" in kml
+    assert "<name>TMC-001 6HR</name>" in kml
 
 
 @pytest.mark.parametrize("export_format", ["kmz", "kml"])

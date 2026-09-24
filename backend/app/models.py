@@ -139,8 +139,8 @@ class Pin(Placemark):
     # how many cameras are assigned to the location — whole numbers, 0 or more,
     # or None while nobody has given one — and the analyst's own notes about
     # it, line breaks and all. The person count was TMC's own Persons field
-    # first, and on a TMC pin a count above 1 still reaches the name as
-    # "(2 PERSON)"; the rest never touch the name. Written into the export's
+    # first; none of them reaches the name (the TMC name dropped its
+    # "(2 PERSON)" in DEV-367). Written into the export's
     # metadata like every other field here, so a re-uploaded file brings them
     # back; see location_details for what the CSV export calls them.
     persons: Optional[int] = Field(default=None, ge=0)

@@ -54,6 +54,7 @@ function Details({ start, onPatch }: { start: Pin; onPatch: (patch: Partial<Pin>
         setCurrent((before) => ({ ...before, ...patch }));
       }}
       onCommitName={vi.fn()}
+      onTypeChange={vi.fn()}
     />
   );
 }
@@ -105,7 +106,7 @@ describe("a pin's card", () => {
     expect(person).toHaveValue("3");
     // Not a second field beside it: the old Persons box is gone.
     expect(screen.queryByText("Persons")).toBeNull();
-    expect(screen.getAllByLabelText(/person/i)).toEqual([person]);
+    expect(screen.getAllByRole("textbox", { name: /person/i })).toEqual([person]);
   });
 
   it("keeps an ATR pin's study options, lane count and color beside them", () => {
@@ -213,9 +214,8 @@ describe("a change of study type", () => {
 });
 
 describe("the name", () => {
-  it("still says a TMC pin's count of more than one person, as it always has", () => {
-    expect(buildNames([pin("TMC", { persons: 2 })])).toEqual(["TMC-001 (2 PERSON)"]);
-    for (const persons of [null, 0, 1]) {
+  it("leaves a TMC pin's person count out of its name, however many (DEV-367)", () => {
+    for (const persons of [null, 0, 1, 2, 5]) {
       expect(buildNames([pin("TMC", { persons })])).toEqual(["TMC-001"]);
     }
   });
