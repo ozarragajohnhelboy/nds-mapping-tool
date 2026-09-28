@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   checkRange,
+  rangeBoxText,
   rangeSelection,
   tickedRange,
   type LocationOption,
@@ -48,6 +49,12 @@ interface Props {
  * blanks both to a dash when nothing is ticked or the ticks have a gap. That
  * only says what is ticked; it never changes it.
  *
+ * And the boxes take nothing but location numbers (DEV-383): a letter, a
+ * symbol, a decimal point, a minus sign or 0 is not taken, typed or pasted,
+ * and the box keeps what it had, while a number past the last location is
+ * brought down to the last one. All that can still be wrong is a start after
+ * its end.
+ *
  * Portalled to document.body, as every viewport overlay here is: the map shell
  * keeps a transform for good, and a fixed box inside it measures from the
  * shell rather than the window.
@@ -73,6 +80,31 @@ export function LocationSelectionModal({ fileName, options, onLoad, onCancel }: 
     setTo(nextTo);
     const check = checkRange(nextFrom, nextTo, count);
     if (check.kind === "valid") setPicked(rangeSelection(count, check.first, check.last));
+  };
+
+  // What is typed or pasted into one box: taken as a location number — one
+  // past the last location as the last — or as nothing at all, and anything
+  // else leaves the box as it was.
+  const typeInto = (box: RangeBox, typed: string) => {
+    const text = rangeBoxText(typed, count);
+    if (text === null) return;
+    if (box === "from") typeRange(text, to);
+    else typeRange(from, text);
+  };
+
+  // Only a digit can be typed, and not one that makes the box 0. A key that
+  // cannot go in is stopped before it lands, rather than refused once it has:
+  // a refused change puts the caret back at the end, and this keeps the box's
+  // selection as well as its text — the 1 the From box opens with stays
+  // selected through a stray letter, for the next digit to replace.
+  const refuseKey = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key.length !== 1 || event.ctrlKey || event.metaKey || event.altKey) return;
+    const { value, selectionStart, selectionEnd } = event.currentTarget;
+    const typed =
+      value.slice(0, selectionStart ?? value.length) +
+      event.key +
+      value.slice(selectionEnd ?? value.length);
+    if (!/^\d$/.test(event.key) || rangeBoxText(typed, count) === null) event.preventDefault();
   };
 
   // A tick change the other way: the boxes are rewritten to say what is now
@@ -184,7 +216,8 @@ export function LocationSelectionModal({ fileName, options, onLoad, onCancel }: 
             aria-describedby={hintId}
             placeholder={NO_RANGE}
             value={from}
-            onChange={(event) => typeRange(event.target.value, to)}
+            onKeyDown={refuseKey}
+            onChange={(event) => typeInto("from", event.target.value)}
           />
           <span aria-hidden="true">to</span>
           <input
@@ -196,7 +229,8 @@ export function LocationSelectionModal({ fileName, options, onLoad, onCancel }: 
             aria-describedby={hintId}
             placeholder={NO_RANGE}
             value={to}
-            onChange={(event) => typeRange(from, event.target.value)}
+            onKeyDown={refuseKey}
+            onChange={(event) => typeInto("to", event.target.value)}
           />
         </div>
         <p
