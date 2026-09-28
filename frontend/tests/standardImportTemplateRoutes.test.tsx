@@ -38,6 +38,7 @@ vi.mock("../src/components/MapCanvas", () => ({ MapCanvas: () => <div /> }));
 
 import { fetchConfig, parseRouteFile } from "../src/api";
 import { loadEveryLocation } from "./locationSelectionHelpers";
+import { openProjectSetup } from "./projectSetupHelpers";
 import { loadGoogleMaps } from "../src/maps";
 
 const TEMPLATE = "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#";
@@ -119,6 +120,9 @@ async function importRoutes(metadata: ImportMetadata | null, fileName = "newnan.
   await screen.findAllByText(/1 route added, each with an ATR pin at its middle/, undefined, {
     timeout: 5000,
   });
+  // The list rolled Project Setup up as it landed (DEV-375); what the header
+  // fills in is in its Configure & Export step, so it is opened again.
+  openProjectSetup();
 }
 
 beforeAll(() => {

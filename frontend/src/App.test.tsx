@@ -178,6 +178,15 @@ function openPlacesPanel(): void {
   if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
 }
 
+/**
+ * Unroll Project Setup, which a file that lands rolls up (DEV-375) — the way
+ * back to Configure & Export after an import.
+ */
+function openProjectSetup(): void {
+  const toggle = screen.getByRole("button", { name: "Project setup" });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+}
+
 /** Drag a file's row onto a heading. */
 async function dragFileTo(fileName: string, heading: string, settled: RegExp): Promise<void> {
   openPlacesPanel();
@@ -1364,6 +1373,7 @@ describe("the docked Layers panel", () => {
   it("keeps selections and export fields while setup collapses beside both trees", async () => {
     await renderApp();
     await importTwoPins();
+    openProjectSetup();
     await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
     const filename = screen.getByRole("textbox", { name: "Output filename" });
     await userEvent.clear(filename);
@@ -1507,6 +1517,7 @@ describe("placed icons", () => {
     const user = userEvent.setup();
     vi.mocked(generateKmz).mockResolvedValue(new Blob(["kmz"]));
     await importIcons(1);
+    openProjectSetup();
 
     // A region has to be chosen before anything can be exported at all.
     await user.selectOptions(screen.getByLabelText("Region"), "ne");
@@ -1529,9 +1540,10 @@ describe("placed icons", () => {
     URL.createObjectURL = vi.fn(() => "blob:export");
     URL.revokeObjectURL = vi.fn();
     await importIcons(1);
+    openProjectSetup();
     await user.selectOptions(screen.getByLabelText("Region"), "ne");
 
-    const formats = screen.getByRole("group", { name: "Export format" });
+    const formats =screen.getByRole("group", { name: "Export format" });
     expect(within(formats).getByRole("button", { name: "KMZ" })).toHaveAttribute("aria-pressed", "true");
     await user.click(within(formats).getByRole("button", { name: "KML" }));
     expect(within(formats).getByRole("button", { name: "KML" })).toHaveAttribute("aria-pressed", "true");
@@ -1666,6 +1678,7 @@ describe("places", () => {
       vi.mocked(generateKmz).mockResolvedValue(new Blob(["kmz"]));
       URL.createObjectURL = vi.fn(() => "blob:export");
       URL.revokeObjectURL = vi.fn();
+      openProjectSetup();
       await user.selectOptions(screen.getByLabelText("Region"), "ne");
       await user.click(screen.getByRole("button", { name: /Generate & Download/ }));
       await waitFor(() => expect(generateKmz).toHaveBeenCalled());
@@ -2038,6 +2051,7 @@ describe("places", () => {
       fireEvent.click(screen.getByRole("button", { name: "Expand TMC" }));
       renameRow(screen.getByRole("button", { name: "TMC-002" }), "TMC-002", "Creek Rd");
 
+      openProjectSetup();
       await user.selectOptions(screen.getByLabelText("Region"), "ne");
       await user.click(screen.getByRole("button", { name: /Generate & Download/ }));
 

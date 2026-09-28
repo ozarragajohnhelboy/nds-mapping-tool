@@ -83,6 +83,7 @@ vi.mock("../src/components/MapCanvas", () => ({
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
 import { loadEveryLocation } from "./locationSelectionHelpers";
+import { openProjectSetup } from "./projectSetupHelpers";
 import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 const CONFIG: AppConfig = {
@@ -192,6 +193,7 @@ async function generate(): Promise<void> {
   vi.mocked(generateKmz).mockResolvedValue(new Blob(["kmz"]));
   URL.createObjectURL = vi.fn(() => "blob:export");
   URL.revokeObjectURL = vi.fn();
+  openProjectSetup();
   await user.selectOptions(screen.getByLabelText("Region"), "fl");
   await user.click(screen.getByRole("button", { name: /Generate & Download/ }));
   await waitFor(() => expect(generateKmz).toHaveBeenCalled());
@@ -312,6 +314,7 @@ describe("picking DWY for a pin", () => {
     const user = userEvent.setup();
     await start();
     await importSites();
+    openProjectSetup();
     await user.selectOptions(screen.getByLabelText("Region"), "fl");
     await user.click(screen.getByRole("checkbox", { name: "Select all" }));
     await user.selectOptions(screen.getByLabelText("Set selected pins to one study"), "DWY");
@@ -452,6 +455,7 @@ describe("a DWY pin's own square", () => {
       ["Untitled Polygon", "teal"],
     ]);
 
+    openProjectSetup();
     await user.click(screen.getByRole("checkbox", { name: "Select all" }));
     await user.selectOptions(screen.getByLabelText("Set selected pins to one study"), "DWY");
     await user.click(screen.getByRole("button", { name: "Apply" }));

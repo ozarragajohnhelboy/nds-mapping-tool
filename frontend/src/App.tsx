@@ -1733,6 +1733,30 @@ export default function App() {
     }, 380);
   };
 
+  /**
+   * Roll Project Setup up once an import has put something on the map, and
+   * unroll Places and Layers into the room it leaves (DEV-375): the file's row
+   * is in Places, and the map and its details are what the analyst turns to
+   * next. Called by each upload only once its content is on the map — after
+   * the location picker's Load and the geocoding behind it — never on a cancel
+   * or an import that added nothing, which leave the panels as they were.
+   * Rolled up, not taken away: the section stays mounted, so the upload's
+   * status line, the region, the filename and the export choices are all
+   * still there when its header is clicked open again, and the next import
+   * that lands rolls it up again.
+   */
+  const collapseSetupAfterImport = () => {
+    // Focus left on the upload — where the picker hands it back — would go
+    // down with the section it sits in. Its header is the nearest thing still
+    // on screen, and the way back in.
+    if (document.getElementById("setup-panel-body")?.contains(document.activeElement)) {
+      document.getElementById("setup-panel-toggle")?.focus();
+    }
+    setSetupOpen(false);
+    setPlacesOpen(true);
+    setLayersOpen(true);
+  };
+
   // ── Boot: load config, then Google Maps ─────────────────────────────
   useEffect(() => {
     fetchConfig()
@@ -4089,6 +4113,7 @@ export default function App() {
           setFitItemIds(items);
           setFitItemsSignal((n) => n + 1);
           if (newPins.length > 0) setPanelOpen(true);
+          collapseSetupAfterImport();
           const held = describeItems({
             pins: newPins,
             polygons: newPolygons,
@@ -4811,6 +4836,7 @@ export default function App() {
         // field still, to be checked and typed over before exporting.
         if (header) setFileName(headerFileName(config!.defaultFilenameTemplate, header, new Date()));
         setPanelOpen(true);
+        collapseSetupAfterImport();
       }
       const taggedByClient = added.filter((pin) => pin.customId).length;
       let message = `✓ ${added.length} location${added.length !== 1 ? "s" : ""} added.`;
@@ -5043,6 +5069,7 @@ export default function App() {
         });
         if (header) setFileName(headerFileName(config!.defaultFilenameTemplate, header, new Date()));
         setPanelOpen(true);
+        collapseSetupAfterImport();
       }
 
       const taggedByClient = addedPins.filter((pin) => pin.customId).length;

@@ -39,6 +39,7 @@ vi.mock("../src/maps", () => ({
 
 import { fetchConfig, generateKmz, parseCsvFile, saveMyPlaces } from "../src/api";
 import { loadEveryLocation } from "./locationSelectionHelpers";
+import { openProjectSetup } from "./projectSetupHelpers";
 import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 const CONFIG: AppConfig = {
@@ -110,6 +111,7 @@ async function generate(): Promise<void> {
   vi.mocked(generateKmz).mockResolvedValue(new Blob(["kmz"]));
   URL.createObjectURL = vi.fn(() => "blob:export");
   URL.revokeObjectURL = vi.fn();
+  openProjectSetup();
   await user.selectOptions(screen.getByLabelText("Region"), "fl");
   await user.click(screen.getByRole("button", { name: /Generate & Download/ }));
   await waitFor(() => expect(generateKmz).toHaveBeenCalled());

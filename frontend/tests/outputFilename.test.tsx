@@ -37,6 +37,7 @@ vi.mock("../src/maps", () => ({
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
 import { loadEveryLocation } from "./locationSelectionHelpers";
+import { openProjectSetup } from "./projectSetupHelpers";
 
 /** What the backend serves as defaultFilenameTemplate — constants.py's
  *  DEFAULT_FILENAME_TEMPLATE, spelled out here so a change to the convention
@@ -99,6 +100,9 @@ async function importLocations(): Promise<void> {
   });
   await loadEveryLocation();
   await screen.findAllByText(/1 location added/);
+  // The list rolled Project Setup up as it landed (DEV-375); everything here
+  // happens in its Configure & Export step, so it is opened again.
+  openProjectSetup();
 }
 
 /** A whole new output filename in the field, in one go. A real analyst types
