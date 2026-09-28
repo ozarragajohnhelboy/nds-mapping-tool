@@ -135,3 +135,17 @@ export function checkRange(fromText: string, toText: string, count: number): Ran
 /** Which of `count` locations a range selects, as a tick per location. */
 export const rangeSelection = (count: number, first: number, last: number): boolean[] =>
   Array.from({ length: count }, (_, index) => index + 1 >= first && index + 1 <= last);
+
+/**
+ * The range a set of ticks makes, read the other way round (DEV-374): the
+ * first and last location number when the ticked locations are one unbroken
+ * run — a single location is a run of one — and null when nothing is ticked or
+ * the ticks have a gap, which no range can say.
+ */
+export function tickedRange(ticks: boolean[]): { first: number; last: number } | null {
+  const first = ticks.indexOf(true);
+  if (first === -1) return null;
+  const last = ticks.lastIndexOf(true);
+  if (!ticks.slice(first, last + 1).every(Boolean)) return null;
+  return { first: first + 1, last: last + 1 };
+}

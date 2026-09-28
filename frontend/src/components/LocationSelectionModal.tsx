@@ -4,10 +4,24 @@ import { createPortal } from "react-dom";
 import {
   checkRange,
   rangeSelection,
+  tickedRange,
   type LocationOption,
   type RangeBox,
 } from "../locationSelection";
 import { IconX } from "./icons";
+
+/** What an empty Range box shows: no range, and nothing to clear before typing one. */
+const NO_RANGE = "–";
+
+/**
+ * What the Range boxes hold for a set of ticks: the first and last number of
+ * an unbroken run, or both blank — showing NO_RANGE — when nothing is ticked
+ * or the ticks have a gap.
+ */
+const rangeText = (ticks: boolean[]): [string, string] => {
+  const run = tickedRange(ticks);
+  return run ? [String(run.first), String(run.last)] : ["", ""];
+};
 
 interface Props {
   /** The file the locations were read from, named under the title. */
@@ -29,6 +43,11 @@ interface Props {
  * moment both make a valid range, and the ticks can then be adjusted one by
  * one — a location added outside the run, one inside it dropped — before Load.
  *
+ * The boxes follow the ticks back, too (DEV-374): every tick change, Select All
+ * included, rewrites them to the run the ticks make — "2 to 4", "3 to 3" — or
+ * blanks both to a dash when nothing is ticked or the ticks have a gap. That
+ * only says what is ticked; it never changes it.
+ *
  * Portalled to document.body, as every viewport overlay here is: the map shell
  * keeps a transform for good, and a fixed box inside it measures from the
  * shell rather than the window.
@@ -36,8 +55,8 @@ interface Props {
 export function LocationSelectionModal({ fileName, options, onLoad, onCancel }: Props) {
   const count = options.length;
   const [picked, setPicked] = useState<boolean[]>(() => options.map(() => true));
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
+  const [from, setFrom] = useState(() => rangeText(picked)[0]);
+  const [to, setTo] = useState(() => rangeText(picked)[1]);
   const dialogRef = useRef<HTMLDivElement>(null);
   const fromRef = useRef<HTMLInputElement>(null);
   const titleId = useId();
@@ -56,20 +75,31 @@ export function LocationSelectionModal({ fileName, options, onLoad, onCancel }: 
     if (check.kind === "valid") setPicked(rangeSelection(count, check.first, check.last));
   };
 
-  const toggle = (index: number) =>
-    setPicked((prev) => prev.map((on, i) => (i === index ? !on : on)));
+  // A tick change the other way: the boxes are rewritten to say what is now
+  // ticked, set directly rather than typed, so they cannot re-select anything.
+  const tick = (next: boolean[]) => {
+    setPicked(next);
+    const [nextFrom, nextTo] = rangeText(next);
+    setFrom(nextFrom);
+    setTo(nextTo);
+  };
+
+  const toggle = (index: number) => tick(picked.map((on, i) => (i === index ? !on : on)));
 
   // Ticks every location unless every one is ticked already — so from the
   // partly-ticked state it selects all, the way a tri-state box reads.
-  const toggleAll = () => setPicked(options.map(() => selected < count));
+  const toggleAll = () => tick(options.map(() => selected < count));
 
   const load = () => onLoad(picked.flatMap((on, index) => (on ? [index] : [])));
 
   // Focus starts in the Range box, the question this is here to ask, and goes
-  // back to wherever it was — the upload zone, usually — once it closes.
+  // back to wherever it was — the upload zone, usually — once it closes. The
+  // box opens holding the 1 of "1 to count", selected so a number typed
+  // straight away replaces it instead of running on from it.
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     fromRef.current?.focus();
+    fromRef.current?.select();
     return () => before?.focus?.();
   }, []);
 
@@ -152,7 +182,7 @@ export function LocationSelectionModal({ fileName, options, onLoad, onCancel }: 
             aria-label="Range from"
             aria-invalid={invalid("from")}
             aria-describedby={hintId}
-            placeholder="1"
+            placeholder={NO_RANGE}
             value={from}
             onChange={(event) => typeRange(event.target.value, to)}
           />
@@ -164,7 +194,7 @@ export function LocationSelectionModal({ fileName, options, onLoad, onCancel }: 
             aria-label="Range to"
             aria-invalid={invalid("to")}
             aria-describedby={hintId}
-            placeholder={String(count)}
+            placeholder={NO_RANGE}
             value={to}
             onChange={(event) => typeRange(from, event.target.value)}
           />
