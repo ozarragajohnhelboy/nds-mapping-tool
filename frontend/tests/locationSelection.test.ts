@@ -13,6 +13,7 @@ import {
   locationOption,
   rangeSelection,
   routeOption,
+  tickedRange,
 } from "../src/locationSelection";
 import type { CsvRow } from "../src/types";
 
@@ -96,6 +97,36 @@ describe("rangeSelection", () => {
     expect(ticks.filter(Boolean)).toHaveLength(10);
     expect(ticks.indexOf(true)).toBe(10);
     expect(ticks.lastIndexOf(true)).toBe(19);
+  });
+});
+
+/** Ticks for the given location numbers out of `count`. */
+const ticksOf = (count: number, ...numbers: number[]): boolean[] =>
+  Array.from({ length: count }, (_, index) => numbers.includes(index + 1));
+
+describe("tickedRange — DEV-374", () => {
+  it("reads an unbroken run as its first and last location number", () => {
+    expect(tickedRange(ticksOf(5, 2, 3, 4))).toEqual({ first: 2, last: 4 });
+    expect(tickedRange(ticksOf(5, 1, 2, 3))).toEqual({ first: 1, last: 3 });
+    expect(tickedRange(ticksOf(5, 1, 2, 3, 4, 5))).toEqual({ first: 1, last: 5 });
+  });
+
+  it("reads a single location as a run of one", () => {
+    expect(tickedRange(ticksOf(5, 3))).toEqual({ first: 3, last: 3 });
+  });
+
+  it("has no range for ticks with a gap", () => {
+    expect(tickedRange(ticksOf(5, 1, 3))).toBeNull();
+    expect(tickedRange(ticksOf(40, 11, 12, 13, 25))).toBeNull();
+  });
+
+  it("has no range for nothing ticked, or no locations at all", () => {
+    expect(tickedRange(ticksOf(5))).toBeNull();
+    expect(tickedRange([])).toBeNull();
+  });
+
+  it("reads back every range rangeSelection makes", () => {
+    expect(tickedRange(rangeSelection(40, 11, 20))).toEqual({ first: 11, last: 20 });
   });
 });
 

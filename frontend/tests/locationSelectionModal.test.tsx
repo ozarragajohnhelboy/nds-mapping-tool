@@ -5,7 +5,9 @@
  * of locations the moment they make a valid range; single ticks adjust that;
  * Select All ticks or clears the lot and shows when only some are ticked; and
  * Load says how many it will load and hands back exactly those, in file order.
- * The import it sits in is locationSelectionApp.test.tsx.
+ * And since DEV-374 the Range boxes follow the ticks back: the run they make,
+ * or a dash in both when there is none. The import it sits in is
+ * locationSelectionApp.test.tsx.
  */
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
@@ -49,6 +51,12 @@ function typeRange(first: string, last: string) {
   fireEvent.change(from(), { target: { value: first } });
   fireEvent.change(to(), { target: { value: last } });
 }
+
+/** The Range boxes as the analyst reads them — "2 to 4", or "– to –" when both are blank. */
+const shown = () =>
+  [from(), to()]
+    .map((el) => (el as HTMLInputElement).value || el.getAttribute("placeholder"))
+    .join(" to ");
 
 describe("LocationSelectionModal", () => {
   it("asks under the ticket's title, naming the file and how many locations it holds", () => {
@@ -142,6 +150,131 @@ describe("LocationSelectionModal", () => {
       fireEvent.change(to(), { target: { value: "25" } });
       expect(screen.queryByText(/must be less than or equal/)).toBeNull();
       expect(ticked()).toEqual([20, 21, 22, 23, 24, 25]);
+    });
+  });
+
+  describe("the Range boxes following the ticks — DEV-374", () => {
+    /** Clear every tick with Select All, then tick just these by hand. */
+    async function tickOnly(user: ReturnType<typeof userEvent.setup>, ...numbers: number[]) {
+      await user.click(selectAll());
+      for (const n of numbers) await user.click(box(n));
+    }
+
+    it("open saying every location is ticked: 1 to the last", () => {
+      renderModal(12);
+      expect(shown()).toBe("1 to 12");
+    });
+
+    it("replace the 1 they open with when a number is typed straight away", async () => {
+      const user = userEvent.setup();
+      renderModal(40);
+      await user.keyboard("11");
+      expect(shown()).toBe("11 to 40");
+      expect(ticked()).toHaveLength(30);
+    });
+
+    it.each([
+      [[2, 3, 4], "2 to 4"],
+      [[1, 2, 3], "1 to 3"],
+    ])("show the first and last of a continuous run: %j reads %j", async (numbers, reads) => {
+      const user = userEvent.setup();
+      renderModal(5);
+      await tickOnly(user, ...numbers);
+      expect(shown()).toBe(reads);
+      expect(ticked()).toEqual(numbers);
+      expect(loadButton()).toHaveTextContent(`Load (${numbers.length})`);
+    });
+
+    it("show a single location's number in both boxes", async () => {
+      const user = userEvent.setup();
+      renderModal(5);
+      await tickOnly(user, 3);
+      expect(shown()).toBe("3 to 3");
+    });
+
+    it("show a dash in both boxes when the ticks have a gap, and leave the gap unticked", async () => {
+      const user = userEvent.setup();
+      renderModal(5);
+      await tickOnly(user, 1, 3);
+      expect(shown()).toBe("– to –");
+      expect(from()).toHaveValue("");
+      expect(to()).toHaveValue("");
+      expect(box(2)).not.toBeChecked();
+      expect(ticked()).toEqual([1, 3]);
+      expect(loadButton()).toHaveTextContent("Load (2)");
+      // A blank box is no range, not a wrong one.
+      expect(from()).toHaveAttribute("aria-invalid", "false");
+      expect(screen.queryByText(/whole numbers|must be less than/)).toBeNull();
+    });
+
+    it("show a dash in both boxes with nothing ticked, and Load stays disabled", async () => {
+      const user = userEvent.setup();
+      renderModal(5);
+      await user.click(selectAll());
+      expect(shown()).toBe("– to –");
+      expect(loadButton()).toHaveTextContent("Load (0)");
+      expect(loadButton()).toBeDisabled();
+    });
+
+    it("follow every single tick, and read a range again once a gap is filled", async () => {
+      const user = userEvent.setup();
+      renderModal(10);
+      typeRange("2", "4");
+      await user.click(box(6));
+      expect(shown()).toBe("– to –");
+      await user.click(box(5));
+      expect(shown()).toBe("2 to 6");
+      await user.click(box(2));
+      expect(shown()).toBe("3 to 6");
+      await user.click(box(6));
+      expect(shown()).toBe("3 to 5");
+      expect(ticked()).toEqual([3, 4, 5]);
+    });
+
+    it("follow Select All both ways", async () => {
+      const user = userEvent.setup();
+      renderModal(40);
+      typeRange("11", "20");
+      await user.click(selectAll());
+      expect(shown()).toBe("1 to 40");
+      await user.click(selectAll());
+      expect(shown()).toBe("– to –");
+    });
+
+    it("take a new range typed over the dash, both ends included", async () => {
+      const user = userEvent.setup();
+      renderModal(5);
+      await tickOnly(user, 1, 3);
+      typeRange("2", "4");
+      expect(ticked()).toEqual([2, 3, 4]);
+      expect(shown()).toBe("2 to 4");
+      expect(loadButton()).toHaveTextContent("Load (3)");
+    });
+
+    it("take a range typed key by key into the dashed boxes", async () => {
+      const user = userEvent.setup();
+      renderModal(5);
+      await tickOnly(user, 1, 3);
+      await user.type(from(), "2");
+      // Half a range: the ticks stay as they were until the other end is in.
+      expect(shown()).toBe("2 to –");
+      expect(ticked()).toEqual([1, 3]);
+      await user.type(to(), "4");
+      expect(ticked()).toEqual([2, 3, 4]);
+      expect(loadButton()).toHaveTextContent("Load (3)");
+    });
+
+    it("say what is ticked, and stop warning, once a tick follows a wrong range", async () => {
+      const user = userEvent.setup();
+      renderModal(40);
+      // 20 against the 40 already in the other box ticks 20 to 40; the 11
+      // then makes it wrong, and wrong leaves the ticks alone.
+      typeRange("20", "11");
+      expect(screen.getByText(/must be less than or equal/)).toHaveClass("hint-warn");
+      await user.click(box(40));
+      expect(shown()).toBe("20 to 39");
+      expect(screen.queryByText(/must be less than or equal/)).toBeNull();
+      expect(ticked()).toHaveLength(20);
     });
   });
 
