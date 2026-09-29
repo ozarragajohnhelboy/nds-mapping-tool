@@ -1,9 +1,10 @@
 /**
  * What the location picker's Range boxes and rows say — DEV-368.
  *
- * LocationSelectionModal is only a picture of these: a range is applied the
- * moment checkRange calls it valid, and each row reads what locationOption or
- * routeOption made of it. The modal's own tests are
+ * LocationSelectionModal is only a picture of these: a box keeps only what
+ * rangeBoxText lets it (DEV-383), a range is applied the moment checkRange
+ * calls it valid, and each row reads what locationOption or routeOption made
+ * of it. The modal's own tests are
  * locationSelectionModal.test.tsx; the import around it is
  * locationSelectionApp.test.tsx.
  */
@@ -11,6 +12,7 @@ import { describe, expect, it } from "vitest";
 import {
   checkRange,
   locationOption,
+  rangeBoxText,
   rangeSelection,
   routeOption,
   tickedRange,
@@ -83,6 +85,45 @@ describe("checkRange", () => {
       message: "The start number must be less than or equal to the end number.",
       boxes: ["from", "to"],
     });
+  });
+});
+
+describe("rangeBoxText — DEV-383", () => {
+  it("keeps a location number, 1 to the last", () => {
+    expect(rangeBoxText("1", 8)).toBe("1");
+    expect(rangeBoxText("5", 8)).toBe("5");
+    expect(rangeBoxText("8", 8)).toBe("8");
+    expect(rangeBoxText("40", 40)).toBe("40");
+  });
+
+  it("keeps an emptied box empty", () => {
+    expect(rangeBoxText("", 8)).toBe("");
+    expect(rangeBoxText("   ", 8)).toBe("");
+  });
+
+  it("writes a number plainly, past spaces and leading zeros", () => {
+    expect(rangeBoxText(" 05 ", 8)).toBe("5");
+    expect(rangeBoxText("007", 8)).toBe("7");
+  });
+
+  /** The ticket's own example first. */
+  it.each(["@$#ref}", "abc", "3a", "1.5", "1.", ".5", "-3", "-", "+4", "1e2", "1 2"])(
+    "refuses %j",
+    (text) => {
+      expect(rangeBoxText(text, 8)).toBeNull();
+    },
+  );
+
+  it("refuses 0, which is no location", () => {
+    expect(rangeBoxText("0", 8)).toBeNull();
+    expect(rangeBoxText("00", 8)).toBeNull();
+  });
+
+  it("brings a number past the last location down to the last one", () => {
+    expect(rangeBoxText("9999", 12)).toBe("12");
+    expect(rangeBoxText("13", 12)).toBe("12");
+    expect(rangeBoxText("9", 8)).toBe("8");
+    expect(rangeBoxText("99999999999999999999", 8)).toBe("8");
   });
 });
 

@@ -132,6 +132,22 @@ export function checkRange(fromText: string, toText: string, count: number): Ran
   return { kind: "valid", first, last };
 }
 
+/**
+ * What a Range box holds once `typed` has been typed or pasted into it
+ * (DEV-383): a location number written plainly — " 05 " is "5" — with a number
+ * past the last location brought down to the last one, so 9999 in a file of
+ * 12 locations is "12"; or "" for a box emptied. Anything else is null, and
+ * the box refuses it and keeps what it had: a letter or a symbol, a decimal
+ * point, a minus sign, or 0.
+ */
+export function rangeBoxText(typed: string, count: number): string | null {
+  const trimmed = typed.trim();
+  if (trimmed === "") return "";
+  if (!WHOLE_NUMBER.test(trimmed)) return null;
+  const number = Math.min(Number(trimmed), count);
+  return number >= 1 ? String(number) : null;
+}
+
 /** Which of `count` locations a range selects, as a tick per location. */
 export const rangeSelection = (count: number, first: number, last: number): boolean[] =>
   Array.from({ length: count }, (_, index) => index + 1 >= first && index + 1 <= last);

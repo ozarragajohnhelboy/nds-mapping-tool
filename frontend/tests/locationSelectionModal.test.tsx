@@ -6,8 +6,8 @@
  * Select All ticks or clears the lot and shows when only some are ticked; and
  * Load says how many it will load and hands back exactly those, in file order.
  * And since DEV-374 the Range boxes follow the ticks back: the run they make,
- * or a dash in both when there is none. The import it sits in is
- * locationSelectionApp.test.tsx.
+ * or a dash in both when there is none. Since DEV-383 they take nothing but
+ * location numbers. The import it sits in is locationSelectionApp.test.tsx.
  */
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
@@ -123,25 +123,17 @@ describe("LocationSelectionModal", () => {
       expect(screen.getByText(/Type a range to select locations by number, 1 to 40\./)).toBeInTheDocument();
     });
 
-    it.each([
-      ["a number that is not whole", "1.5", "20", "Use whole numbers from 1 to 40.", "from"],
-      ["a number outside the file", "11", "41", "There are 40 locations — use numbers from 1 to 40.", "to"],
-      ["a start after its end", "20", "11", "The start number must be less than or equal to the end number.", "both"],
-    ])("say what is wrong with %s, and leave the selection as it was", (_, first, last, message, where) => {
+    /** All that is left to get wrong once each box takes only a location number (DEV-383). */
+    it("say what is wrong with a start after its end, and leave the selection as it was", () => {
       renderModal(40);
       typeRange("2", "4");
-      typeRange(first, last);
-      expect(screen.getByText(message)).toHaveClass("hint-warn");
+      typeRange("20", "11");
+      expect(screen.getByText("The start number must be less than or equal to the end number.")).toHaveClass(
+        "hint-warn",
+      );
       expect(ticked()).toEqual([2, 3, 4]);
-      expect(from()).toHaveAttribute("aria-invalid", String(where !== "to"));
-      expect(to()).toHaveAttribute("aria-invalid", String(where !== "from"));
-    });
-
-    it("say it as soon as a box is wrong, before the other is filled in", () => {
-      renderModal(40);
-      fireEvent.change(from(), { target: { value: "0" } });
-      expect(screen.getByText("There are 40 locations — use numbers from 1 to 40.")).toBeInTheDocument();
-      expect(ticked()).toHaveLength(40);
+      expect(from()).toHaveAttribute("aria-invalid", "true");
+      expect(to()).toHaveAttribute("aria-invalid", "true");
     });
 
     it("stop warning once the range is put right", () => {
@@ -275,6 +267,99 @@ describe("LocationSelectionModal", () => {
       expect(shown()).toBe("20 to 39");
       expect(screen.queryByText(/must be less than or equal/)).toBeNull();
       expect(ticked()).toHaveLength(20);
+    });
+  });
+
+  describe("the Range boxes taking nothing but location numbers — DEV-383", () => {
+    const hint = () => screen.getByText("Type a range to select locations by number, 1 to 8.");
+
+    /** The ticket's own example, typed into the box the dialog opens in. */
+    it("refuse @$#ref} typed straight away, leaving the 1 selected for a number to replace", async () => {
+      const user = userEvent.setup();
+      renderModal(8);
+      await user.keyboard("@$#ref}");
+      expect(shown()).toBe("1 to 8");
+      expect(ticked()).toHaveLength(8);
+      expect(hint()).not.toHaveClass("hint-warn");
+      await user.keyboard("5");
+      expect(shown()).toBe("5 to 8");
+      expect(ticked()).toEqual([5, 6, 7, 8]);
+    });
+
+    it.each(["a", "e", ".", "-", "+", " ", "@", "}"])(
+      "refuse %j typed after a number, keeping the number",
+      async (key) => {
+        const user = userEvent.setup();
+        renderModal(8);
+        await user.type(to(), key);
+        expect(to()).toHaveValue("8");
+        expect(ticked()).toHaveLength(8);
+      },
+    );
+
+    it("refuse 0, leaving the 1 selected for a number to replace", async () => {
+      const user = userEvent.setup();
+      renderModal(8);
+      await user.keyboard("0");
+      expect(shown()).toBe("1 to 8");
+      expect(hint()).not.toHaveClass("hint-warn");
+      await user.keyboard("5");
+      expect(shown()).toBe("5 to 8");
+      expect(ticked()).toEqual([5, 6, 7, 8]);
+    });
+
+    /** 9999 in a file of 12 locations is 12. */
+    it("bring a number past the last location down to the last one", async () => {
+      const user = userEvent.setup();
+      renderModal(12);
+      typeRange("2", "5");
+      await user.clear(to());
+      await user.type(to(), "9999");
+      expect(shown()).toBe("2 to 12");
+      expect(ticked()).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      expect(loadButton()).toHaveTextContent("Load (11)");
+    });
+
+    it("bring the From box down to the last location as well", async () => {
+      const user = userEvent.setup();
+      renderModal(12);
+      await user.keyboard("9999");
+      expect(shown()).toBe("12 to 12");
+      expect(ticked()).toEqual([12]);
+    });
+
+    it.each(["@$#ref}", "abc", "1.5", "-3", "+4", "1e2", "0"])(
+      "refuse %j pasted in, keeping what they had",
+      (text) => {
+        renderModal(8);
+        fireEvent.change(to(), { target: { value: text } });
+        expect(to()).toHaveValue("8");
+        expect(ticked()).toHaveLength(8);
+        expect(hint()).not.toHaveClass("hint-warn");
+      },
+    );
+
+    it("bring a number pasted past the last location down to the last one", () => {
+      renderModal(8);
+      typeRange("2", "5");
+      fireEvent.change(to(), { target: { value: "9999" } });
+      expect(shown()).toBe("2 to 8");
+      expect(ticked()).toEqual([2, 3, 4, 5, 6, 7, 8]);
+    });
+
+    it("take a number pasted with spaces or a leading zero, written plainly", () => {
+      renderModal(8);
+      fireEvent.change(from(), { target: { value: " 03 " } });
+      expect(from()).toHaveValue("3");
+      expect(ticked()).toEqual([3, 4, 5, 6, 7, 8]);
+    });
+
+    it("can still be emptied, back to the dash", async () => {
+      const user = userEvent.setup();
+      renderModal(8);
+      await user.type(to(), "{Backspace}");
+      expect(shown()).toBe("1 to –");
+      expect(ticked()).toHaveLength(8);
     });
   });
 
