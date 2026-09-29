@@ -44,6 +44,7 @@ vi.mock("../src/maps", () => ({
 
 import { fetchConfig, fetchMyPlaces, generateKmz, parseCsvFile } from "../src/api";
 import { loadEveryLocation } from "./locationSelectionHelpers";
+import { openProjectSetup } from "./projectSetupHelpers";
 import { showDetails, studyTypeSelect } from "./pinCardHelpers";
 
 /** South Central was the one region with a red/green toggle; the swatches have
@@ -164,6 +165,7 @@ async function generate(): Promise<void> {
   URL.createObjectURL = vi.fn(() => "blob:export");
   URL.revokeObjectURL = vi.fn();
   // A region has to be chosen before anything can be exported at all.
+  openProjectSetup();
   await user.selectOptions(screen.getByLabelText("Region"), "fl");
   await user.click(screen.getByRole("button", { name: /Generate & Download/ }));
   await waitFor(() => expect(generateKmz).toHaveBeenCalled());

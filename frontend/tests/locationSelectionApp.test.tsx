@@ -18,6 +18,7 @@ import userEvent from "@testing-library/user-event";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../src/App";
 import type { AppConfig, CsvRow, ImportMetadata, RoutePair } from "../src/types";
+import { openProjectSetup } from "./projectSetupHelpers";
 
 vi.mock("../src/api", () => ({
   fetchConfig: vi.fn(),
@@ -280,6 +281,7 @@ describe("a location list", () => {
 
     await screen.findAllByText(/1 location added/);
     expect(pinNames()).toEqual(["TMC-001 C5"]);
+    openProjectSetup();
     expect(regionPicker()).toHaveValue("FL_SE");
     expect(filenameField()).toHaveValue("MAP_Firm_Client_Newnan-GA_09.21.2026_v#");
   });
@@ -302,6 +304,7 @@ describe("a location list", () => {
       expect(pinNames()).toEqual(["TMC-001 C1"]);
       expect(undoButton()).toHaveAccessibleName("Undo adding 1 location");
       // The header of a file not loaded fills nothing in.
+      openProjectSetup();
       expect(regionPicker()).toHaveValue("");
       expect(filenameField()).toHaveValue(TEMPLATE);
       expect(

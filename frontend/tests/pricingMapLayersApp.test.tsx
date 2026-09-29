@@ -113,6 +113,7 @@ vi.mock("../src/components/MapCanvas", () => ({
 
 import { fetchConfig, fetchReferenceLayer, generateKmz, parseCsvFile, parseFile } from "../src/api";
 import { loadEveryLocation } from "./locationSelectionHelpers";
+import { openProjectSetup } from "./projectSetupHelpers";
 import { PRICING_GROUPS, PRICING_LAYER } from "./pricingMapFixture";
 
 const CONFIG: AppConfig = {
@@ -584,6 +585,7 @@ describe("switching the pricing map", () => {
     URL.revokeObjectURL = vi.fn();
     // The download is an <a download> the app clicks; jsdom cannot follow it.
     HTMLAnchorElement.prototype.click = () => {};
+    openProjectSetup();
     await user.selectOptions(screen.getByLabelText("Region"), "se");
     await user.click(screen.getByRole("button", { name: /Generate & Download/ }));
     await waitFor(() => expect(generateKmz).toHaveBeenCalled());

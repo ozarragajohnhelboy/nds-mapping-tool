@@ -36,6 +36,7 @@ vi.mock("../src/maps", () => ({
 
 import { fetchConfig, generateKmz, parseCsvFile, parseFile } from "../src/api";
 import { loadEveryLocation } from "./locationSelectionHelpers";
+import { openProjectSetup } from "./projectSetupHelpers";
 import { studyTypeSelect } from "./pinCardHelpers";
 
 const CONFIG: AppConfig = {
@@ -155,6 +156,7 @@ async function generate(): Promise<void> {
   vi.mocked(generateKmz).mockResolvedValue(new Blob(["kmz"]));
   URL.createObjectURL = vi.fn(() => "blob:export");
   URL.revokeObjectURL = vi.fn();
+  openProjectSetup();
   await user.selectOptions(screen.getByLabelText("Region"), "ne");
   await user.click(screen.getByRole("button", { name: /Generate & Download/ }));
   await waitFor(() => expect(generateKmz).toHaveBeenCalled());
@@ -246,6 +248,7 @@ describe("a TMC pin's study area", () => {
   it("goes with a bulk study change and comes back with one undo", async () => {
     const user = userEvent.setup();
     await importLocations();
+    openProjectSetup();
     await user.selectOptions(screen.getByLabelText("Region"), "ne");
     await user.click(screen.getByRole("checkbox", { name: "Select all" }));
     await user.selectOptions(screen.getByLabelText("Set selected pins to one study"), "ATR");

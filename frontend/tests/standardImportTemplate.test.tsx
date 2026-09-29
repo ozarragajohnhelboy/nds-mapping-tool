@@ -42,6 +42,7 @@ vi.mock("../src/maps", () => ({
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
 import { loadEveryLocation } from "./locationSelectionHelpers";
+import { openProjectSetup } from "./projectSetupHelpers";
 
 /** constants.py's DEFAULT_FILENAME_TEMPLATE, as /api/config serves it. */
 const TEMPLATE = "MAP_(Firm)_(Client Name)_(City/State)_(Dates)_v#";
@@ -128,6 +129,9 @@ async function dropList(
   const count = response.rows.length;
   const file = fileName.replace(/\./g, "\\.");
   await screen.findByText(new RegExp(`${count} locations? added.*Drag ${file} onto My Places`));
+  // The list rolled Project Setup up as it landed (DEV-375); what the header
+  // fills in is in its Configure & Export step, so it is opened again.
+  openProjectSetup();
 }
 
 const importList = (

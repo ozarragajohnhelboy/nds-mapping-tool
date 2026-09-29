@@ -37,6 +37,7 @@ vi.mock("../src/components/MapCanvas", () => ({ MapCanvas: () => <div /> }));
 
 import { fetchConfig, generateKmz, parseCsvFile } from "../src/api";
 import { loadEveryLocation } from "./locationSelectionHelpers";
+import { openProjectSetup } from "./projectSetupHelpers";
 import { loadGoogleMaps } from "../src/maps";
 
 const CONFIG: AppConfig = {
@@ -125,6 +126,7 @@ async function importRows(rows: CsvRow[]): Promise<void> {
 async function exportAs(format: "KMZ" | "KML" | "CSV"): Promise<void> {
   const user = userEvent.setup();
   const before = vi.mocked(generateKmz).mock.calls.length;
+  openProjectSetup();
   await user.click(screen.getByRole("button", { name: format }));
   if ((screen.getByLabelText("Region") as HTMLSelectElement).value === "") {
     await user.selectOptions(screen.getByLabelText("Region"), "FL_SE");
@@ -227,6 +229,7 @@ describe("Configure & Export", () => {
   it("offers CSV beside KMZ and KML", async () => {
     await start();
     await importRows(BARE);
+    openProjectSetup();
     for (const format of ["KMZ", "KML", "CSV"]) {
       expect(screen.getByRole("button", { name: format })).toBeInTheDocument();
     }
