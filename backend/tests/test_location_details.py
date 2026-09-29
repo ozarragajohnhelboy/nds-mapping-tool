@@ -161,10 +161,11 @@ def test_an_older_count_other_than_the_default_is_left_alone():
 
 
 def test_the_csv_columns_are_named_for_the_export():
-    # In the order the CSV export writes them (DEV-366).
+    # In the order the CSV export writes them (DEV-366), named as the client's
+    # sample sheet names them (DEV-385).
     assert list(LOCATION_DETAIL_COLUMNS.values()) == [
         "Location Notes",
-        "No. of Cams",
+        "No. of Cam",
         "No. of Person",
     ]
     assert set(LOCATION_DETAIL_COLUMNS) <= set(Pin.model_fields)
@@ -177,8 +178,8 @@ def test_each_pin_supplies_its_own_cells():
         Pin(lat=40.2, lon=-73.2, type="DWY"),
     ]
     assert [pin.location_details() for pin in pins] == [
-        {"No. of Cams": "2", "No. of Person": "3", "Location Notes": NOTES},
-        {"No. of Cams": "0", "No. of Person": "0", "Location Notes": ""},
+        {"No. of Cam": "2", "No. of Person": "3", "Location Notes": NOTES},
+        {"No. of Cam": "0", "No. of Person": "0", "Location Notes": ""},
         # Nothing given is an empty cell, not a count of none.
-        {"No. of Cams": "", "No. of Person": "", "Location Notes": ""},
+        {"No. of Cam": "", "No. of Person": "", "Location Notes": ""},
     ]

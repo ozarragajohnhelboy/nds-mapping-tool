@@ -2406,6 +2406,33 @@ html[data-theme="dark"] .layer-check:indeterminate {
 .street-swap-btn:disabled { opacity: 0.45; cursor: default; }
 .street-description { grid-column: 2 / -1; min-height: 1em; margin-top: -3px; color: var(--ink-faint); font: italic var(--fs-micro) var(--mono); overflow-wrap: anywhere; }
 .street-description:empty { display: none; }
+/* An ATR pin's street controls (DEV-385), each on its own row under the street
+   box it belongs to: the street boxes are the narrow middle column and cannot
+   share it. The swap then runs down past the main street's switch. */
+.street-swap-btn.is-tall { grid-row: span 3; }
+.street-direction { display: inline-flex; justify-self: start; gap: 2px; margin-top: -3px; padding: 2px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-soft); }
+.street-direction button { min-width: 36px; min-height: 24px; padding: 2px 8px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--ink-soft); font: 600 var(--fs-xs) var(--mono); letter-spacing: 0.04em; cursor: pointer; transition: color 160ms, background-color 160ms, box-shadow 160ms; }
+.street-direction button:hover { color: var(--ink); }
+.street-direction button[aria-checked="true"] { background: var(--surface); color: var(--pine-800); box-shadow: 0 1px 4px rgba(10, 37, 34, 0.14); }
+.street-direction button:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
+html[data-theme="dark"] .street-direction button[aria-checked="true"] { background: #344363; color: var(--amber-400); }
+.street-position { min-height: 32px; margin-top: -3px; padding-block: 5px; }
+/* "+ Tertiary St": quiet and dashed, like the route card's "add a counter" —
+   available rather than the next thing to press. */
+.street-add-btn { display: inline-flex; grid-column: 2 / -1; justify-self: start; align-items: center; gap: 5px; min-height: 26px; padding: 3px 9px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: none; color: var(--ink-soft); font: 600 var(--fs-xs) var(--mono); white-space: nowrap; cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
+.street-add-btn:hover { border-color: var(--amber-500); background: var(--amber-100); color: var(--ink); }
+.street-add-btn:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
+/* Beside the tertiary box, where the swap stands beside the other two. */
+.street-remove-btn { display: grid; grid-column: 3; align-self: stretch; width: 30px; place-items: center; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-soft); color: var(--ink-soft); cursor: pointer; transition: border-color 160ms, color 160ms, background-color 160ms; }
+.street-remove-btn:hover { border-color: #f2c7c7; background: var(--red-soft); color: var(--red); }
+.street-remove-btn:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 1px; }
+/* A route's counter opens the same fields inside the route card, where the
+   middle column is narrower than the switch: the switch fills it instead, and
+   the position box trades padding for its words. */
+.route-atr-body .street-direction { width: 100%; }
+.route-atr-body .street-direction button { flex: 1 1 0; min-width: 0; padding-inline: 2px; }
+.route-atr-body .street-position { padding-inline: 6px 2px; font-size: var(--fs-xs); }
+.route-atr-body .street-add-btn { gap: 3px; padding-inline: 5px; }
 /* A count box with its up and down arrows stacked against its right edge. */
 .count-field { display: flex; align-items: stretch; }
 .count-field .count-input { flex: 1 1 auto; min-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; text-align: center; font-weight: 600; }

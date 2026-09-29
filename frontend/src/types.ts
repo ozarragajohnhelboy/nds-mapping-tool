@@ -251,6 +251,27 @@ export interface Pin {
    *  the pin: once the pin is dragged elsewhere it is not used, and the next
    *  CSV export asks again. Absent (or null from the server) until then. */
   placeLookup?: PlaceLookup | null;
+  /** Which way an ATR pin's main street runs, as its card's NS/EW switch says
+   *  (DEV-385). Its cross streets take the other direction, so this one choice
+   *  sets every direction in the pin's street description. Only ATR reads it —
+   *  a TMC pin's main street is NS by rule, and a DWY or OTHER pin's streets
+   *  carry no directions. Absent on a pin nobody has set it for, which is NS;
+   *  see locationDetails.mainDirectionOf. */
+  mainStreetDirection?: StreetDirection;
+  /** Where an ATR pin's count stands along its main street, relative to its
+   *  secondary street — "Just North of" (DEV-385). Only the two that fit the
+   *  way the main street runs are offered: North or South of an NS street,
+   *  East or West of an EW one, and one that no longer fits reads as none.
+   *  "" or absent until the analyst picks one. Kept while a tertiary street
+   *  puts the pin "between" the two instead, so removing that street brings
+   *  the choice back. */
+  secondaryStreetPosition?: StreetPosition;
+  /** Whether "+ Tertiary St" has been pressed on an ATR pin's card, and ×
+   *  not since (DEV-385). From that press the count stands "between" its
+   *  secondary and tertiary streets, whether or not the tertiary street has
+   *  been named yet. A pin whose import named a tertiary street stands
+   *  between them without it. Absent is false. */
+  tertiaryStreetAdded?: boolean;
   tmcDuration: string;
   /** What is being measured at this ATR, as three independent options in place
    *  of the region-specific "count type" list and free-text duration they
@@ -342,6 +363,15 @@ export interface PlaceDetails {
 export interface PlaceLookup extends PlaceDetails {
   at: LatLon;
 }
+
+/** Which way a street runs at a location (DEV-385): north–south or east–west.
+ *  Mirrors StreetDirection in backend/app/models.py. */
+export type StreetDirection = "NS" | "EW";
+
+/** Where an ATR count stands relative to its secondary street (DEV-385) — the
+ *  card's "Just North of" … "Just West of" — or "" while nobody has said.
+ *  Mirrors StreetPosition in backend/app/models.py. */
+export type StreetPosition = "" | "north" | "south" | "east" | "west";
 
 /** A polygon's outer boundary drawn on the map (editable) and carried into the export. */
 export interface MapPolygon {

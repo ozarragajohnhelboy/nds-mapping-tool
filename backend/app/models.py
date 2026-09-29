@@ -1,5 +1,5 @@
 """Pydantic models. JSON uses camelCase (frontend), Python uses snake_case."""
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
@@ -51,6 +51,11 @@ IconColor = OtherColorKey
 # rather than a plain str because the value picks the extension and the media
 # type of a file being handed to a browser.
 ExportFormat = Literal["kmz", "kml", "csv"]
+# Which way a street runs at a location (DEV-385): north–south or east–west.
+StreetDirection = Literal["NS", "EW"]
+# Where an ATR count stands relative to its secondary street (DEV-385) — "Just
+# North of" … "Just West of" on the card — or blank while nobody has said.
+StreetPosition = Literal["", "north", "south", "east", "west"]
 
 
 class CamelModel(BaseModel):
@@ -156,6 +161,21 @@ class Pin(Placemark):
     # or None while nothing has been. Kept, so the next export — and the next
     # session — need not ask again while the pin stays where it is.
     place_lookup: Optional[PlaceLookup] = None
+    # How an ATR pin places itself by its streets (DEV-385): which way its main
+    # street runs, its cross streets taking the other direction, and where the
+    # count stands against the secondary street. The browser writes the pin's
+    # street description from these — "Charlotte Rd (NS) Just East of Shirley
+    # Ave (EW)" — and nothing here reads them; they are kept so My Places and
+    # an exported file bring the analyst's choices back. A TMC pin's main
+    # street is NS by rule whatever this says, and a DWY or OTHER pin's streets
+    # carry no directions.
+    main_street_direction: StreetDirection = "NS"
+    secondary_street_position: StreetPosition = ""
+    # Whether "+ Tertiary St" is pressed on an ATR pin's card (and × not since),
+    # which on its own puts the count "between" its secondary and tertiary
+    # streets, named or not yet. A pin whose import named a tertiary street is
+    # between them without it.
+    tertiary_street_added: bool = False
     # TMC fields
     tmc_duration: str = ""
     # ATR fields. What is being measured at this counter, as three independent
@@ -244,10 +264,31 @@ class Pin(Placemark):
             return data
         return {**data, "persons": None}
 
+    @field_validator("main_street_direction", mode="before")
+    @classmethod
+    def _known_street_direction(cls, value: Any) -> Any:
+        """A direction this build does not know is NS, rather than a refusal:
+        the pin is somebody's saved work, and a My Places row turned away over
+        one of its streets would be all of it lost."""
+        return value if value in get_args(StreetDirection) else "NS"
+
+    @field_validator("secondary_street_position", mode="before")
+    @classmethod
+    def _known_street_position(cls, value: Any) -> Any:
+        """A position this build does not know is no position, for the reason
+        an unknown direction is NS."""
+        return value if value in get_args(StreetPosition) else ""
+
+    @field_validator("tertiary_street_added", mode="before")
+    @classmethod
+    def _known_tertiary_added(cls, value: Any) -> Any:
+        """Anything but a plain true or false is false, for the same reason."""
+        return value if isinstance(value, bool) else False
+
     def location_details(self) -> dict[str, str]:
         """This pin's location details as the CSV export's cells (DEV-365).
 
-        Keyed by column heading — Location Notes, No. of Cams, No. of Person —
+        Keyed by column heading — Location Notes, No. of Cam, No. of Person —
         in that order. A count nobody gave is blank rather than a 0: "no
         cameras here" and "not said yet" are different answers, and the export
         writes the second as "null". The notes go exactly as typed, line breaks

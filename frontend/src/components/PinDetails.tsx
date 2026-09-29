@@ -1,18 +1,25 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  STREET_DIRECTION_NAMES,
+  STREET_DIRECTIONS,
+  mainDirectionOf,
+  oppositeDirection,
   parseCount,
+  pinStreetDescription,
   pinStreets,
+  positionsFor,
+  standsBetween,
   stepCount,
-  streetDescription,
   streetPatch,
+  streetPositionOf,
   swapStreetsPatch,
 } from "../locationDetails";
 import { lookupIsCurrent } from "../placeDetails";
 import { ATR_STUDY_OPTIONS, withAtrOptions } from "../naming";
 import type { AtrOptionField } from "../naming";
 import { ATR_COLORS, atrColorForStudy, atrPinColor } from "../types";
-import type { OtherPreset, Pin, PinType } from "../types";
-import { IconChevronDown } from "./icons";
+import type { OtherPreset, Pin, PinType, StreetDirection, StreetPosition } from "../types";
+import { IconChevronDown, IconPlus, IconX } from "./icons";
 
 interface Props {
   pin: Pin;
@@ -106,6 +113,40 @@ function CountInput({
 }
 
 /**
+ * Which way a street runs, NS or EW, as the two halves of one small switch
+ * under the street it belongs to (DEV-385). Picking the half already chosen is
+ * not an edit, and costs no undo press.
+ */
+function DirectionSwitch({
+  label,
+  direction,
+  onChange,
+}: {
+  label: string;
+  direction: StreetDirection;
+  onChange: (direction: StreetDirection) => void;
+}) {
+  return (
+    <div className="detail-control street-direction" role="radiogroup" aria-label={label}>
+      {STREET_DIRECTIONS.map((option) => (
+        <button
+          key={option}
+          type="button"
+          role="radio"
+          aria-checked={option === direction}
+          title={STREET_DIRECTION_NAMES[option]}
+          onClick={() => {
+            if (option !== direction) onChange(option);
+          }}
+        >
+          {option}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
  * Everything about a pin that is edited rather than read, in the order the
  * revised card lays it out (DEV-367): Study, Name, the main and secondary
  * street with the line that joins them, Person, Camera and Location Notes —
@@ -164,12 +205,42 @@ export function PinDetails({
 
   // The boxes hold what the pin's import said; a street it left blank shows
   // what the last CSV export looked up there as the placeholder, since that is
-  // what the export will write in its place. The joined line and the swap go
+  // what the export will write in its place. The line beneath and the swap go
   // by both, so they read the streets the export will.
   const ownPlace = pin.place;
   const lookup = lookupIsCurrent(pin) ? pin.placeLookup : null;
   const streets = pinStreets(pin);
-  const joinedStreets = streetDescription(streets.main, streets.secondary);
+  const description = pinStreetDescription(pin);
+
+  // An ATR pin places itself by its streets (DEV-385): the way its main street
+  // runs, where it stands against the secondary one, and — for a count between
+  // two cross streets — a tertiary street. A TMC pin's directions are fixed,
+  // and every other type's streets are only names, so neither has controls.
+  const isAtr = pin.type === "ATR";
+  const direction = mainDirectionOf(pin);
+  const position = streetPositionOf(pin);
+  const between = standsBetween(pin);
+  const tertiary = ownPlace?.tertiaryStreet ?? "";
+  // Open from the moment + is pressed until × is — so emptying the box by
+  // hand leaves it there to type into again — and while it holds a street.
+  // Kept on the pin rather than on the card, because the press alone puts the
+  // count between two streets, which the export writes too.
+  const showTertiary = isAtr && (between || tertiary !== "");
+  // Which control takes the focus once the box it follows has come or gone,
+  // so the keyboard is not dropped back at the top of the page.
+  const tertiaryRef = useRef<HTMLInputElement>(null);
+  const addTertiaryRef = useRef<HTMLButtonElement>(null);
+  const focusNext = useRef<"tertiary" | "add" | null>(null);
+  useEffect(() => {
+    if (!focusNext.current) return;
+    (focusNext.current === "tertiary" ? tertiaryRef : addTertiaryRef).current?.focus();
+    focusNext.current = null;
+  });
+  // The tertiary street always runs across the main one, so its switch is the
+  // main street's read the other way round, and setting either sets both.
+  const setMainDirection = (next: StreetDirection) => {
+    if (next !== direction) onPatch({ mainStreetDirection: next });
+  };
 
   const hasStudySettings = pin.type === "TMC" || pin.type === "ATR" || pin.type === "OTHER";
 
@@ -249,11 +320,12 @@ export function PinDetails({
           )}
         </div>
 
-        {/* The two streets the location is at (DEV-367), what the CSV export
-            writes as its Main and Secondary Street. Kept on the pin's place,
-            beside its city, county, state and any third street, which an edit
-            here leaves as they were. A direction is typed with the street —
-            "Boulevard of the Arts (NS)" — so it travels with it on a swap. */}
+        {/* The streets the location is at (DEV-367), what the CSV export
+            writes as its Main, Secondary and Tertiary Street. Kept on the
+            pin's place, beside its city, county and state, which an edit here
+            leaves as they were. Only names are typed: since DEV-385 the line
+            beneath writes a TMC or ATR pin's directions itself, and the swap
+            trades the names while the directions stay with the boxes. */}
         <label className="detail-label" htmlFor={`main-street-${pin.id}`}>
           Main St
         </label>
@@ -268,7 +340,9 @@ export function PinDetails({
         />
         <button
           type="button"
-          className="street-swap-btn"
+          // Down past the main street's switch on an ATR pin, so it still runs
+          // from one street box to the other.
+          className={`street-swap-btn ${isAtr ? "is-tall" : ""}`}
           aria-label="Swap Main St and Secondary St"
           title="Swap Main St and Secondary St"
           disabled={!streets.main && !streets.secondary}
@@ -288,6 +362,13 @@ export function PinDetails({
             <path d="M7 4v16M3 8l4-4 4 4M17 20V4M13 16l4 4 4-4" />
           </svg>
         </button>
+        {isAtr && (
+          <DirectionSwitch
+            label="Main St direction"
+            direction={direction}
+            onChange={setMainDirection}
+          />
+        )}
         <label className="detail-label" htmlFor={`secondary-street-${pin.id}`}>
           Secondary St
         </label>
@@ -302,8 +383,109 @@ export function PinDetails({
             onPatch(streetPatch(pin, { secondaryStreet: event.target.value }))
           }
         />
+        {isAtr && (
+          // Where the count stands against the secondary street: north or
+          // south of it on a north–south street, east or west of it on an
+          // east–west one. Between two streets the box says so and cannot be
+          // changed, keeping the choice underneath for when × is pressed.
+          <select
+            id={`street-position-${pin.id}`}
+            className="mini-select detail-wide street-position"
+            aria-label="Position relative to Secondary St"
+            title={
+              between
+                ? "Between Secondary St and Tertiary St — remove Tertiary St to pick a position"
+                : "Where the count stands along Main St, relative to Secondary St"
+            }
+            disabled={between}
+            value={between ? "between" : position}
+            onChange={(event) => {
+              const next = event.target.value as StreetPosition;
+              if (next !== position) onPatch({ secondaryStreetPosition: next });
+            }}
+          >
+            {between ? (
+              <option value="between">between</option>
+            ) : (
+              <>
+                {/* Only a prompt, never a third choice to go back to. */}
+                <option value="" disabled>
+                  Position…
+                </option>
+                {positionsFor(direction).map(({ key, label }) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
+              </>
+            )}
+          </select>
+        )}
+        {/* A third street, for a count between two cross streets. Pressing +
+            is what puts the count between them; the street itself is
+            optional, and × takes the box away again. */}
+        {isAtr &&
+          (showTertiary ? (
+            <>
+              <label className="detail-label" htmlFor={`tertiary-street-${pin.id}`}>
+                Tertiary St
+              </label>
+              <input
+                ref={tertiaryRef}
+                id={`tertiary-street-${pin.id}`}
+                className="mini-input detail-control"
+                type="text"
+                autoComplete="off"
+                placeholder="Optional"
+                value={tertiary}
+                // Typing here is using the box, so it counts as added — one
+                // an import filled in included, which × then takes away.
+                onChange={(event) =>
+                  onPatch({
+                    ...streetPatch(pin, { tertiaryStreet: event.target.value }),
+                    tertiaryStreetAdded: true,
+                  })
+                }
+              />
+              <button
+                type="button"
+                className="street-remove-btn"
+                aria-label="Remove Tertiary St"
+                title="Remove Tertiary St"
+                onClick={() => {
+                  focusNext.current = "add";
+                  onPatch({
+                    tertiaryStreetAdded: false,
+                    ...(tertiary !== "" ? streetPatch(pin, { tertiaryStreet: "" }) : {}),
+                  });
+                }}
+              >
+                <IconX size={12} />
+              </button>
+              <DirectionSwitch
+                label="Tertiary St direction"
+                direction={oppositeDirection(direction)}
+                onChange={(next) => setMainDirection(oppositeDirection(next))}
+              />
+            </>
+          ) : (
+            <button
+              ref={addTertiaryRef}
+              type="button"
+              className="street-add-btn"
+              aria-label="Add Tertiary St"
+              title="Add a tertiary street, for a count between two streets"
+              onClick={() => {
+                focusNext.current = "tertiary";
+                onPatch({ tertiaryStreetAdded: true });
+              }}
+            >
+              <IconPlus size={12} />
+              Tertiary St
+            </button>
+          ))}
         <div className="street-description" aria-live="polite" data-testid="street-description">
-          {joinedStreets}
+          {description}
         </div>
 
         {/* The location details (DEV-365): the same on every type, because

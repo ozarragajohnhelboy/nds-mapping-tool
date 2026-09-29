@@ -15,6 +15,14 @@ export const pad = (n: number): string => String(n).padStart(3, "0");
  *  lower-cased. Mirrors _EMPTY_CELLS in backend/app/kml_io.py. */
 const EMPTY_CELLS = new Set(["null", "undefined", "none", "nan", "n/a", "#n/a"]);
 
+/** Text as a cell holds it, trimmed — or "" when it is only one of those
+ *  words, so a "null" never reads as though it were a value. Mirrors
+ *  cell_text() in backend/app/naming.py. */
+export function cellText(text: string): string {
+  const trimmed = text.trim();
+  return EMPTY_CELLS.has(trimmed.toLowerCase()) ? "" : trimmed;
+}
+
 /**
  * The pin's Custom ID, or "" when it has none. A pin stored before the import
  * learnt to read a "null" cell as empty can still carry the word itself, and
@@ -22,8 +30,7 @@ const EMPTY_CELLS = new Set(["null", "undefined", "none", "nan", "n/a", "#n/a"])
  * _custom_id_of() in backend/app/naming.py.
  */
 export function customIdOf(pin: Pin): string {
-  const customId = pin.customId.trim();
-  return EMPTY_CELLS.has(customId.toLowerCase()) ? "" : customId;
+  return cellText(pin.customId);
 }
 
 /**
