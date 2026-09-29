@@ -502,3 +502,50 @@ def test_routes_are_kept_now(client):
     routes = client.get("/api/my-places").json()["document"]["routes"]
     assert [route["name"] for route in routes] == ["Route 001"]
     assert routes[0]["stops"][0]["pinId"] == "p1"
+
+
+def test_an_atr_pins_street_choices_survive_a_sign_out(client):
+    """DEV-385: the main street's direction, the position against the secondary
+    street and an added tertiary street all come back as the analyst left
+    them — the tertiary street's box even while it is still empty."""
+    streets = {
+        "city": "", "county": "", "state": "",
+        "mainStreet": "Roa Rd", "secondaryStreet": "Alex Ave", "tertiaryStreet": "Roxy Ave",
+    }
+    client.put(
+        "/api/my-places",
+        json={
+            "pins": [
+                a_pin(id="a1", type="ATR", mainStreetDirection="EW",
+                      secondaryStreetPosition="west", tertiaryStreetAdded=True, place=streets),
+                a_pin(id="a2", type="ATR", tertiaryStreetAdded=True),
+                a_pin(id="t1"),
+            ]
+        },
+    )
+
+    pins = client.get("/api/my-places").json()["document"]["pins"]
+    assert [
+        (pin["id"], pin["mainStreetDirection"], pin["secondaryStreetPosition"],
+         pin["tertiaryStreetAdded"], pin["place"]["tertiaryStreet"])
+        for pin in pins
+    ] == [
+        ("a1", "EW", "west", True, "Roxy Ave"),
+        ("a2", "NS", "", True, ""),
+        ("t1", "NS", "", False, ""),
+    ]
+
+
+def test_a_street_choice_this_build_does_not_know_does_not_lose_the_row(client, store):
+    """The row is somebody's saved work: a direction or position with no
+    meaning here reads as NS and no position, rather than the whole row being
+    discarded."""
+    store.rows["nds-26013"] = {
+        "pins": [a_pin(id="a1", type="ATR", mainStreetDirection="NE",
+                       secondaryStreetPosition="behind")],
+    }
+
+    body = client.get("/api/my-places").json()
+    assert body["saved"] is True
+    [pin] = body["document"]["pins"]
+    assert (pin["mainStreetDirection"], pin["secondaryStreetPosition"]) == ("NS", "")

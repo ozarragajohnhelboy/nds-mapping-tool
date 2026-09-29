@@ -135,7 +135,9 @@ describe("the collapsed card", () => {
       origName: "TMC-004",
       place: place({ mainStreet: "Main St", secondaryStreet: "Oak Ave", city: "Newnan", state: "GA" }),
     });
-    expect(pinAddress(uploaded, "TMC-004")).toBe("Main St & Oak Ave, Newnan, GA");
+    // Described as the details describe them — a TMC's with its directions
+    // since DEV-385.
+    expect(pinAddress(uploaded, "TMC-004")).toBe("Main St (NS) & Oak Ave (EW), Newnan, GA");
     expect(pinAddress(pin({ origName: "TMC-004" }), "TMC-004")).toBe("");
   });
 });
@@ -254,8 +256,10 @@ describe("the streets", () => {
     await userEvent.click(swap);
     expect(box("Main St")).toHaveValue("Central Ave (EW)");
     expect(box("Secondary St")).toHaveValue("Boulevard of the Arts (NS)");
+    // A TMC's directions belong to the boxes since DEV-385: the names trade
+    // places and Main St stays NS, whatever was typed onto the names.
     expect(screen.getByTestId("street-description")).toHaveTextContent(
-      "Central Ave (EW) & Boulevard of the Arts (NS)",
+      "Central Ave (NS) & Boulevard of the Arts (EW)",
     );
     expect(patches.at(-1)!.place).toMatchObject({ city: "Sarasota", state: "FL", tertiaryStreet: "3rd St" });
 
@@ -268,16 +272,16 @@ describe("the streets", () => {
     render(<Card start={pin()} />);
     await expand();
     await userEvent.type(box("Main St"), "Main St");
-    expect(screen.getByTestId("street-description")).toHaveTextContent(/^Main St$/);
+    expect(screen.getByTestId("street-description")).toHaveTextContent(/^Main St \(NS\)$/);
     await userEvent.type(box("Secondary St"), "Oak Ave");
-    expect(screen.getByTestId("street-description")).toHaveTextContent("Main St & Oak Ave");
+    expect(screen.getByTestId("street-description")).toHaveTextContent("Main St (NS) & Oak Ave (EW)");
   });
 
   it("swaps streets that were looked up rather than imported, too", () => {
     const looked = pin({
       placeLookup: { ...place({ mainStreet: "5th St", secondaryStreet: "Cocoanut Ave" }), at: { lat: 27.340473, lon: -82.544736 } },
     });
-    expect(pinStreets(looked)).toEqual({ main: "5th St", secondary: "Cocoanut Ave" });
+    expect(pinStreets(looked)).toEqual({ main: "5th St", secondary: "Cocoanut Ave", tertiary: "" });
     expect(swapStreetsPatch(looked).place).toMatchObject({
       mainStreet: "Cocoanut Ave",
       secondaryStreet: "5th St",

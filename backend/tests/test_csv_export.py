@@ -38,6 +38,8 @@ from app.models import (
 
 from conftest import TEST_JWT_SECRET, auth_header
 
+# As the client's sample sheet heads them — each street with its direction tag
+# after it since DEV-385, which also took the "s" off "No. of Cams".
 HEADINGS = [
     "Order",
     "Name",
@@ -47,12 +49,20 @@ HEADINGS = [
     "County",
     "State",
     "Main Street",
+    "Main St Direction Tag",
     "Secondary Street",
+    "Secondary St Direction Tag",
     "Tertiary Street",
+    "Tertiary St Direction Tag",
     "Location Notes",
-    "No. of Cams",
+    "No. of Cam",
     "No. of Person",
 ]
+
+# Where a pin is, in words: what its import said, filled in by its lookup.
+PLACE = ["City", "County", "State", "Main Street", "Secondary Street", "Tertiary Street"]
+STREETS = PLACE[3:]
+TAGS = ["Main St Direction Tag", "Secondary St Direction Tag", "Tertiary St Direction Tag"]
 
 NOTES = 'Gate code 4471, ask for "Sam".\nPark on the east side.'
 
@@ -210,7 +220,7 @@ def test_what_the_import_said_is_what_is_written():
         ),
     )
     row = by_heading(csv_rows([pin]))[0]
-    assert [row[h] for h in HEADINGS[4:10]] == [
+    assert [row[h] for h in PLACE] == [
         "Newnan", "Coweta County", "GA", "US Alt 27", "Bridge St", "null",
     ]
 
@@ -221,7 +231,7 @@ def test_a_lookup_fills_in_only_what_the_import_left_blank():
         pin, city="Newnan City", county="Coweta County", state="Georgia", main_street="Jackson St"
     )
     row = by_heading(csv_rows([pin]))[0]
-    assert [row[h] for h in HEADINGS[4:10]] == [
+    assert [row[h] for h in PLACE] == [
         "Newnan", "Coweta County", "GA", "Jackson St", "null", "null",
     ]
 
@@ -233,7 +243,7 @@ def test_a_pin_placed_by_its_coordinates_alone_is_described_by_its_lookup():
         main_street="Jackson St", secondary_street="Broad St",
     )
     row = by_heading(csv_rows([pin]))[0]
-    assert [row[h] for h in HEADINGS[4:10]] == [
+    assert [row[h] for h in PLACE] == [
         "Newnan", "Coweta County", "GA", "Jackson St", "Broad St", "null",
     ]
 
@@ -242,7 +252,7 @@ def test_the_streets_come_from_the_import_or_the_lookup_never_both():
     pin = Pin(lat=33.38, lon=-84.80, place=PlaceDetails(main_street="Broad St"))
     pin.place_lookup = looked_up(pin, main_street="Jackson St", secondary_street="Broad St")
     row = by_heading(csv_rows([pin]))[0]
-    assert [row[h] for h in HEADINGS[7:10]] == ["Broad St", "null", "null"]
+    assert [row[h] for h in STREETS] == ["Broad St", "null", "null"]
 
 
 def test_a_lookup_for_where_the_pin_used_to_be_is_not_used():
@@ -251,12 +261,14 @@ def test_a_lookup_for_where_the_pin_used_to_be_is_not_used():
         at=LatLon(lat=33.30, lon=-84.80), city="Somewhere else", county="Other County"
     )
     row = by_heading(csv_rows([pin]))[0]
-    assert [row[h] for h in HEADINGS[4:7]] == ["null", "null", "GA"]
+    assert [row[h] for h in PLACE[:3]] == ["null", "null", "GA"]
 
 
 def test_a_pin_nobody_knows_anything_about_is_null_throughout():
+    """All but a TMC's two direction tags, which are its by rule (DEV-385)."""
     row = by_heading(csv_rows([Pin(lat=40.0, lon=-73.0)]))[0]
-    assert [row[h] for h in HEADINGS[4:]] == ["null"] * 9
+    assert [row[h] for h in HEADINGS[4:] if h not in TAGS] == ["null"] * 9
+    assert [row[h] for h in TAGS] == ["NS", "EW", "null"]
 
 
 # ── Notes and counts ────────────────────────────────────────────────────────
@@ -269,7 +281,7 @@ def test_notes_and_counts_are_the_cards_own_and_zero_is_a_count():
         Pin(lat=40.3, lon=-73.3, type="DWY"),
     ]
     rows = by_heading(csv_rows(pins))
-    assert [(r["Location Notes"], r["No. of Cams"], r["No. of Person"]) for r in rows] == [
+    assert [(r["Location Notes"], r["No. of Cam"], r["No. of Person"]) for r in rows] == [
         (NOTES, "2", "3"),
         ("null", "0", "0"),
         ("null", "null", "null"),
@@ -338,7 +350,7 @@ def test_generate_writes_a_csv_under_the_output_filename(client):
     assert rows[0] == HEADINGS
     assert rows[1] == [
         "1", "TMC-004", "null", "27.340473, -82.544736", "Newnan", "Coweta County", "GA",
-        "null", "null", "null", "null", "null", "1",
+        "null", "NS", "null", "EW", "null", "null", "null", "null", "1",
     ]
     assert rows[2][:3] == ["2", "ATR-001 821007", "821007"]
     assert client.activity_records[-1]["file_type"] == "CSV"

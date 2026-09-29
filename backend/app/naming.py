@@ -65,6 +65,14 @@ ATR_LARGE_SUFFIX = "(Large)"
 _EMPTY_CELLS = frozenset({"null", "undefined", "none", "nan", "n/a", "#n/a"})
 
 
+def cell_text(text: str) -> str:
+    """Text as a cell holds it, trimmed — or "" when it is only one of those
+    words, so a "null" never reads as though it were a value. Mirrors
+    cellText() in frontend/src/naming.ts."""
+    trimmed = text.strip()
+    return "" if trimmed.lower() in _EMPTY_CELLS else trimmed
+
+
 def _custom_id_of(p: Pin) -> str:
     """The pin's Custom ID, or "" when it has none.
 
@@ -72,8 +80,7 @@ def _custom_id_of(p: Pin) -> str:
     still carry the word itself, and it must not reach the name as
     "TMC-006 null" (DEV-367). Mirrors customIdOf() in frontend/src/naming.ts.
     """
-    custom_id = p.custom_id.strip()
-    return "" if custom_id.lower() in _EMPTY_CELLS else custom_id
+    return cell_text(p.custom_id)
 
 
 # The "-NNN" sequence group in a name (the number after the first hyphen).

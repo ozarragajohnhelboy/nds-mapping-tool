@@ -89,14 +89,16 @@ DEFAULT_EXPORT_FORMAT = "kmz"
 # models.Pin.location_details.
 LOCATION_DETAIL_COLUMNS = {
     "location_notes": "Location Notes",
-    "camera_count": "No. of Cams",
+    "camera_count": "No. of Cam",
     "persons": "No. of Person",
 }
 
 # The CSV export's columns (DEV-366), in the order it writes them: where the pin
 # sits in the Places panel, what it is called, the client's id for it, where it
-# is — as a coordinate and in words — and then its location details, headed as
-# LOCATION_DETAIL_COLUMNS heads them.
+# is — as a coordinate and in words, each street followed by the tag the pin's
+# card gives it (DEV-385) — and then its location details, headed as
+# LOCATION_DETAIL_COLUMNS heads them. Named as the client's sample sheet names
+# them.
 CSV_COLUMNS = [
     "Order",
     "Name",
@@ -106,10 +108,37 @@ CSV_COLUMNS = [
     "County",
     "State",
     "Main Street",
+    "Main St Direction Tag",
     "Secondary Street",
+    "Secondary St Direction Tag",
     "Tertiary Street",
+    "Tertiary St Direction Tag",
     *LOCATION_DETAIL_COLUMNS.values(),
 ]
+
+# How an ATR pin's position against its secondary street is worded (DEV-385),
+# by models.StreetPosition: in the pin's street description, on its card, and
+# in the CSV export's Secondary St Direction Tag. Mirrors STREET_POSITIONS in
+# frontend/src/locationDetails.ts.
+STREET_POSITION_WORDS = {
+    "north": "Just North of",
+    "south": "Just South of",
+    "east": "Just East of",
+    "west": "Just West of",
+}
+# Which way the main street has to run for each of those to be offered: north
+# or south of the street crossing a north–south one, east or west of the one
+# crossing an east–west one. A position stored against the other direction is
+# no position. Mirrors `runs` in STREET_POSITIONS in frontend/src/locationDetails.ts.
+STREET_POSITION_DIRECTIONS = {
+    "north": "NS",
+    "south": "NS",
+    "east": "EW",
+    "west": "EW",
+}
+# What stands in that place once a tertiary street is added, putting the count
+# between the secondary and tertiary streets.
+STREET_BETWEEN_WORD = "between"
 
 # What the CSV export writes in a cell it has nothing for — no Custom ID, no
 # count given, a county nobody could find. The word rather than an empty cell,

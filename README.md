@@ -396,15 +396,22 @@ Everything the macro did, same rules, same output:
   back (never in the client-visible description). A new pin starts with no
   counts; a pin saved before this keeps its TMC person count, while the `1`
   every other type carried by default — it never had the field — comes back
-  empty. For the CSV export they are **No. of Cams**, **No. of Person** and
+  empty. For the CSV export they are **No. of Cam**, **No. of Person** and
   **Location Notes** (`LOCATION_DETAIL_COLUMNS` / `Pin.location_details()`).
 - **CSV export (DEV-366).** Configure & Export offers **CSV** beside KMZ and
   KML: one row per pin of every study type — nothing else gets a row — under
-  Order, Name, Custom ID, Coordinates, City, County, State, Main/Secondary/
-  Tertiary Street, Location Notes, No. of Cams, No. of Person
-  (`constants.CSV_COLUMNS`), numbered from 1 in the order Places lists the
-  pins (read off the KML the same export would write:
-  `kmz_builder.pin_document_order`). Coordinates are `lat, lon` as stored; a
+  Order, Name, Custom ID, Coordinates, City, County, State, Main Street, Main
+  St Direction Tag, Secondary Street, Secondary St Direction Tag, Tertiary
+  Street, Tertiary St Direction Tag, Location Notes, No. of Cam, No. of Person
+  (`constants.CSV_COLUMNS`, headed as the client's sample sheet heads them).
+  The direction tags (DEV-385, `csv_export.street_tags`) are what the pin's
+  card says about each street: a TMC's `NS` and `EW`; an ATR's chosen
+  direction, then its position against the secondary street (`Just North of`
+  or `Just South of` an NS street, `Just East of` or `Just West of` an EW
+  one), or `between` plus the tertiary street's direction once "+ Tertiary
+  St" is pressed; nothing for DWY, OTHER or unassigned pins. Rows are numbered from
+  1 in the order Places lists the pins (read off the KML the same export
+  would write: `kmz_builder.pin_document_order`). Coordinates are `lat, lon` as stored; a
   cell with nothing in it says `null`; the file is UTF-8 with a BOM so Excel
   keeps accents, and the csv module quotes commas, quotes and line breaks.
   Where a pin is in words comes from its import first (`Pin.place` — a list's
