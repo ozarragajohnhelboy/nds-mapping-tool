@@ -21,7 +21,11 @@ export default defineConfig({
     // My Places autosave waits 2s, and several App tests wait for that write.
     // The default 5s cap is used up by setup once the runner is busy, which is
     // how coverage on the GitHub runner reports a timeout instead of a result.
-    testTimeout: 15_000,
+    // 15s went the same way: the App-level tests that type into the real App
+    // take 3–8s each alone under coverage, and up to ~18s once the whole suite
+    // has every core busy, so a slow runner failed them as timeouts (DEV-376).
+    // One limit for every file — none sets its own.
+    testTimeout: 60_000,
     coverage: {
       provider: "v8",
       reporter: ["text", "cobertura"],
