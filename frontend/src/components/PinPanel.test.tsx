@@ -67,6 +67,7 @@ function panel(overrides: (map: Fixture) => Partial<PanelProps> = () => ({})) {
     highlightId: null,
     draggingId: null,
     selectedIds: new Set<string>(),
+    activePinId: null,
     measuringIds: new Set<string>(),
     onClearMeasure: vi.fn(),
     onToggleSelect: vi.fn(),
@@ -92,6 +93,7 @@ function panel(overrides: (map: Fixture) => Partial<PanelProps> = () => ({})) {
     onCommitNumbers: vi.fn(),
     onPinHover: vi.fn(),
     onPinFocus: vi.fn(),
+    onPinActivate: vi.fn(),
     onHighlightDone: vi.fn(),
     ...overrides(map),
   };

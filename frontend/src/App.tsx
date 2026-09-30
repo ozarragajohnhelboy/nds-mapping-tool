@@ -6480,6 +6480,11 @@ export default function App() {
           highlightId={highlightId}
           draggingId={draggingPinId}
           selectedIds={selectedPinIds}
+          // The active pin is the map's pick (DEV-377, see pinFocus): a marker
+          // clicked on the map lights its card, and a card clicked here picks
+          // its marker — so Esc, a click on bare map or the pin's deletion lets
+          // go of both at once.
+          activePinId={selectedPinId}
           measuringIds={measuringPinIds}
           onClearMeasure={clearPricingDistance}
           onToggleSelect={togglePinSelected}
@@ -6514,6 +6519,7 @@ export default function App() {
           onCommitNumbers={commitPinNumbers}
           onPinHover={setHoveredPinId}
           onPinFocus={focusPin}
+          onPinActivate={selectPin}
           onHighlightDone={() => setHighlightId(null)}
         />
       </div>

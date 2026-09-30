@@ -3,6 +3,7 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import type { OtherPreset, Pin, PinType } from "../types";
 import { pinAccentHex } from "../types";
 import { pinAddress } from "../locationDetails";
+import { activatesPin, useActivationPulse } from "../pinFocus";
 import { PinDetails } from "./PinDetails";
 import { PricingDistanceRow } from "./PricingDistanceRow";
 import { IconChevronDown, IconPin, IconTrash } from "./icons";
@@ -22,6 +23,11 @@ interface Props {
   /** Pin is ticked for the bulk actions — set to one study, delete. */
   selected: boolean;
   onToggleSelect: () => void;
+  /** This is the active pin, the one being configured — see pinFocus. Not
+   *  the tick above: a card can be either, both or neither. */
+  active: boolean;
+  /** A click or focus landed in the card, making this pin the active one. */
+  onActivate: () => void;
   /** A pricing-map mileage for this pin is still being measured. */
   measuring: boolean;
   /** Take the pricing-map mileage off this pin. */
@@ -49,6 +55,8 @@ export function PinCard({
   reordering,
   selected,
   onToggleSelect,
+  active,
+  onActivate,
   measuring,
   onClearMeasure,
   dragStyle,
@@ -65,6 +73,7 @@ export function PinCard({
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const detailsId = `pin-details-${pin.id}`;
+  const activating = useActivationPulse(active);
 
   // Which half of the coordinate readout just changed, so dragging the marker on
   // the map lights up latitude for vertical movement and longitude for
@@ -97,16 +106,29 @@ export function PinCard({
     <div
       className={`pin-card ${highlighted ? "flash" : ""} ${dragging ? "is-dragging" : ""} ${
         reordering ? "is-reordering" : ""
-      } ${selected ? "is-selected" : ""} ${detailsOpen ? "is-expanded" : ""}`}
-      style={{ borderLeftColor: accent, ...dragStyle }}
+      } ${selected ? "is-selected" : ""} ${active ? "is-active" : ""} ${
+        activating ? "is-activating" : ""
+      } ${detailsOpen ? "is-expanded" : ""}`}
+      // The accent is handed to the stylesheet as well, for the ring, wash and
+      // pulse the card wears as the active pin — in its own study colour.
+      style={{ borderLeftColor: accent, "--pin-accent": accent, ...dragStyle } as CSSProperties}
       data-pin-id={pin.id}
+      aria-current={active ? "true" : undefined}
       title="Drag to reorder · click to focus this pin on the map"
       onPointerDown={onDragPointerDown}
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
       onClick={(event) => {
         const target = event.target as HTMLElement;
+        // Anywhere in the card makes the pin the one being worked on; only
+        // its bare surface also flies the map to it — a click into a field
+        // is somebody typing, and the map lurching under them is no help.
+        if (activatesPin(target)) onActivate();
         if (!target.closest("button, input, select, textarea, label")) onFocusMap();
+      }}
+      // Tabbing into one of its fields makes it the active pin as well.
+      onFocus={(event) => {
+        if (activatesPin(event.target)) onActivate();
       }}
     >
       {/* The summary (DEV-367): what the pin is, where it is and its
@@ -116,7 +138,11 @@ export function PinCard({
       <div className="pin-card-head">
         <div className="pin-card-summary">
           <div className="pin-card-title-row">
-            <label className="pin-select" title="Select this pin for the bulk actions above the list">
+            <label
+              className="pin-select"
+              title="Select this pin for the bulk actions above the list"
+              data-card-control
+            >
               <input
                 type="checkbox"
                 checked={selected}
@@ -150,6 +176,7 @@ export function PinCard({
             className="icon-btn icon-btn-danger"
             title="Remove this pin"
             aria-label={`Remove pin ${name}`}
+            data-card-control
             onClick={onDelete}
           >
             <IconTrash size={14} />

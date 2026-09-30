@@ -38,6 +38,8 @@ const card = (pin: Pin, overrides: Partial<CardProps> = {}): CardProps => ({
   reordering: false,
   selected: false,
   onToggleSelect: vi.fn(),
+  active: false,
+  onActivate: vi.fn(),
   measuring: false,
   onClearMeasure: vi.fn(),
   dragStyle: {},

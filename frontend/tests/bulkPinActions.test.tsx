@@ -76,6 +76,7 @@ function renderPanel(selected: string[], over: Partial<PanelProps> = {}) {
     highlightId: null,
     draggingId: null,
     selectedIds: new Set(selected),
+    activePinId: null,
     measuringIds: new Set(),
     onClearMeasure: vi.fn(),
     onToggleSelect: vi.fn(),
@@ -101,6 +102,7 @@ function renderPanel(selected: string[], over: Partial<PanelProps> = {}) {
     onCommitNumbers: vi.fn(),
     onPinHover: vi.fn(),
     onPinFocus: vi.fn(),
+    onPinActivate: vi.fn(),
     onHighlightDone: vi.fn(),
     ...over,
   };

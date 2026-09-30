@@ -170,9 +170,10 @@ async function openDetails(nth: number): Promise<HTMLElement> {
 }
 
 // Four counters set up through the whole App, each opened, retyped and ticked
-// in its details (DEV-367): about a second and a half alone, and past the
-// default 5 s when the full suite has every core busy.
-vi.setConfig({ testTimeout: 15_000 });
+// in its details (DEV-367), are among the slowest tests in the suite. They run
+// under the shared limit in vite.config.ts, which allows for a busy runner —
+// a limit of their own here had capped them at 15 s, and coverage on a busy
+// runner went past it (DEV-376).
 
 beforeAll(() => {
   window.matchMedia = ((query: string) => ({
@@ -305,8 +306,10 @@ describe("a renamed folder is still the ATR folder", () => {
     await user.selectOptions(type, "ATR");
 
     // One folder, under the analyst's name, holding all four again — never a
-    // second one called ATR beside it.
-    expect(placesLabels().filter((label) => label.startsWith("ATR"))).toEqual([]);
+    // second one called ATR beside it. Folder names only: the pins' own rows
+    // (ATR-001…) are on show, since opening card 4 made it the active pin and
+    // that unrolls its folder in Places (DEV-377).
+    expect(placesLabels().filter((label) => /^ATR(?: \(|$)/.test(label))).toEqual([]);
     expect(placesBox("Tube counts")).toHaveAccessibleName("Tube counts (4)");
   });
 

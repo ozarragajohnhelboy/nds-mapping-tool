@@ -1444,7 +1444,7 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
 .pin-panel-hint { margin: 0 2px 9px; color: var(--ink-faint); font: var(--fs-micro) var(--mono); letter-spacing: 0.03em; }
 
 
-.pin-card { position: relative; margin-bottom: 10px; overflow: hidden; border: 1px solid var(--border); border-left: 4px solid var(--amber-500); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); content-visibility: auto; contain-intrinsic-size: auto 230px; cursor: grab; transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms; }
+.pin-card { position: relative; margin-bottom: 10px; overflow: hidden; border: 1px solid var(--border); border-left: 4px solid var(--amber-500); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow-sm); content-visibility: auto; contain-intrinsic-size: auto 230px; cursor: grab; transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms, opacity 180ms, filter 180ms, border-left-width 180ms var(--ease-out); }
 .pin-card:hover { transform: translate3d(0, -2px, 0); border-color: #9fb4aa; box-shadow: 0 10px 28px rgba(17, 48, 43, 0.13); }
 .pin-card.flash { animation: pin-flash 1.35s var(--ease-out); }
 @keyframes pin-flash { 0%, 100% { box-shadow: var(--shadow-sm); } 30% { box-shadow: 0 0 0 3px rgba(231, 173, 74, 0.45), var(--shadow-md); } }
@@ -1517,6 +1517,42 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
 }
 
 .pin-card.is-selected { border-color: var(--amber-500); box-shadow: 0 0 0 1px rgba(231, 173, 74, 0.5), var(--shadow-sm); }
+/* The active pin (DEV-377), the one being configured, in its own study colour
+   — the one its marker and its stripe are already drawn in, handed over as
+   --pin-accent: the stripe doubles, a ring goes round the card and the header
+   takes a wash of it. The ring is an outline rather than a shadow, so the
+   flash, the renumber pulse and the drag glow — box-shadow animations all —
+   play over it without wiping it out. */
+.pin-card.is-active { border-left-width: 8px; outline: 2px solid var(--pin-accent); outline-offset: 2px; }
+.pin-card.is-active .pin-card-head { background: color-mix(in srgb, var(--pin-accent) 14%, var(--surface-soft)); }
+/* The moment it becomes active the ring throws a second one out, which widens
+   and fades — the way the map's arrival pulse does. Its own class, for the
+   length of the pulse only; see pinFocus.useActivationPulse. */
+.pin-card.is-activating { animation: pin-activate 750ms var(--ease-out); }
+@keyframes pin-activate {
+  from { box-shadow: 0 0 0 4px var(--pin-accent); }
+  to { box-shadow: 0 0 0 12px transparent; }
+}
+/* And every other card in the list fades back while one is active — dimmed
+   and part-greyed, since on the dark theme dimming alone barely shows: the
+   cards sit on a background all but the colour of their own. Faded only: each
+   is still read, clicked, ticked and dragged as before, and comes back up
+   while the pointer is on it. A route card holding the active pin keeps its
+   strength and fades its other rows instead. Cameras and icons fade with the
+   rest — neither is the location being worked on. The pins on the map are
+   left as they are. */
+.pin-panel-list.has-active-pin .pin-card:not(.is-active),
+.pin-panel-list.has-active-pin .route-card:not(.holds-active),
+.pin-panel-list.has-active-pin .route-card.holds-active .route-atr:not(.is-active),
+.pin-panel-list.has-active-pin .camera-card { opacity: 0.6; filter: saturate(0.5); }
+.pin-panel-list.has-active-pin .pin-card:hover,
+.pin-panel-list.has-active-pin .route-card:not(.holds-active):hover,
+.pin-panel-list.has-active-pin .route-card.holds-active .route-atr:hover,
+.pin-panel-list.has-active-pin .camera-card:hover { opacity: 1; filter: none; }
+@media (prefers-reduced-motion: reduce) {
+  .pin-card.is-activating,
+  .route-atr.is-activating { animation: none; }
+}
 /* A route's card wears the blue of the line it draws on the map, not the green
    the paths use — the card and the line have to read as the same object.
 
@@ -1539,6 +1575,7 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
   /* Dragged as one piece, like a pin's card — a route card carries the counters
      standing on it, and moving it is what renumbers them together. */
   cursor: grab;
+  transition: opacity 180ms, filter 180ms;
 }
 .route-card.flash { animation: pin-flash 1.35s var(--ease-out); }
 /* The dragged route leaves the same dashed hole a dragged pin card leaves. */
@@ -1705,12 +1742,18 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
   color: var(--ink);
   text-align: left;
   cursor: pointer;
+  transition: opacity 180ms, filter 180ms, border-left-width 180ms var(--ease-out);
 }
 .route-atr:hover { border-color: var(--amber-500); background: var(--amber-100); }
 /* Open, the row is a form and no longer a thing to click through to the map. */
 .route-atr.is-expanded { background: var(--surface); cursor: default; }
 .route-atr.is-expanded:hover { background: var(--surface); }
 .route-atr.is-selected { border-color: var(--amber-500); box-shadow: 0 0 0 1px rgba(231, 173, 74, 0.5); }
+/* The active pin, as a lone pin's card wears it — see .pin-card.is-active. The
+   ring fits the 6px between rows. */
+.route-atr.is-active { border-left-width: 8px; outline: 2px solid var(--pin-accent); outline-offset: 2px; }
+.route-atr.is-active .route-atr-head { background: color-mix(in srgb, var(--pin-accent) 14%, var(--surface-soft)); }
+.route-atr.is-activating { animation: pin-activate 750ms var(--ease-out); }
 .route-atr.flash { animation: pin-flash 1.35s var(--ease-out); }
 .route-atr.is-dragging { border-color: var(--amber-500); }
 /* Lifted while it is dragged within its card — the row itself is what moves
@@ -1843,7 +1886,7 @@ html[data-theme="dark"] .route-atr-tag { color: #f08d8d; }
   background: var(--surface);
   box-shadow: var(--shadow-sm);
   cursor: pointer;
-  transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms;
+  transition: transform 180ms var(--ease-out), border-color 180ms, box-shadow 180ms, opacity 180ms, filter 180ms;
 }
 .camera-card:hover { transform: translate3d(0, -2px, 0); border-color: #d9be4a; box-shadow: var(--shadow-md); }
 /* Picked from its row in the Places panel — the same flash a pin card gives a
