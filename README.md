@@ -426,6 +426,16 @@ Everything the macro did, same rules, same output:
   again. A plain CSV has no formatting, so there are no borders or bold
   headings in it.
 - **Per-pin delete** (v3 could only clear everything).
+- **Bulk actions over Location details (DEV-376):** "Set selected pins to one
+  study" sits directly above the Location details list — it used to be in
+  Configure & Export — with **Delete selected pins** beside it and the number
+  of ticked pins next to both. Only ticked pins take part: a pin picked on the
+  map or open for editing is left alone unless its own box is ticked, and with
+  nothing ticked both are greyed out. A bulk delete asks first, as every delete
+  of several pins does, then takes each pin exactly as its own delete would —
+  its study area goes with it, a route it stood on keeps its dots and line and
+  re-spaces its other pins, and the numbering closes up behind it. One undo
+  brings them all back.
 - **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
 - Styled confirm dialogs and toasts instead of `window.confirm`; step-guided
   sidebar with a locked Settings section until pins exist; live TMC/ATR/DWY/OTHER

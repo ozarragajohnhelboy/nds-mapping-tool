@@ -1419,11 +1419,20 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
 .pin-panel-title { font-size: var(--fs-md); font-weight: 800; }
 .pin-panel-sub { margin-top: 2px; color: var(--ink-faint); font: var(--fs-xs) var(--mono); line-height: 1.45; }
 .pin-panel .icon-btn { width: 32px; height: 32px; flex: 0 0 auto; }
-.pin-panel-selectbar { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
-/* The count takes the slack so the checkbox stays left and Clear pins stays
-   hard right, whatever the number in the middle grows to. */
-.pin-panel-selectbar .selected-count { min-width: 0; flex: 1 1 auto; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.pin-panel-selectbar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
 .pin-panel-selectbar .btn { flex: 0 0 auto; white-space: nowrap; }
+/* What every ticked pin can have done to it at once (DEV-376): the study
+   control that used to sit in Configure & Export, then Delete selected pins
+   with the count of pins either would change beside it. Coloured like the
+   select bar above it, so the ticking and the acting read as a pair. */
+.pin-panel-bulk { flex: 0 0 auto; padding: 8px 10px 9px; border-bottom: 1px solid var(--border); background: var(--surface-soft); }
+.pin-panel-bulk .mini-input { margin-top: 8px; }
+.pin-panel-bulk .swatch:disabled { cursor: not-allowed; opacity: 0.45; transform: none; }
+.pin-panel-bulk-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
+.pin-panel-bulk-foot .btn { flex: 0 0 auto; white-space: nowrap; }
+/* The count takes the slack, so a long number never pushes the button off. */
+.pin-panel-bulk-foot .selected-count { min-width: 0; flex: 1 1 auto; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.selected-count.has-selection { color: var(--ink-soft); font-weight: 700; }
 .select-all-toggle { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-soft); font: var(--fs-xs) var(--mono); font-weight: 600; cursor: pointer; }
 .select-all-toggle input { width: 15px; height: 15px; min-height: 15px; accent-color: var(--amber-500); cursor: pointer; }
 .select-all-toggle input:disabled { cursor: default; }

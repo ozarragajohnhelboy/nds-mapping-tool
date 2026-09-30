@@ -19,7 +19,7 @@ interface Props {
   dragging: boolean;
   /** This card is the one being dragged in the list. */
   reordering: boolean;
-  /** Pin is ticked for the bulk "set study" action. */
+  /** Pin is ticked for the bulk actions — set to one study, delete. */
   selected: boolean;
   onToggleSelect: () => void;
   /** A pricing-map mileage for this pin is still being measured. */
@@ -116,7 +116,7 @@ export function PinCard({
       <div className="pin-card-head">
         <div className="pin-card-summary">
           <div className="pin-card-title-row">
-            <label className="pin-select" title="Select this pin for bulk study changes">
+            <label className="pin-select" title="Select this pin for the bulk actions above the list">
               <input
                 type="checkbox"
                 checked={selected}

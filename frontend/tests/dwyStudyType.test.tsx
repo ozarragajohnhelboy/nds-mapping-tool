@@ -17,9 +17,9 @@ import { arrange } from "../src/arrangement";
 import type { ArrangedRow } from "../src/arrangement";
 import { generateKmz } from "../src/api";
 import { authFetch } from "../src/auth";
+import { BulkPinActions } from "../src/components/BulkPinActions";
 import { PinCard } from "../src/components/PinCard";
 import { PinDetails } from "../src/components/PinDetails";
-import { SettingsPanel } from "../src/components/SettingsPanel";
 import { withDwyAreaColor } from "../src/dwyArea";
 import { EMPTY_DOC } from "../src/history";
 import type { MapDoc } from "../src/history";
@@ -141,25 +141,14 @@ describe("the study-type dropdowns", () => {
       defaultExportFormat: "kmz",
       regions: [],
     };
+    // Over the Location details list since DEV-376, no longer in Configure &
+    // Export.
     render(
-      <SettingsPanel
+      <BulkPinActions
         config={config}
-        region=""
-        fileName="MAP"
-        locked={false}
         selectedCount={1}
-        generating={false}
-        successMessage=""
-        onRegionChange={vi.fn()}
-        onFileNameChange={vi.fn()}
-        onResetFileName={vi.fn()}
         onBulkApply={vi.fn()}
-        onGenerate={vi.fn()}
-        scopes={[]}
-        scopeId=""
-        onScopeChange={vi.fn()}
-        exportFormat="kmz"
-        onExportFormatChange={vi.fn()}
+        onDeleteSelected={vi.fn()}
       />,
     );
     expect(optionValues(screen.getByLabelText("Set selected pins to one study"))).toEqual([
