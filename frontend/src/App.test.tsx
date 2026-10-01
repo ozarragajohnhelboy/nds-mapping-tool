@@ -2807,6 +2807,9 @@ describe("places", () => {
       await screen.findAllByText(/Opened study\.kmz/);
       // Reproduce a path physically stored outside the file but shown under
       // its ATR pin. Freezing that parent also changes the path's checkbox id.
+      // The record is written by an effect a moment after the "Opened" line
+      // shows, so wait for it rather than read it before it lands.
+      await waitFor(() => expect(loadTemporary().contents.paths).toHaveLength(1));
       const opened = loadTemporary();
       const pathId = opened.contents.paths[0].id;
       cleanup();

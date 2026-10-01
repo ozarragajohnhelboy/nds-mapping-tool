@@ -371,6 +371,24 @@ describe("a location list", () => {
 
     expect(pinNames()).toEqual(["TMC-001 C1"]);
   });
+
+  /** And Esc closes it from that same instant — it used to be ignored until an effect ran. */
+  it("closes on Esc pressed the instant it opens", async () => {
+    const pressed = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('[role="dialog"]')) return;
+        observer.disconnect();
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    await uploadList(SITES);
+    await pressed;
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(pinNames()).toEqual([]);
+  });
 });
 
 describe("a route list", () => {
