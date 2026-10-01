@@ -170,9 +170,10 @@ async function openDetails(nth: number): Promise<HTMLElement> {
 }
 
 // Four counters set up through the whole App, each opened, retyped and ticked
-// in its details (DEV-367): about a second and a half alone, and past the
-// default 5 s when the full suite has every core busy.
-vi.setConfig({ testTimeout: 15_000 });
+// in its details (DEV-367), are among the slowest tests in the suite. They run
+// under the shared limit in vite.config.ts, which allows for a busy runner —
+// a limit of their own here had capped them at 15 s, and coverage on a busy
+// runner went past it (DEV-376).
 
 beforeAll(() => {
   window.matchMedia = ((query: string) => ({

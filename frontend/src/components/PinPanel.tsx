@@ -27,6 +27,7 @@ import {
 } from "../types";
 import { buildAppNames, buildNames } from "../naming";
 import { panelEntries, type PanelEntry } from "../panelOrder";
+import { BulkPinActions } from "./BulkPinActions";
 import { IconArt } from "./IconPicker";
 import { PinCard } from "./PinCard";
 import { PinDetails } from "./PinDetails";
@@ -72,6 +73,10 @@ interface Props {
   onClearMeasure: (id: string) => void;
   onToggleSelect: (id: string) => void;
   onToggleSelectAll: (checked: boolean) => void;
+  /** Set every ticked pin to one study — see BulkPinActions. */
+  onBulkApply: (type: PinType, otherColorKey: string, otherLabel: string) => void;
+  /** Delete every ticked pin, and only those. */
+  onDeleteSelected: () => void;
   onClose: () => void;
   onClearAll: () => void;
   onPatchPin: (id: string, patch: Partial<Pin>) => void;
@@ -501,7 +506,7 @@ function RouteStopRow({
       }}
     >
       <div className={`route-atr-head ${reorderable ? "has-grip" : ""}`}>
-        <label className="pin-select" title="Select this pin for bulk study changes">
+        <label className="pin-select" title="Select this pin for the bulk actions above the list">
           <input
             type="checkbox"
             checked={stop.selected}
@@ -898,6 +903,8 @@ export function PinPanel({
   onClearMeasure,
   onToggleSelect,
   onToggleSelectAll,
+  onBulkApply,
+  onDeleteSelected,
   onClose,
   onClearAll,
   onPatchPin,
@@ -1296,11 +1303,11 @@ export function PinPanel({
         </button>
       </div>
 
-      {/* Select all, the running count, and Clear pins — the three controls that
-          act on the list rather than on the panel. Clear pins sat up in the
-          title bar before, where it had to share 300px with a heading and a
-          count line and squeezed both; down here it is beside the selection it
-          undoes, and the row was half empty anyway. */}
+      {/* Select all and Clear pins — the controls that act on the list rather
+          than on the panel. Clear pins sat up in the title bar before, where it
+          had to share 300px with a heading and a count line and squeezed both.
+          The running count moved down a row in DEV-376, to sit beside the bulk
+          actions whose reach it measures. */}
       {pins.length > 0 && (
         <div className="pin-panel-selectbar">
           <label className="select-all-toggle">
@@ -1313,13 +1320,20 @@ export function PinPanel({
             />
             <span>Select all</span>
           </label>
-          <span className="selected-count" aria-live="polite">
-            {selectedCount} selected
-          </span>
           <button className="btn btn-outline-danger btn-xs" onClick={onClearAll}>
             <IconTrash size={12} /> Clear pins
           </button>
         </div>
+      )}
+      {/* Directly above the list, outside its scroll, so the actions stay in
+          reach wherever the ticks being made are. */}
+      {pins.length > 0 && (
+        <BulkPinActions
+          config={config}
+          selectedCount={selectedCount}
+          onBulkApply={onBulkApply}
+          onDeleteSelected={onDeleteSelected}
+        />
       )}
       <div
         className={`pin-panel-list ${active ? "is-dragging-list" : ""}`}

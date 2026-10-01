@@ -1,5 +1,4 @@
-import { useState } from "react";
-import type { AppConfig, ExportFormat, PinType } from "../types";
+import type { AppConfig, ExportFormat } from "../types";
 import type { ExportScope } from "../places";
 import {
   IconCheck,
@@ -15,7 +14,6 @@ interface Props {
   fileName: string;
   /** Nothing on the map yet — every control here is greyed out until there is. */
   locked: boolean;
-  selectedCount: number;
   generating: boolean;
   /** What the export is doing while it runs, when there is more to say than
    *  "Generating…" — a CSV's lookups counting through the pins. */
@@ -24,7 +22,6 @@ interface Props {
   onRegionChange: (key: string) => void;
   onFileNameChange: (value: string) => void;
   onResetFileName: () => void;
-  onBulkApply: (type: PinType, otherColorKey: string, otherLabel: string) => void;
   onGenerate: () => void;
   /** What can be exported — see places.exportScopes. */
   scopes: ExportScope[];
@@ -41,14 +38,12 @@ export function SettingsPanel({
   region,
   fileName,
   locked,
-  selectedCount,
   generating,
   progress = "",
   successMessage,
   onRegionChange,
   onFileNameChange,
   onResetFileName,
-  onBulkApply,
   onGenerate,
   scopes,
   scopeId,
@@ -56,18 +51,6 @@ export function SettingsPanel({
   exportFormat,
   onExportFormatChange,
 }: Props) {
-  const [bulkType, setBulkType] = useState<"" | PinType>("");
-  const [bulkColor, setBulkColor] = useState(config.defaultOtherKey);
-  const [bulkLabel, setBulkLabel] = useState("");
-
-  const applyBulk = () => {
-    if (!bulkType) return;
-    onBulkApply(bulkType, bulkColor, bulkLabel.trim());
-    setBulkType("");
-    setBulkLabel("");
-    setBulkColor(config.defaultOtherKey);
-  };
-
   return (
     <section className={`side-panel ${locked ? "locked" : ""}`} aria-disabled={locked}>
       <h3 className="side-panel-title">
@@ -91,65 +74,9 @@ export function SettingsPanel({
         </select>
       </div>
 
-      <div className="field-group">
-        <label htmlFor="bulkTypeSelect">Set selected pins to one study</label>
-        <div className="bulk-row">
-          <select
-            id="bulkTypeSelect"
-            value={bulkType}
-            disabled={locked}
-            onChange={(event) => setBulkType(event.target.value as "" | PinType)}
-          >
-            <option value="">— choose —</option>
-            <option value="TMC">TMC</option>
-            <option value="ATR">ATR</option>
-            <option value="DWY">DWY</option>
-            <option value="OTHER">OTHER</option>
-            {/* The way back out of a bulk change applied to the wrong pins:
-                unassigned restores the names they were uploaded with. */}
-            <option value="SOURCE">— unassigned —</option>
-          </select>
-          <button
-            className="btn btn-primary"
-            disabled={locked || !bulkType || selectedCount === 0}
-            onClick={applyBulk}
-          >
-            Apply
-          </button>
-        </div>
-        {bulkType === "OTHER" && (
-          <>
-            <div className="swatch-row" role="radiogroup" aria-label="Bulk pin color">
-              {config.otherPinPresets.map((preset) => (
-                <button
-                  key={preset.key}
-                  type="button"
-                  role="radio"
-                  aria-checked={bulkColor === preset.key}
-                  className={`swatch ${bulkColor === preset.key ? "selected" : ""}`}
-                  style={{ background: preset.hex }}
-                  title={preset.label}
-                  onClick={() => setBulkColor(preset.key)}
-                />
-              ))}
-            </div>
-            <input
-              type="text"
-              className="mini-input"
-              placeholder="Label (optional — defaults to OTHER)"
-              value={bulkLabel}
-              onChange={(event) => setBulkLabel(event.target.value)}
-            />
-          </>
-        )}
-        <p className="hint">
-          {selectedCount > 0
-            ? `Applies to the ${selectedCount} selected pin${
-                selectedCount !== 1 ? "s" : ""
-              }. Tick pins in the list (or use “Select all”) to change the selection. You can still change individual pins afterward.`
-            : "Tick pins in the Location details list (or use “Select all”) to choose which pins this applies to."}
-        </p>
-      </div>
+      {/* "Set selected pins to one study" used to sit here. It is over the
+          Location details list now (DEV-376), beside the ticks that choose its
+          pins — see BulkPinActions. */}
 
       {/* Google Earth's "Save Place As" writes the node selected in the Places
           panel and everything beneath it — one file, one heading, or the whole

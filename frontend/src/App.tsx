@@ -1436,7 +1436,8 @@ export default function App() {
   const [streetViewDraft, setStreetViewDraft] = useState<LatLon[]>([]);
   // Whether the pin drawer was open before a trace hid it, so it can be put back.
   const panelBeforeTraceRef = useRef(false);
-  // Ids of pins ticked in the list; the bulk "set study" action applies to these.
+  // Ids of pins ticked in the list; the bulk actions over it — set to one
+  // study, delete — apply to these and nothing else.
   const [selectedPinIds, setSelectedPinIds] = useState<Set<string>>(new Set());
   const [workflowMode, setWorkflowMode] = useState<WorkflowMode>("pins");
   const [uploadState, setUploadState] = useState<UploadState>(IDLE_UPLOAD);
@@ -2537,9 +2538,6 @@ export default function App() {
     polygons.length > 0 ||
     paths.length > 0;
   const userLabel = currentUser?.displayName || currentUser?.samAccountName || "";
-
-  // Live count of ticked pins (ignores any ids left over from a just-removed pin).
-  const selectedCount = pins.reduce((n, p) => (selectedPinIds.has(p.id) ? n + 1 : n), 0);
 
   // ── Pin operations ──────────────────────────────────────────────────
   // What a pin is called in the undo control ("Undo deleting TMC-001") — the
@@ -3889,6 +3887,42 @@ export default function App() {
         });
         setSelectedPinIds(new Set());
         toast("success", `${count} pin${plural} set to ${label}.`);
+      },
+    });
+  };
+
+  /**
+   * "Delete selected pins" over the list: every ticked pin goes, and only the
+   * ticked ones — a pin open for editing, or picked on the map, stays unless
+   * its own box is ticked too.
+   *
+   * Each goes exactly as its own delete would take it (see deletePin, and
+   * withoutItems, which is those rules applied to several pins at once): its
+   * study area goes with it, a route it stood on loses that stop and re-spaces
+   * the rest while keeping its dots and line, and each run of numbers closes up
+   * behind what went. Asked first, as every delete of several pins at once is,
+   * and one step, so a single undo brings them all back.
+   */
+  const deleteSelectedPins = () => {
+    const targetIds = new Set(
+      pins.filter((p) => selectedPinIds.has(p.id)).map((p) => p.id),
+    );
+    const count = targetIds.size;
+    if (count === 0) return;
+    const plural = count !== 1 ? "s" : "";
+    setConfirm({
+      title: `Delete ${count} selected pin${plural}?`,
+      message: `Delete the ${count} selected pin${plural}? ${
+        count !== 1 ? "They come" : "It comes"
+      } off the map, the list and the export; pins that are not ticked stay as they are. Undo will bring ${
+        count !== 1 ? "them" : "it"
+      } back.`,
+      confirmLabel: "Delete",
+      danger: true,
+      onConfirm: () => {
+        commitPins(`deleting ${count} selected pin${plural}`, (d) => withoutItems(d, targetIds));
+        setSelectedPinIds(new Set());
+        toast("info", `Deleted ${count} selected pin${plural}.`);
       },
     });
   };
@@ -5665,7 +5699,7 @@ export default function App() {
                   <span className="step-num">2</span>
                   <div>
                     <strong>Configure &amp; export</strong>
-                    <small>Set the region, tags, output name and format</small>
+                    <small>Set the region, output name and format</small>
                   </div>
                 </div>
                 <SettingsPanel
@@ -5673,14 +5707,12 @@ export default function App() {
                   region={region}
                   fileName={fileName}
                   locked={!mapHasContent}
-                  selectedCount={selectedCount}
                   generating={generating}
                   progress={exportProgress}
                   successMessage={successMessage}
                   onRegionChange={changeRegion}
                   onFileNameChange={setFileName}
                   onResetFileName={() => setFileName(config.defaultFilenameTemplate)}
-                  onBulkApply={bulkApply}
                   onGenerate={() => void handleGenerate()}
                   scopes={scopeChoices}
                   scopeId={exportScope?.id ?? PLACE_ROOT.mine}
@@ -6452,6 +6484,8 @@ export default function App() {
           onClearMeasure={clearPricingDistance}
           onToggleSelect={togglePinSelected}
           onToggleSelectAll={toggleSelectAllPins}
+          onBulkApply={bulkApply}
+          onDeleteSelected={deleteSelectedPins}
           onClose={() => {
             setPanelOpen(false);
             setHoveredPinId(null);
