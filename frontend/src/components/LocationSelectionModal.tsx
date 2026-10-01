@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -137,7 +137,9 @@ export function LocationSelectionModal({ fileName, options, onLoad, onCancel }: 
 
   // Esc cancels. Caught on the way down and stopped there, so it closes this
   // and nothing else — not the tool armed on the map, not the map's pick.
-  useEffect(() => {
+  // Bound as the dialog goes into the page, not an effect later: an Esc
+  // pressed the moment it appears would otherwise go unheard.
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
