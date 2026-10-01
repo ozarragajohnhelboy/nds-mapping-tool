@@ -56,6 +56,8 @@ function Card({ start, onPatch = () => {} }: { start: Pin; onPatch?: (patch: Par
       reordering={false}
       selected={false}
       onToggleSelect={vi.fn()}
+      active={false}
+      onActivate={vi.fn()}
       measuring={false}
       onClearMeasure={vi.fn()}
       dragStyle={{}}

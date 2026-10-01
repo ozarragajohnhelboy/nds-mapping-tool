@@ -223,6 +223,7 @@ describe("a counter standing on a route", () => {
         highlightId={null}
         draggingId={null}
         selectedIds={new Set()}
+        activePinId={null}
         measuringIds={new Set()}
         onClearMeasure={noop}
         onToggleSelect={noop}
@@ -248,6 +249,7 @@ describe("a counter standing on a route", () => {
         onCommitNumbers={noop}
         onPinHover={noop}
         onPinFocus={noop}
+        onPinActivate={noop}
         onHighlightDone={noop}
       />,
     );

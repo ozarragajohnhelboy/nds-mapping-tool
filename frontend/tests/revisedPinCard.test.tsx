@@ -60,6 +60,8 @@ function Card({
       reordering={false}
       selected={selected}
       onToggleSelect={() => setSelected((was) => !was)}
+      active={false}
+      onActivate={vi.fn()}
       measuring={false}
       onClearMeasure={vi.fn()}
       dragStyle={{}}

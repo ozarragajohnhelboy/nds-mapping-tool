@@ -27,6 +27,7 @@ import {
 } from "../types";
 import { buildAppNames, buildNames } from "../naming";
 import { panelEntries, type PanelEntry } from "../panelOrder";
+import { activatesPin, useActivationPulse } from "../pinFocus";
 import { BulkPinActions } from "./BulkPinActions";
 import { IconArt } from "./IconPicker";
 import { PinCard } from "./PinCard";
@@ -66,6 +67,9 @@ interface Props {
   highlightId: string | null;
   draggingId: string | null;
   selectedIds: Set<string>;
+  /** The active pin — the one being configured, see pinFocus — or null. Its
+   *  card is lit up; the ticks in `selectedIds` are another matter entirely. */
+  activePinId: string | null;
   /** Pins whose pricing-map mileage is still being measured, so their cards can
    *  say so instead of sitting unchanged while the routing service answers. */
   measuringIds: Set<string>;
@@ -103,6 +107,9 @@ interface Props {
   onCommitNumbers: (id: string) => void;
   onPinHover: (id: string | null) => void;
   onPinFocus: (id: string) => void;
+  /** A click or focus in a pin's card (or a route's row for it) made that pin
+   *  the active one. */
+  onPinActivate: (id: string) => void;
   onHighlightDone: () => void;
 }
 
@@ -142,6 +149,8 @@ interface RouteStopView {
   /** Dragged by hand on the map, and so no longer held in the route's slot. */
   moved: boolean;
   selected: boolean;
+  /** The active pin — see pinFocus. */
+  active: boolean;
   highlighted: boolean;
   dragging: boolean;
   /** A pricing-map mileage for this pin is still being measured. */
@@ -460,6 +469,7 @@ function RouteStopRow({
   onDelete,
   onCommitName,
   onFocus,
+  onActivate,
   onHover,
   onClearMeasure,
 }: {
@@ -479,34 +489,50 @@ function RouteStopRow({
   onDelete: () => void;
   onCommitName: () => void;
   onFocus: () => void;
+  /** A click or focus in the row made this pin the active one. */
+  onActivate: () => void;
   onHover: (hovered: boolean) => void;
   onClearMeasure: () => void;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const { pin, name } = stop;
   const detailsId = `route-stop-details-${pin.id}`;
+  const accent = pinAccentHex(pin, presets, defaultOtherKey);
+  const activating = useActivationPulse(stop.active);
 
   return (
     <div
       className={`route-atr ${detailsOpen ? "is-expanded" : ""} ${
         stop.selected ? "is-selected" : ""
-      } ${stop.highlighted ? "flash" : ""} ${stop.dragging ? "is-dragging" : ""} ${
-        reordering ? "is-reordering-row" : ""
-      }`}
+      } ${stop.active ? "is-active" : ""} ${activating ? "is-activating" : ""} ${
+        stop.highlighted ? "flash" : ""
+      } ${stop.dragging ? "is-dragging" : ""} ${reordering ? "is-reordering-row" : ""}`}
       // The accent follows the pin rather than the row: a counter switched to a
-      // speed request turns green on the map, and this is that pin.
-      style={{ borderLeftColor: pinAccentHex(pin, presets, defaultOtherKey), ...dragStyle }}
+      // speed request turns green on the map, and this is that pin. The
+      // stylesheet gets it too, for the row's look as the active pin.
+      style={{ borderLeftColor: accent, "--pin-accent": accent, ...dragStyle } as CSSProperties}
       data-stop-id={pin.id}
+      aria-current={stop.active ? "true" : undefined}
       title="Click to focus this pin on the map"
       onMouseEnter={() => onHover(true)}
       onMouseLeave={() => onHover(false)}
+      // The same rules as a lone pin's card: anywhere in the row makes the pin
+      // the active one, and only its bare surface also flies the map there.
       onClick={(event) => {
         const target = event.target as HTMLElement;
+        if (activatesPin(target)) onActivate();
         if (!target.closest("button, input, select, textarea, label")) onFocus();
+      }}
+      onFocus={(event) => {
+        if (activatesPin(event.target)) onActivate();
       }}
     >
       <div className={`route-atr-head ${reorderable ? "has-grip" : ""}`}>
-        <label className="pin-select" title="Select this pin for the bulk actions above the list">
+        <label
+          className="pin-select"
+          title="Select this pin for the bulk actions above the list"
+          data-card-control
+        >
           <input
             type="checkbox"
             checked={stop.selected}
@@ -554,6 +580,7 @@ function RouteStopRow({
           className="icon-btn icon-btn-danger"
           title="Remove this pin from the route"
           aria-label={`Remove pin ${name}`}
+          data-card-control
           onClick={onDelete}
         >
           <IconX size={13} />
@@ -617,6 +644,7 @@ function RouteCard({
   onDragPointerDown,
   onFocusDot,
   onFocusPin,
+  onActivatePin,
   onHoverPin,
   onAddPin,
   onDelete,
@@ -642,6 +670,7 @@ function RouteCard({
   onDragPointerDown: (event: ReactPointerEvent) => void;
   onFocusDot: (role: RouteEndRole) => void;
   onFocusPin: (pinId: string) => void;
+  onActivatePin: (pinId: string) => void;
   onHoverPin: (pinId: string, hovered: boolean) => void;
   onAddPin: () => void;
   onDelete: () => void;
@@ -666,9 +695,14 @@ function RouteCard({
     stops.map((stop) => stop.pin.id).join("|"),
     onMoveStop,
   );
+  // The active pin is one of this route's rows, so the card around it stays at
+  // full strength while the rest of the list fades back (DEV-377).
+  const holdsActive = stops.some((stop) => stop.active);
   return (
     <div
-      className={`route-card ${highlighted ? "flash" : ""} ${reordering ? "is-reordering" : ""}`}
+      className={`route-card ${highlighted ? "flash" : ""} ${reordering ? "is-reordering" : ""} ${
+        holdsActive ? "holds-active" : ""
+      }`}
       style={dragStyle}
       data-route-id={route.id}
       // What the highlight machinery looks a route up by: a pin clicked on the
@@ -724,6 +758,7 @@ function RouteCard({
               onDelete={() => onDeletePin(stop.pin.id)}
               onCommitName={() => onCommitName(stop.pin.id)}
               onFocus={() => onFocusPin(stop.pin.id)}
+              onActivate={() => onActivatePin(stop.pin.id)}
               onHover={(hovered) => onHoverPin(stop.pin.id, hovered)}
               onClearMeasure={() => onClearMeasure(stop.pin.id)}
             />
@@ -899,6 +934,7 @@ export function PinPanel({
   highlightId,
   draggingId,
   selectedIds,
+  activePinId,
   measuringIds,
   onClearMeasure,
   onToggleSelect,
@@ -924,6 +960,7 @@ export function PinPanel({
   onCommitNumbers,
   onPinHover,
   onPinFocus,
+  onPinActivate,
   onHighlightDone,
 }: Props) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -1209,6 +1246,16 @@ export function PinPanel({
     };
   };
 
+  // A drop ends in a click on the card it dropped, which must not make that
+  // pin the active one any more than it may fly the map there.
+  const activatePin = (id: string) => {
+    if (!suppressClickRef.current) onPinActivate(id);
+  };
+  // While a pin is active every other card fades back (DEV-377). Asked of the
+  // pins rather than taken from the id alone: the pick outlives a deleted pin
+  // by one render, and the list would fade for that render behind nothing.
+  const hasActivePin = activePinId !== null && pins.some((pin) => pin.id === activePinId);
+
   const chipKey = active ? active.id : dropChip ? dropChip.id : null;
   const chipEntry = chipKey ? (entries.find((entry) => entry.key === chipKey) ?? null) : null;
 
@@ -1261,6 +1308,7 @@ export function PinPanel({
       appName: appNameById.get(pin.id) ?? "",
       moved: moved.get(pin.id) ?? false,
       selected: selectedIds.has(pin.id),
+      active: activePinId === pin.id,
       highlighted: highlightId === pin.id,
       dragging: draggingId === pin.id,
       measuring: measuringIds.has(pin.id),
@@ -1336,7 +1384,9 @@ export function PinPanel({
         />
       )}
       <div
-        className={`pin-panel-list ${active ? "is-dragging-list" : ""}`}
+        className={`pin-panel-list ${active ? "is-dragging-list" : ""} ${
+          hasActivePin ? "has-active-pin" : ""
+        }`}
         ref={listRef}
       >
         {/* Where the header's old hint went. Beside the cards it describes, and
@@ -1369,6 +1419,7 @@ export function PinPanel({
                 if (suppressClickRef.current) return;
                 onPinFocus(pinId);
               }}
+              onActivatePin={activatePin}
               // The pointer sweeps across rows mid-drag; ignore the hover they
               // report or it would strobe markers on the map.
               onHoverPin={(pinId, hovered) => {
@@ -1400,6 +1451,8 @@ export function PinPanel({
               reordering={dragId === entry.key}
               selected={selectedIds.has(entry.pin.id)}
               onToggleSelect={() => onToggleSelect(entry.pin.id)}
+              active={activePinId === entry.pin.id}
+              onActivate={() => activatePin(entry.pin.id)}
               measuring={measuringIds.has(entry.pin.id)}
               onClearMeasure={() => onClearMeasure(entry.pin.id)}
               dragStyle={dragStyleFor(index)}

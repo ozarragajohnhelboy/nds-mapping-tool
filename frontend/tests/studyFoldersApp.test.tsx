@@ -306,8 +306,10 @@ describe("a renamed folder is still the ATR folder", () => {
     await user.selectOptions(type, "ATR");
 
     // One folder, under the analyst's name, holding all four again — never a
-    // second one called ATR beside it.
-    expect(placesLabels().filter((label) => label.startsWith("ATR"))).toEqual([]);
+    // second one called ATR beside it. Folder names only: the pins' own rows
+    // (ATR-001…) are on show, since opening card 4 made it the active pin and
+    // that unrolls its folder in Places (DEV-377).
+    expect(placesLabels().filter((label) => /^ATR(?: \(|$)/.test(label))).toEqual([]);
     expect(placesBox("Tube counts")).toHaveAccessibleName("Tube counts (4)");
   });
 
