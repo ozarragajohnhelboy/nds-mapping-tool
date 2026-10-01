@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 export interface ConfirmState {
   title: string;
@@ -17,7 +17,9 @@ export function ConfirmDialog({
 }) {
   const confirmRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
+  // Bound as the dialog goes into the page, so an Esc pressed the moment it
+  // appears is heard (see LocationSelectionModal).
+  useLayoutEffect(() => {
     if (!state) return;
     confirmRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
