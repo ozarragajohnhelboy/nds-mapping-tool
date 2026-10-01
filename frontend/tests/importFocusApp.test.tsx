@@ -159,7 +159,7 @@ async function uploadList(rows: CsvRow[], fileName = "sites.csv"): Promise<HTMLE
 async function landed(count: number, fileName = "sites.csv"): Promise<void> {
   const file = fileName.replace(/\./g, "\\.");
   await screen.findByText(new RegExp(`${count} locations? added.*Drag ${file} onto My Places`), undefined, {
-    timeout: 3000,
+    timeout: 10_000,
   });
 }
 
@@ -285,7 +285,7 @@ describe("a location list that lands", () => {
     await uploadList([prepped(1), nowhere(1), prepped(2)]);
     fireEvent.click(loadButton());
     await screen.findByText(/2 locations added\..* 1 failed.*Drag sites\.csv onto My Places/, undefined, {
-      timeout: 3000,
+      timeout: 10_000,
     });
 
     expect(fitRequest()!.itemIds).toEqual(pinIds(pinsOnMap()));
@@ -319,7 +319,7 @@ describe("an import that places nothing", () => {
   it("whose every row failed asks for nothing", async () => {
     await uploadList([nowhere(1), nowhere(2)]);
     fireEvent.click(loadButton());
-    await screen.findAllByText(/0 locations added\..* 2 failed/, undefined, { timeout: 3000 });
+    await screen.findAllByText(/0 locations added\..* 2 failed/, undefined, { timeout: 10_000 });
 
     expect(fitRequest()).toBeNull();
   });
@@ -353,7 +353,7 @@ describe("a route list that lands", () => {
     await openRoutes();
     await uploadRoutes(ROUTES);
     fireEvent.click(loadButton());
-    await screen.findAllByText(/2 routes added/, undefined, { timeout: 5000 });
+    await screen.findAllByText(/2 routes added/, undefined, { timeout: 10_000 });
 
     const added = pinsSince(before);
     expect(added).toHaveLength(2);

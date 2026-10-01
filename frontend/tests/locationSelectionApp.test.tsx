@@ -343,6 +343,34 @@ describe("a location list", () => {
     fireEvent.keyDown(window, { key: "z", ctrlKey: true });
     expect(pinNames()).toEqual(["TMC-001 C1"]);
   });
+
+  /**
+   * From the instant it is up, too. The shortcut used to stand down only once
+   * the effect that unbinds it had run, a moment after the picker was already
+   * in the page — and a key pressed in that moment still undid the map. The
+   * test above landed there now and then on a busy CI runner; this one presses
+   * Ctrl+Z as soon as the picker is in the page, every time.
+   */
+  it("keeps the map's undo shortcut from reaching behind it the instant it opens", async () => {
+    await uploadList([SITES[0]], "first.csv");
+    fireEvent.click(loadButton());
+    await screen.findAllByText(/1 location added/);
+
+    const pressed = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('[role="dialog"]')) return;
+        observer.disconnect();
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true }));
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    await uploadList(SITES, "second.csv");
+    await pressed;
+    await act(async () => {});
+
+    expect(pinNames()).toEqual(["TMC-001 C1"]);
+  });
 });
 
 describe("a route list", () => {

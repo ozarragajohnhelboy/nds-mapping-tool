@@ -23,6 +23,7 @@ import type {
   MapRoute,
   OtherPreset,
   PathColor,
+  PendingPlace,
   Pin,
   PolygonColor,
   ReferenceFeature,
@@ -262,6 +263,15 @@ interface Props {
    * when the map is up and the layout has settled — see useMapFraming.
    */
   fitRequest: FitRequest | null;
+  /**
+   * The search result being looked at, or null (DEV-379). The map flies to it
+   * and marks it with a marker of its own — a reference, like the measured
+   * drive: not a pin, not clickable, and kept in its own ref so no sync,
+   * selection, framing or export path can reach it. A new object for every
+   * pick, which is what flies the map again when the same place is picked
+   * twice.
+   */
+  searchResult: PendingPlace | null;
 }
 
 const US_CENTER = { lat: 39.8283, lng: -98.5795 };
@@ -1036,6 +1046,48 @@ const rulerDotIcon = (): google.maps.Symbol => ({
   strokeWeight: 1.5,
 });
 
+/**
+ * A search result's marker (DEV-379): a teardrop in the ruler's near-black,
+ * edged in white, with a magnifier in it.
+ *
+ * Built to be told apart from anything the analyst has placed. The pins are
+ * Google Earth pushpins and the cameras and icons its catalogue shapes, in
+ * the pushpin palette; this is the one teardrop on the map, and it wears the
+ * ruler's colours — white cased in near-black, which belong to no layer of
+ * content and read over both map themes and satellite alike. The magnifier
+ * says where it came from.
+ */
+const SEARCH_MARKER_W = 30;
+const SEARCH_MARKER_H = 42;
+const SEARCH_MARKER_SVG =
+  `<svg xmlns="http://www.w3.org/2000/svg" width="${SEARCH_MARKER_W}" height="${SEARCH_MARKER_H}" viewBox="0 0 30 42">` +
+  `<path d="M15 1.5C7.5 1.5 1.5 7.4 1.5 14.8C1.5 24.6 15 40.5 15 40.5S28.5 24.6 28.5 14.8C28.5 7.4 22.5 1.5 15 1.5Z" ` +
+  `fill="${RULER_CASING}" stroke="${RULER_INK}" stroke-width="2.2" stroke-linejoin="round"/>` +
+  `<circle cx="13.6" cy="13.4" r="5.2" fill="none" stroke="${RULER_INK}" stroke-width="2.2"/>` +
+  `<path d="M17.4 17.3L21.2 21.1" stroke="${RULER_INK}" stroke-width="2.6" stroke-linecap="round"/>` +
+  `</svg>`;
+
+/** Stood on the teardrop's point, with its name hung off to the right the way
+ *  a pin's is. Built per call: google.maps.Size does not exist until loaded. */
+const searchMarkerIcon = (): google.maps.Icon => ({
+  url: `data:image/svg+xml;charset=UTF-8,${encodeURIComponent(SEARCH_MARKER_SVG)}`,
+  scaledSize: new google.maps.Size(SEARCH_MARKER_W, SEARCH_MARKER_H),
+  anchor: new google.maps.Point(SEARCH_MARKER_W / 2, SEARCH_MARKER_H - 1.5),
+  labelOrigin: new google.maps.Point(SEARCH_MARKER_W + 4, 15),
+});
+
+/** The result's name, in a chip with a dashed edge — somewhere looked up, not
+ *  something placed. See .search-result-label. */
+function searchMarkerLabel(text: string, onDark: boolean): google.maps.MarkerLabel {
+  return {
+    text,
+    color: onDark ? "#f2f6f4" : RULER_CASING,
+    fontSize: "12px",
+    fontWeight: "600",
+    className: onDark ? "search-result-label search-result-label--dark" : "search-result-label",
+  };
+}
+
 
 
 const DARK_MAP_STYLES: google.maps.MapTypeStyle[] = [
@@ -1133,6 +1185,7 @@ export function MapCanvas({
   onNotice,
   hiddenIds,
   fitRequest,
+  searchResult,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
@@ -3241,22 +3294,15 @@ export function MapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hoveredPinId, selectedPinId, pins, mapsStatus]);
 
-  // Repeated clicks on the same card are supported through focusPinSignal.
-  // Pan and zoom together with an eased camera move instead of jumping.
-  useEffect(() => {
+  /**
+   * Pan and zoom to street level with an eased camera move instead of a jump,
+   * then pulse where it landed. What focusing a pin does, and what picking a
+   * search result does (DEV-379). A flight already under way is called off
+   * for the new one. Returns what calls this one off in turn.
+   */
+  function flyTo(position: google.maps.LatLng | google.maps.LatLngLiteral): (() => void) | undefined {
     const map = mapRef.current;
-    if (!map || !focusPinId || focusPinSignal === 0) return;
-    // Cameras and route dots are looked up here as well as pins: a click on a
-    // camera's card, or on one end of a route card, deserves the same
-    // pan-and-pulse a pin's does, and marker ids are unique across all three,
-    // so the id alone says which map object is meant.
-    const position = (
-      markersRef.current.get(focusPinId) ??
-      cameraMarkersRef.current.get(focusPinId) ??
-      iconMarkersRef.current.get(focusPinId) ??
-      routeDotsRef.current.get(focusPinId)
-    )?.getPosition();
-    if (!position) return;
+    if (!map) return;
 
     if (focusAnimationRef.current !== null) {
       window.cancelAnimationFrame(focusAnimationRef.current);
@@ -3366,7 +3412,67 @@ export function MapCanvas({
         pulseDelayRef.current = null;
       }
     };
+  }
+
+  // Repeated clicks on the same card are supported through focusPinSignal.
+  useEffect(() => {
+    if (!focusPinId || focusPinSignal === 0) return;
+    // Cameras and route dots are looked up here as well as pins: a click on a
+    // camera's card, or on one end of a route card, deserves the same
+    // pan-and-pulse a pin's does, and marker ids are unique across all three,
+    // so the id alone says which map object is meant.
+    const position = (
+      markersRef.current.get(focusPinId) ??
+      cameraMarkersRef.current.get(focusPinId) ??
+      iconMarkersRef.current.get(focusPinId) ??
+      routeDotsRef.current.get(focusPinId)
+    )?.getPosition();
+    if (!position) return;
+    return flyTo(position);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusPinId, focusPinSignal]);
+
+  // ── The search result ───────────────────────────────────────────────────
+
+  /**
+   * Mark the picked search result (DEV-379), and keep it marked until App
+   * lets go of it — a new pick, something added to the map, the search box's
+   * ×. Rebuilt rather than reconciled: there is only ever one, and a theme
+   * change only has to re-colour its name.
+   *
+   * Not clickable, so it takes no pointer from the map: a click on it in a
+   * placing mode lands on the ground under it, which is how a pin is put
+   * where the result was. Held by this effect alone, not in any of the refs
+   * above, so it never joins the pins, the framing, the visibility pass or the
+   * selection — nothing outside this effect knows it is there.
+   */
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapsStatus !== "ready" || !searchResult) return;
+    const marker = new google.maps.Marker({
+      map,
+      position: { lat: searchResult.lat, lng: searchResult.lon },
+      icon: searchMarkerIcon(),
+      label: searchMarkerLabel(searchResult.name, labelOnDark(mapTheme, mapView)),
+      title: `Search result: ${searchResult.name}`,
+      clickable: false,
+      draggable: false,
+      optimized: false,
+      // Over the pins, which a looked-up address can land on — the result is
+      // what was asked for. The picked and hovered pins still rise above it.
+      zIndex: google.maps.Marker.MAX_ZINDEX - 1,
+    });
+    return () => marker.setMap(null);
+  }, [searchResult, mapsStatus, mapTheme, mapView]);
+
+  // And fly to it, once per pick: a new result is a new object, so picking the
+  // same place again goes there again, while a theme change, which redraws
+  // the marker above, leaves the camera where the analyst has since put it.
+  useEffect(() => {
+    if (!searchResult) return;
+    flyTo({ lat: searchResult.lat, lng: searchResult.lon });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchResult]);
 
   useEffect(() => () => {
     if (focusAnimationRef.current !== null) window.cancelAnimationFrame(focusAnimationRef.current);

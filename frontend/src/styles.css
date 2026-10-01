@@ -1088,6 +1088,25 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
 .map-search-input:focus, .map-search-input:focus-visible { box-shadow: none !important; }
 .map-search-input:disabled { background: transparent; }
 
+/* Empties the box, and takes a picked result's marker off the map with it. */
+.map-search-clear {
+  display: inline-grid;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-right: -4px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+  transition: background-color 160ms, color 160ms;
+}
+.map-search-clear:hover { background: var(--surface-soft); color: var(--ink); }
+.map-search-clear:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
 /* Only ever shown while the map is loading or has failed, so it hangs under the
    field rather than sitting in the row: a line of error text in the toolbar
    would push every control down a row for as long as it lasted. */
@@ -1171,6 +1190,28 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
   box-shadow: inset 0 0 0 1px rgba(255, 122, 26, 0.7);
 }
 .measured-route-label.is-stale { opacity: 0.6; }
+/* The name beside a search result's marker (DEV-379), in the marker's own
+   near-black and white. A dashed edge where every other chip has a solid one:
+   somewhere looked up, not something placed. The shift makes labelOrigin the
+   chip's left edge, as on a pin, and a long address stops short rather than
+   running across the map. */
+.search-result-label {
+  overflow: hidden;
+  max-width: 32ch;
+  padding: 2px 7px;
+  border: 1.5px dashed rgba(16, 29, 26, 0.6);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 2px 6px rgba(11, 37, 34, 0.2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateX(50%);
+}
+.search-result-label--dark {
+  border-color: rgba(255, 255, 255, 0.7);
+  background: rgba(11, 20, 18, 0.88);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
 @supports (paint-order: stroke) {
   .reference-map-label {
     text-shadow: none;
