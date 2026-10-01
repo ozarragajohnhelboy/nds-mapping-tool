@@ -1454,6 +1454,11 @@ export default function App() {
   // Either dialog is a decision waiting to be answered rather than a map, so
   // the map's keyboard shortcuts stand down while one is up (see below).
   const dialogOpen = confirm !== null || locationSelection !== null;
+  // The same, for those shortcuts to read at the moment a key is pressed. The
+  // effects that unbind them only run once a dialog is already in the page,
+  // and a key pressed in between must not reach the map behind it.
+  const dialogOpenRef = useRef(dialogOpen);
+  dialogOpenRef.current = dialogOpen;
   const [toasts, setToasts] = useState<Toast[]>([]);
   // undefined = the profile lookup is still running.
   const [currentUser, setCurrentUser] = useState<CurrentUser | null | undefined>(undefined);
@@ -1881,7 +1886,7 @@ export default function App() {
     if (dialogOpen || !anyMapSelection) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
-      if (isTextEntry(event.target)) return;
+      if (dialogOpenRef.current || isTextEntry(event.target)) return;
       event.preventDefault();
       deleteSelectionRef.current();
     };
@@ -1897,7 +1902,7 @@ export default function App() {
     if (dialogOpen || anyMapSelection || !placesPick) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Delete" && event.key !== "Backspace") return;
-      if (isTextEntry(event.target)) return;
+      if (dialogOpenRef.current || isTextEntry(event.target)) return;
       event.preventDefault();
       deletePlacePickRef.current();
     };
@@ -1924,7 +1929,7 @@ export default function App() {
       if (!event.ctrlKey && !event.metaKey) return;
       const key = event.key.toLowerCase();
       if (key !== "z" && key !== "y") return;
-      if (isTextEntry(event.target)) return;
+      if (dialogOpenRef.current || isTextEntry(event.target)) return;
       event.preventDefault();
       if (key === "y" || event.shiftKey) redoShortcutRef.current();
       else undoShortcutRef.current();
