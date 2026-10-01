@@ -49,10 +49,11 @@ afterEach(() => {
 const defaults: ComponentProps<typeof SearchPanel> = {
   mapsStatus: "ready",
   mapsError: "",
-  clearSignal: 0,
   mapTick: 0,
   getMap: () => null,
-  onAddPlace: vi.fn(),
+  onSelectResult: vi.fn(),
+  resultShown: false,
+  onClearResult: vi.fn(),
 };
 
 const renderPanel = (overrides: Partial<typeof defaults> = {}) => {
@@ -99,22 +100,22 @@ describe("SearchPanel", () => {
     await waitFor(() => expect(fetchSuggestions).toHaveBeenCalledTimes(1));
   });
 
-  it("adds a pin at the coordinates of a picked result", async () => {
+  it("shows a picked result at its coordinates", async () => {
     fetchSuggestions.mockResolvedValue({
       suggestions: [prediction("620 Main Street", "Los Angeles, CA, USA", "p1", {
         lat: 34.05,
         lng: -118.24,
       })],
     });
-    const onAddPlace = vi.fn();
+    const onSelectResult = vi.fn();
     const user = userEvent.setup();
-    renderPanel({ onAddPlace });
+    renderPanel({ onSelectResult });
 
     await user.type(searchBox(), "620 main");
     await user.click(await screen.findByRole("option"));
 
     await waitFor(() =>
-      expect(onAddPlace).toHaveBeenCalledWith({
+      expect(onSelectResult).toHaveBeenCalledWith({
         lat: 34.05,
         lon: -118.24,
         name: "620 Main Street",
@@ -133,16 +134,16 @@ describe("SearchPanel", () => {
         prediction("620 Broadway", "New York, NY, USA", "p2", { lat: 40.7, lng: -74 }),
       ],
     });
-    const onAddPlace = vi.fn();
+    const onSelectResult = vi.fn();
     const user = userEvent.setup();
-    renderPanel({ onAddPlace });
+    renderPanel({ onSelectResult });
 
     await user.type(searchBox(), "620");
     await screen.findAllByRole("option");
     await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
 
     await waitFor(() =>
-      expect(onAddPlace).toHaveBeenCalledWith(
+      expect(onSelectResult).toHaveBeenCalledWith(
         expect.objectContaining({ name: "620 Broadway" }),
       ),
     );
@@ -172,7 +173,7 @@ describe("SearchPanel", () => {
     expect(fetchSuggestions).not.toHaveBeenCalledWith(expect.objectContaining({ input: "" }));
   });
 
-  it("clears itself when the parent bumps the clear signal", async () => {
+  it("lets go of the picked result's text when the parent takes its marker away", async () => {
     fetchSuggestions.mockResolvedValue({
       suggestions: [prediction("620 Main Street", "Los Angeles, CA, USA", "p1")],
     });
@@ -180,9 +181,11 @@ describe("SearchPanel", () => {
     const { rerender } = renderPanel();
 
     await user.type(searchBox(), "620");
-    await screen.findByRole("option");
+    await user.click(await screen.findByRole("option"));
+    await waitFor(() => expect(searchBox()).toHaveValue("620 Main Street, Los Angeles, CA, USA"));
+    rerender(<SearchPanel {...defaults} resultShown />);
 
-    rerender(<SearchPanel {...defaults} clearSignal={1} />);
+    rerender(<SearchPanel {...defaults} resultShown={false} />);
 
     expect(searchBox()).toHaveValue("");
     expect(screen.queryByRole("option")).not.toBeInTheDocument();

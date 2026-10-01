@@ -796,6 +796,13 @@ export interface RoutePair {
   ending: RouteLocationRow;
 }
 
+/**
+ * A place picked from the map's search: where it is and what it is called.
+ *
+ * Shown as a temporary marker and nothing more (DEV-379) — held beside the
+ * document, never in it, so it is no pin, no row, no undo step, and nothing a
+ * save or an export can reach.
+ */
 export interface PendingPlace {
   lat: number;
   lon: number;

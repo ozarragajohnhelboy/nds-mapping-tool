@@ -1310,7 +1310,15 @@ export default function App() {
 
   const [mapsStatus, setMapsStatus] = useState<MapsStatus>("loading");
   const [mapsError, setMapsError] = useState("");
-  const [searchClearSignal, setSearchClearSignal] = useState(0);
+  // The search result the map is marking, if any (DEV-379). Beside `doc`
+  // rather than in it, as the pricing map is: a place looked up is somewhere
+  // to look, not part of the project, so it never reaches the undo history,
+  // the counts, the bulk actions, the save or the export. One at a time — a
+  // new pick replaces it — and it goes once the analyst puts something on the
+  // map: commitNew (a dropped pin, an area, a path, a camera, an icon),
+  // addRoutePin and the three imports clear it. Arming a tool or abandoning a
+  // trace adds nothing, so neither does.
+  const [searchResult, setSearchResult] = useState<PendingPlace | null>(null);
   // Click-to-place mode: while on, a map click drops a pin at that spot.
   const [dropMode, setDropMode] = useState(false);
   // Draw-polygon mode: while on, clicking the map traces a study-area boundary.
@@ -2584,6 +2592,9 @@ export default function App() {
    *
    * `settle` finishes the new thing once it is filed, in the same step — for
    * what depends on where it landed, such as the pin an area is made under.
+   *
+   * Something placed is also what retires a search result's marker (DEV-379):
+   * every pin, area, path, camera and icon made by hand comes through here.
    */
   const commitNew = (
     label: string,
@@ -2605,6 +2616,7 @@ export default function App() {
       },
       options,
     );
+    setSearchResult(null);
   };
 
   // One field on one card. Keyed per pin *and* per field, so a name typed
@@ -3228,23 +3240,12 @@ export default function App() {
     setFitRequest((was) => ({ id: (was?.id ?? 0) + 1, itemIds }));
   };
 
-  // A picked search result drops a pin straight away — no confirm step. The
-  // new marker is a normal draggable pin, so its position can be nudged after.
-  // The map then flies to it so the user can see exactly where it landed. It
-  // is filed where new work goes, like a pin dropped by hand — see commitNew —
-  // and its study area lands with it, in the same step.
-  const addPlace = (place: PendingPlace) => {
-    const pin = newPin(place.lat, place.lon, place.name, config.defaultOtherKey);
-    const square = studyAreaFor(pin);
-    commitNew(`adding “${place.name}”`, [pin.id, square.id], (d) => ({
-      ...d,
-      pins: [...d.pins, { ...pin, seq: nextSeq(d.pins, pin.type) }],
-      polygons: [...d.polygons, square],
-    }));
-    setSearchClearSignal((n) => n + 1);
-    setPanelOpen(true);
-    focusPin(pin.id);
-  };
+  // A picked search result is somewhere to look, not something to keep
+  // (DEV-379): the map flies there and marks it, and nothing is added — no pin,
+  // no study area, no folder, no card. A new object every pick, so the same
+  // place picked twice is flown to twice; and it replaces whatever result was
+  // marked before, so there is only ever one.
+  const showSearchResult = (place: PendingPlace) => setSearchResult({ ...place });
 
   // A click in drop mode adds a pin immediately at that point. The name starts
   // as a coordinate fallback and is upgraded to the reverse-geocoded address
@@ -3477,6 +3478,7 @@ export default function App() {
       }));
       return fileItemsInto(placed, itemContainer(d, routeId), [pin.id]);
     });
+    setSearchResult(null);
     setPanelOpen(true);
     focusPin(pin.id);
   };
@@ -4157,6 +4159,7 @@ export default function App() {
           );
           if (Object.keys(unticked).length > 0) setPlaceVis((was) => ({ ...was, ...unticked }));
           frameItems(items);
+          setSearchResult(null);
           if (newPins.length > 0) setPanelOpen(true);
           collapseSetupAfterImport();
           const held = describeItems({
@@ -4883,6 +4886,7 @@ export default function App() {
         // they picked that could be placed — and none of what was already on
         // the map (DEV-378).
         frameItems(added.map((pin) => pin.id));
+        setSearchResult(null);
         setPanelOpen(true);
         collapseSetupAfterImport();
       }
@@ -5119,6 +5123,7 @@ export default function App() {
         // This import's ATR pins and the routes they stand on, whole: a route
         // framed by its pin alone would cut off the drive it counts (DEV-378).
         frameItems([...addedPins.map((pin) => pin.id), ...addedRoutes.map((route) => route.id)]);
+        setSearchResult(null);
         setPanelOpen(true);
         collapseSetupAfterImport();
       }
@@ -5879,10 +5884,11 @@ export default function App() {
                 <SearchPanel
                   mapsStatus={mapsStatus}
                   mapsError={mapsError}
-                  clearSignal={searchClearSignal}
                   mapTick={mapTick}
                   getMap={getMap}
-                  onAddPlace={addPlace}
+                  onSelectResult={showSearchResult}
+                  resultShown={searchResult !== null}
+                  onClearResult={() => setSearchResult(null)}
                 />
                 <MapToolsMenu tools={mapTools} />
                 {/* Walks the map back a change at a time, and forward again.
@@ -6006,6 +6012,7 @@ export default function App() {
               layers={layers}
               hiddenIds={hiddenIds}
               fitRequest={fitRequest}
+              searchResult={searchResult}
 
               onReferencePointContextMenu={(point, at) =>
                 setDirectionsMenu({ at, point })

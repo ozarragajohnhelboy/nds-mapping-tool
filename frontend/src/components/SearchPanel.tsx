@@ -1,20 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { PendingPlace } from "../types";
-import { IconSearch } from "./icons";
+import { IconSearch, IconX } from "./icons";
 
 type MapsStatus = "loading" | "ready" | "error";
 
 interface Props {
   mapsStatus: MapsStatus;
   mapsError: string;
-  /** Bumped by the parent after a pin is added, so the input clears itself. */
-  clearSignal: number;
   /** Bumped when the map instance is created, so we can bind bounds biasing. */
   mapTick: number;
   getMap: () => google.maps.Map | null;
-  /** Picking a result drops a pin at that place straight away. */
-  onAddPlace: (place: PendingPlace) => void;
+  /**
+   * Picking a result shows it on the map — a temporary marker the map flies
+   * to (DEV-379). Nothing is added: no pin, no area, no row.
+   */
+  onSelectResult: (place: PendingPlace) => void;
+  /** Whether the map is showing a search result's marker right now. */
+  resultShown: boolean;
+  /** The box's × was pressed: the marker goes with the text. */
+  onClearResult: () => void;
 }
 
 /** One row of the dropdown, flattened out of the Places response. */
@@ -30,10 +35,11 @@ const DEBOUNCE_MS = 200;
 export function SearchPanel({
   mapsStatus,
   mapsError,
-  clearSignal,
   mapTick,
   getMap,
-  onAddPlace,
+  onSelectResult,
+  resultShown,
+  onClearResult,
 }: Props) {
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
@@ -48,8 +54,12 @@ export function SearchPanel({
   const boundToMapRef = useRef(false);
   // Guards against a slow response for an old query overwriting a newer one.
   const requestSeqRef = useRef(0);
-  const onAddPlaceRef = useRef(onAddPlace);
-  onAddPlaceRef.current = onAddPlace;
+  const onSelectResultRef = useRef(onSelectResult);
+  onSelectResultRef.current = onSelectResult;
+  // The text of the result on the map, which the box shows once it is picked —
+  // so it is not looked up again as though it had been typed, and so the box
+  // can let go of it when the marker goes. Empty while nothing is picked.
+  const pickedTextRef = useRef("");
 
   // Bias suggestions toward the current map view (v3 parity).
   useEffect(() => {
@@ -72,7 +82,9 @@ export function SearchPanel({
   useEffect(() => {
     if (mapsStatus !== "ready") return;
     const input = query.trim();
-    if (!input) {
+    // The picked result's own text is an answer, not a question: asking Places
+    // about it would only drop the list open again under the choice just made.
+    if (!input || query === pickedTextRef.current) {
       setSuggestions([]);
       closeList();
       return;
@@ -115,19 +127,21 @@ export function SearchPanel({
     return () => window.clearTimeout(timer);
   }, [query, mapsStatus, closeList]);
 
-  // Parent added the pin — reset for the next lookup.
+  // The marker has gone — something was added to the map, or the × was
+  // pressed — so the box lets go of the result it was showing, ready for the
+  // next lookup. Only if it still shows it: a new search typed meanwhile is
+  // the analyst's, and stays.
   useEffect(() => {
-    if (clearSignal > 0) {
-      setQuery("");
-      setSuggestions([]);
-      closeList();
-    }
-  }, [clearSignal, closeList]);
+    if (resultShown) return;
+    const picked = pickedTextRef.current;
+    pickedTextRef.current = "";
+    if (picked) setQuery((current) => (current === picked ? "" : current));
+  }, [resultShown]);
 
   const select = useCallback(
     async (suggestion: Suggestion) => {
       // Stop an in-flight debounce from reopening the list behind the choice.
-      requestSeqRef.current++;
+      const seq = ++requestSeqRef.current;
       setSuggestions([]);
       closeList();
 
@@ -143,7 +157,16 @@ export function SearchPanel({
 
       const location = place.location;
       if (!location) return;
-      onAddPlaceRef.current({
+      // The box says which result the marker is — the row as the list showed
+      // it — unless a new search has been typed while the place was fetched.
+      if (seq === requestSeqRef.current) {
+        const text = suggestion.secondary
+          ? `${suggestion.main}, ${suggestion.secondary}`
+          : suggestion.main;
+        pickedTextRef.current = text;
+        setQuery(text);
+      }
+      onSelectResultRef.current({
         lat: location.lat(),
         lon: location.lng(),
         name: place.displayName || place.formattedAddress || suggestion.main,
@@ -151,6 +174,16 @@ export function SearchPanel({
     },
     [closeList],
   );
+
+  // The ×: empties the box and takes the result's marker off the map with it.
+  const clear = () => {
+    requestSeqRef.current++;
+    pickedTextRef.current = "";
+    setQuery("");
+    setSuggestions([]);
+    closeList();
+    if (resultShown) onClearResult();
+  };
 
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key === "Escape") {
@@ -210,6 +243,17 @@ export function SearchPanel({
             onFocus={() => setOpen(suggestions.length > 0)}
             onBlur={closeList}
           />
+          {(query !== "" || resultShown) && (
+            <button
+              type="button"
+              className="map-search-clear"
+              aria-label={resultShown ? "Clear search and its marker" : "Clear search"}
+              title={resultShown ? "Clear the search and take its marker off the map" : "Clear the search"}
+              onClick={clear}
+            >
+              <IconX size={13} />
+            </button>
+          )}
         </div>
         {open && suggestions.length > 0 && (
           <ul className="search-suggestions" id={listId} role="listbox">

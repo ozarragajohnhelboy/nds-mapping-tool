@@ -299,7 +299,7 @@ Everything the macro did, same rules, same output:
 
 - KMZ/KML upload (Point placemarks → pins; a file's own polygons, paths and cameras are kept and re-exported as they arrived — no study-area square is added to an uploaded pin; names kept as reference)
 - CSV bulk import (Street, City, State) with header detection, quoted commas, 200 ms geocode pacing, failure list
-- Google Maps view: search + autocomplete, add pin, draggable markers, click marker → jump to its card, auto-fit bounds, zoom cap for single pins
+- Google Maps view: search + autocomplete (a picked result is now a temporary marker, not a pin — see DEV-379 below), add pin, draggable markers, click marker → jump to its card, auto-fit bounds, zoom cap for single pins
 - Pin types: **TMC** (yellow pin + 30 m × 30 m study-area square, duration, persons — now the Person field every type has, see DEV-365 below), **ATR** (red, green or purple pin — see below — region subtypes, custom duration), **DWY** (teal pin, a name and nothing else — see below), **OTHER** (8 stock pushpin colors)
 - Custom label per pin (replaces the TMC/ATR/DWY/OTHER prefix; `-001` numbering per type always appended)
 - Regions: NoCal, SoCal, FL & SE, NE & Mid Atlantic, South Central — controlling ATR subtype presets, duration-field visibility and the filename template (auto-swapped only if you haven't edited it)
@@ -436,6 +436,14 @@ Everything the macro did, same rules, same output:
   its study area goes with it, a route it stood on keeps its dots and line and
   re-spaces its other pins, and the numbering closes up behind it. One undo
   brings them all back.
+- **Search results are temporary markers (DEV-379):** picking a search result
+  flies the map there and marks it with a dark magnifier marker and a
+  dashed-edged name chip — it no longer adds a pin and study area. The marker
+  is a reference only: never a pin, a row, an undo step, or part of the save,
+  the counts, the bulk actions or any export. Picking another result replaces
+  it; it goes once something is put on the map (a pin, area, path, camera,
+  icon, route pin or list import) or the search box's × is pressed — arming a
+  tool or cancelling a placement leaves it up.
 - **Confirmation before a KMZ/KML upload replaces existing pins** (v3 silently wiped them).
 - Styled confirm dialogs and toasts instead of `window.confirm`; step-guided
   sidebar with a locked Settings section until pins exist; live TMC/ATR/DWY/OTHER
