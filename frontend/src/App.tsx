@@ -94,6 +94,7 @@ import { withDwyAreaColor } from "./dwyArea";
 import { headerFileName, headerRegion, headerSettingsNote } from "./importHeader";
 import { withLocationDetails } from "./locationDetails";
 import { locationOption, routeOption, type LocationOption } from "./locationSelection";
+import type { FitRequest } from "./mapFraming";
 import {
   lookUpPlace,
   needsPlaceLookup,
@@ -1112,10 +1113,9 @@ export default function App() {
    * over something is not.
    */
   const myPlacesArmedRef = useRef(false);
-  // Which items to frame, and a counter so uploading the same file twice frames
-  // it twice. Mirrors focusPinId/focusPinSignal.
-  const [fitItemIds, setFitItemIds] = useState<string[]>([]);
-  const [fitItemsSignal, setFitItemsSignal] = useState(0);
+  // Which items the map should frame next, under an id that is new every time,
+  // so uploading the same file twice frames it twice. See useMapFraming.
+  const [fitRequest, setFitRequest] = useState<FitRequest | null>(null);
   /**
    * What the export writes — Google Earth's "Save Place As", which acts on the
    * selected node and everything beneath it.
@@ -3216,6 +3216,13 @@ export default function App() {
     setFocusPinSignal((signal) => signal + 1);
   };
 
+  // Frame these items on the map — once, when it is up and settled — and
+  // nothing else that is on it. What an import calls once it has put something
+  // on the map (DEV-378), and a Places row's "Go to".
+  const frameItems = (itemIds: string[]) => {
+    setFitRequest((was) => ({ id: (was?.id ?? 0) + 1, itemIds }));
+  };
+
   // A picked search result drops a pin straight away — no confirm step. The
   // new marker is a normal draggable pin, so its position can be nudged after.
   // The map then flies to it so the user can see exactly where it landed. It
@@ -4144,8 +4151,7 @@ export default function App() {
             ),
           );
           if (Object.keys(unticked).length > 0) setPlaceVis((was) => ({ ...was, ...unticked }));
-          setFitItemIds(items);
-          setFitItemsSignal((n) => n + 1);
+          frameItems(items);
           if (newPins.length > 0) setPanelOpen(true);
           collapseSetupAfterImport();
           const held = describeItems({
@@ -4339,8 +4345,7 @@ export default function App() {
     // Everything under the row, whether it is one item or a folder of them.
     const ids = leafIds(node).flatMap((id) => placeItemOfNode(id)?.id ?? []);
     if (ids.length === 0) return;
-    setFitItemIds(ids);
-    setFitItemsSignal((n) => n + 1);
+    frameItems(ids);
   };
 
   /**
@@ -4869,6 +4874,10 @@ export default function App() {
         // none). Not undoable — the field never has been — but an ordinary
         // field still, to be checked and typed over before exporting.
         if (header) setFileName(headerFileName(config!.defaultFilenameTemplate, header, new Date()));
+        // Show the analyst where they landed: this import's pins — the rows
+        // they picked that could be placed — and none of what was already on
+        // the map (DEV-378).
+        frameItems(added.map((pin) => pin.id));
         setPanelOpen(true);
         collapseSetupAfterImport();
       }
@@ -5102,6 +5111,9 @@ export default function App() {
           };
         });
         if (header) setFileName(headerFileName(config!.defaultFilenameTemplate, header, new Date()));
+        // This import's ATR pins and the routes they stand on, whole: a route
+        // framed by its pin alone would cut off the drive it counts (DEV-378).
+        frameItems([...addedPins.map((pin) => pin.id), ...addedRoutes.map((route) => route.id)]);
         setPanelOpen(true);
         collapseSetupAfterImport();
       }
@@ -5988,8 +6000,7 @@ export default function App() {
               referenceShown={pricingShown}
               layers={layers}
               hiddenIds={hiddenIds}
-              fitItemIds={fitItemIds}
-              fitItemsSignal={fitItemsSignal}
+              fitRequest={fitRequest}
 
               onReferencePointContextMenu={(point, at) =>
                 setDirectionsMenu({ at, point })

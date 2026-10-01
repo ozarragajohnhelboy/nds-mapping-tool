@@ -3,6 +3,7 @@ import { basemapOverlays, basemapStyles, basemapType } from "../basemap";
 import type { LayerState } from "../layers";
 
 import { buildNames } from "../naming";
+import { coveredInsets, useMapFraming, type FitRequest, type FitViewport } from "../mapFraming";
 import {
   distanceMetres,
   rulerVertices,
@@ -254,16 +255,13 @@ interface Props {
    */
   hiddenIds: ReadonlySet<string>;
   /**
-   * Frame a newly uploaded file: the client ids to fit, and a counter that
-   * changes every time a fit is asked for.
-   *
-   * A signal rather than the ids alone because uploading the same file twice
-   * has to frame it twice, and a value compared against its previous one cannot
-   * tell the second upload from a re-render. The same trick focusPinSignal
-   * plays.
+   * Frame what an upload just brought, or a Places row's "Go to": the client
+   * ids to fit, under an id that is new for every request — uploading the same
+   * file twice has to frame it twice, and a list of ids compared against the
+   * previous one cannot tell the second upload from a re-render. Applied once,
+   * when the map is up and the layout has settled — see useMapFraming.
    */
-  fitItemIds: string[];
-  fitItemsSignal: number;
+  fitRequest: FitRequest | null;
 }
 
 const US_CENTER = { lat: 39.8283, lng: -98.5795 };
@@ -1134,8 +1132,7 @@ export function MapCanvas({
   onStreetViewPoint,
   onNotice,
   hiddenIds,
-  fitItemIds,
-  fitItemsSignal,
+  fitRequest,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
@@ -1509,22 +1506,6 @@ export function MapCanvas({
     return () => listener.remove();
   }, [iconMode, mapsStatus]);
 
-  // The map container changes size at both its edges: it grows when the setup
-  // sidebar is hidden, and again when the details drawer is shut. Both are
-  // docked columns of the same grid, so both leave Google Maps holding a canvas
-  // the wrong size until it is told. Refresh after the layout transition and
-  // keep the geographic view where it was.
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    const center = map.getCenter();
-    const timer = window.setTimeout(() => {
-      google.maps.event.trigger(map, "resize");
-      if (center) map.setCenter(center);
-    }, 380);
-    return () => window.clearTimeout(timer);
-  }, [sidebarCollapsed, panelOpen, mapsStatus]);
-
   /**
    * How far to bias the camera so a focused pin lands clear of the drawer.
    *
@@ -1741,14 +1722,16 @@ export function MapCanvas({
       }
     }
 
-    // Frame the whole set only for bulk changes (an import) or the very first
-    // pin. A single interactive add — a search pick or a map click — is instead
-    // framed by the parent's focus animation (pan + zoom to that one pin), so
-    // the map goes to the new pin rather than zooming out to fit everything.
-    // Deletions leave the camera where it is.
-    if (newMarkers.length > 1 || (newMarkers.length === 1 && pins.length === 1)) {
-      fitAllContent(pins, pins.length === 1);
-    }
+    // Frame the whole set only for bulk changes (a restore, an undo) or the very
+    // first pin. A single interactive add — a search pick or a map click — is
+    // instead framed by the parent's focus animation (pan + zoom to that one
+    // pin), so the map goes to the new pin rather than zooming out to fit
+    // everything. Deletions leave the camera where it is. And an import's pins
+    // arrive with a fit request of their own, which frames them and nothing
+    // else (DEV-378) — fitting everything here as well would pull the view out
+    // to the whole map first.
+    const bulk = newMarkers.length > 1 || (newMarkers.length === 1 && pins.length === 1);
+    if (bulk && !framing.isPending()) fitAllContent(pins, pins.length === 1);
   }
 
   // selectedPinId is in here because the pick is drawn into the pin's own icon
@@ -2023,9 +2006,11 @@ export function MapCanvas({
       return;
     }
     if (shapesFramedRef.current || pins.length > 0 || anyClickMode) return;
+    shapesFramedRef.current = true;
+    // A file that brought them frames them itself, with its fit request.
+    if (framing.isPending()) return;
     // A lone camera is a single point, and a two-point path very nearly one.
     fitAllContent([], shapes === 1);
-    shapesFramedRef.current = true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [polygons, paths, cameras, icons, routes, pins.length, mapsStatus]);
 
@@ -2446,47 +2431,48 @@ export function MapCanvas({
   ]);
 
   /**
-   * Fly to a file that has just been uploaded.
+   * The map's size, less what floats over it: the details drawer where it
+   * covers the map rather than docking beside it (a bottom sheet on a phone),
+   * and the cards down its left side. Measured when a framing is applied, so it
+   * is the layout the analyst is actually looking at.
+   */
+  const measureFraming = (): FitViewport | null => {
+    const box = containerRef.current?.getBoundingClientRect();
+    if (!box || box.width < 1 || box.height < 1) return null;
+    const covers = Array.from(
+      document.querySelectorAll<HTMLElement>(".pin-panel.is-open, .map-left-rail > *"),
+      (element) => element.getBoundingClientRect(),
+    );
+    return { width: box.width, height: box.height, covered: coveredInsets(box, covers) };
+  };
+
+  /**
+   * Fly to what an upload has just put on the map (DEV-378), or to a Places
+   * row's "Go to".
    *
    * Without this a file is drawn perfectly and left off-screen, which from
    * where the analyst is sitting is indistinguishable from an upload that did
-   * nothing. Bounded to that file's own overlays rather than the whole map, so
+   * nothing. Bounded to what the request names rather than the whole map, so
    * it does not pull the camera off the work in front of them any further than
-   * it has to.
+   * it has to. Called here, after the marker sync and the shapes' framing, as
+   * both ask whether a request is waiting before they frame anything.
+   *
+   * It also tells the map when its box has finished changing size. The map
+   * container changes size at both its edges: it grows when the setup sidebar
+   * is hidden, and again when the details drawer is shut. Both are docked
+   * columns of the same grid, so both leave Google Maps holding a canvas the
+   * wrong size until it is told — and an import that opens the drawer frames
+   * its pins at that very moment, so the two are decided in one place.
    */
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || fitItemsSignal === 0 || fitItemIds.length === 0) return;
-    const bounds = new google.maps.LatLngBounds();
-    let found = false;
-    const extend = (position: google.maps.LatLng | null | undefined) => {
-      if (!position) return;
-      bounds.extend(position);
-      found = true;
-    };
-    for (const id of fitItemIds) {
-      const marker =
-        markersRef.current.get(id) ??
-        cameraMarkersRef.current.get(id) ??
-        iconMarkersRef.current.get(id);
-      if (marker) extend(marker.getPosition());
-      polygonOverlaysRef.current.get(id)?.getPath().forEach(extend);
-      pathOverlaysRef.current.get(id)?.getPath().forEach(extend);
-      routeLinesRef.current.get(id)?.getPath().forEach(extend);
-    }
-    if (!found) return;
-    const north = bounds.getNorthEast();
-    const south = bounds.getSouthWest();
-    // A file holding one point has no extent to fit — fitBounds on it would
-    // zoom to the tightest level the tiles go to, which is a rooftop.
-    if (north.equals(south)) {
-      map.setCenter(north);
-      map.setZoom(PIN_FOCUS_ZOOM);
-      return;
-    }
-    map.fitBounds(bounds, 64);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fitItemsSignal]);
+  const framing = useMapFraming({
+    mapRef,
+    mapReady: mapsStatus === "ready",
+    request: fitRequest,
+    content: { pins, polygons, paths, cameras, icons, routes },
+    layoutKey: `${sidebarCollapsed}|${panelOpen}`,
+    measure: measureFraming,
+    onLayoutSettled: (map) => google.maps.event.trigger(map, "resize"),
+  });
 
   // Baking the tints the icons on the map are wearing. Asked for here rather
   // than in the sync above, which has to stay synchronous: the pass runs with
