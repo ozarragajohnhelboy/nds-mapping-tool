@@ -549,3 +549,28 @@ def test_a_street_choice_this_build_does_not_know_does_not_lose_the_row(client, 
     assert body["saved"] is True
     [pin] = body["document"]["pins"]
     assert (pin["mainStreetDirection"], pin["secondaryStreetPosition"]) == ("NS", "")
+
+
+def test_a_row_saved_when_imported_lines_were_locked_still_loads(client, store):
+    """Lines that came in with a file used to be saved with `locked: true` and
+    drawn without edit handles. Every line is editable now (DEV-380): the row
+    still loads, the line keeps everything else it had, and the flag is gone."""
+    points = [{"lat": 40.1, "lon": -75.3}, {"lat": 40.12, "lon": -75.28}]
+    store.rows["nds-26013"] = {
+        "paths": [{
+            "id": "l1",
+            "name": "Client route",
+            "points": points,
+            "color": "blue",
+            "sourceFolder": ["Routes"],
+            "locked": True,
+        }],
+    }
+
+    body = client.get("/api/my-places").json()
+    assert body["saved"] is True
+    [line] = body["document"]["paths"]
+    assert (line["id"], line["name"], line["points"], line["color"], line["sourceFolder"]) == (
+        "l1", "Client route", points, "blue", ["Routes"],
+    )
+    assert "locked" not in line

@@ -14,6 +14,9 @@
  *   resized or not;
  * - it follows the pin when the pin is dragged, by the same offset, so a
  *   square somebody has resized keeps its exact shape and simply travels;
+ * - dragged on its own (DEV-380) it goes alone and stays linked: the pin
+ *   stands where it was, and next time the pin moves the square follows it
+ *   from wherever it was left;
  * - the Places panel draws it under its pin's row, so hiding the pin hides it
  *   (see arrangement.ts), and the export writes it directly after the pin.
  *

@@ -481,9 +481,6 @@ export interface MapPath {
    *  into the export so a client gets their own folder tree back. Empty for
    *  paths drawn in the app. */
   sourceFolder: string[];
-  /** Generated routes can carry hundreds of vertices. When locked, the map
-   *  draws the line without edit handles and skips vertex-change listeners. */
-  locked?: boolean;
   /** See Pin.visible. */
   visible?: boolean;
   /** See Pin.placed. */
@@ -1184,13 +1181,14 @@ export function newPath(
   return { id: newId(), name, points, color, sourceFolder: [] };
 }
 
-/** Attach a client id to a path parsed from an uploaded KMZ/KML. */
+/** Attach a client id to a path parsed from an uploaded KMZ/KML. It comes in
+ *  as editable as one drawn here (DEV-380): a file exported and opened again
+ *  is still the analyst's own work. */
 export function withPathClientId(path: ServerPath): MapPath {
   return {
     ...path,
     color: path.color ?? DEFAULT_PATH_COLOR,
     sourceFolder: path.sourceFolder ?? [],
-    locked: true,
     id: newId(),
   };
 }
