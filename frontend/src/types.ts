@@ -543,6 +543,15 @@ export interface MapRoute {
   /** The drive between the two ends, along the roads. */
   points: LatLon[];
   /**
+   * Set when the router could not be had, so some or all of `points` is drawn
+   * straight rather than driven (DEV-382): the connector an import falls back
+   * to when OSRM is down, or the end a dragged dot stretched out when its
+   * re-drive failed. Drawn dashed and said on the route's card, so a fallback
+   * never passes for a road-aligned route. Absent on a route that was driven;
+   * a later successful re-drive takes it away again.
+   */
+  straight?: boolean;
+  /**
    * The ATR pins this route carries, in order along the line.
    *
    * One to begin with, standing at the middle. Adding more spreads them evenly
@@ -1222,13 +1231,15 @@ export function withIconClientId(icon: ServerIcon): MapIcon {
 }
 
 /** A freshly imported route, from its two geocoded ends, the line driven
- *  between them, and the ATR pin standing at that line's middle. */
+ *  between them, and the ATR pin standing at that line's middle. `straight`
+ *  when that line is the straight fallback rather than a drive. */
 export function newRoute(
   name: string,
   beginning: RouteEnd,
   ending: RouteEnd,
   points: LatLon[],
   pinId: string,
+  straight = false,
 ): MapRoute {
   return {
     id: newId(),
@@ -1236,6 +1247,7 @@ export function newRoute(
     beginning,
     ending,
     points,
+    ...(straight ? { straight: true } : {}),
     stops: [{ pinId, moved: false }],
   };
 }

@@ -504,6 +504,52 @@ def test_routes_are_kept_now(client):
     assert routes[0]["stops"][0]["pinId"] == "p1"
 
 
+def test_a_straight_fallback_route_is_still_one_after_a_sign_out(client):
+    """DEV-382: a route the router could not drive is drawn dashed and says so
+    on its card. Signing in again must not quietly turn it back into a line
+    that passes for a road route."""
+    end = {"at": {"lat": 41.833, "lon": -73.8905}, "label": "Creek Rd"}
+    client.put(
+        "/api/my-places",
+        json={
+            "routes": [
+                {
+                    "id": "driven",
+                    "name": "Route 001",
+                    "beginning": end,
+                    "ending": end,
+                    "points": [],
+                },
+                {
+                    "id": "fallback",
+                    "name": "Route 002",
+                    "beginning": end,
+                    "ending": end,
+                    "points": [],
+                    "straight": True,
+                },
+            ]
+        },
+    )
+
+    routes = client.get("/api/my-places").json()["document"]["routes"]
+    assert [(route["id"], route["straight"]) for route in routes] == [
+        ("driven", False),
+        ("fallback", True),
+    ]
+
+
+def test_a_route_saved_before_fallbacks_were_marked_loads_as_driven(client, store):
+    """A row written before DEV-382 has no `straight` at all."""
+    end = {"at": {"lat": 41.833, "lon": -73.8905}}
+    store.rows["nds-26013"] = {
+        "routes": [{"id": "r1", "name": "Route 001", "beginning": end, "ending": end}]
+    }
+
+    routes = client.get("/api/my-places").json()["document"]["routes"]
+    assert routes[0]["straight"] is False
+
+
 def test_an_atr_pins_street_choices_survive_a_sign_out(client):
     """DEV-385: the main street's direction, the position against the secondary
     street and an added tertiary street all come back as the analyst left

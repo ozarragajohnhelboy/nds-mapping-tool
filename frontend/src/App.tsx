@@ -79,6 +79,7 @@ import {
   SPREAD_METRES,
   spreadCoincidentEndpoints,
 } from "./routeEndpoints";
+import { thinRouteLine } from "./routeLine";
 import { MAX_GROUND_DISTANCE_M, povCentreToGround } from "./streetViewGeometry";
 import {
   applyTypedNumber,
@@ -338,6 +339,9 @@ interface RoutedPair {
   ending: LatLon;
   /** The drawn line, on the road and never nudged with the dots. */
   points: LatLon[];
+  /** The router could not be reached, and `points` is a straight connector
+   *  between the two ends rather than a drive (DEV-382). */
+  straight: boolean;
   label: string;
   /** Row number, so a pair that failed to geocode leaves a gap in the route
    *  names rather than shifting every route after it up one. */
@@ -633,51 +637,6 @@ async function fetchOsmRoute(start: LatLon, end: LatLon): Promise<LatLon[] | nul
   return points.map(([lon, lat]) => ({ lat, lon }));
 }
 
-function pointLineDistance(point: LatLon, start: LatLon, end: LatLon): number {
-  const latScale = 111_320;
-  const lonScale = Math.cos(((start.lat + end.lat) / 2) * (Math.PI / 180)) * latScale;
-  const px = point.lon * lonScale;
-  const py = point.lat * latScale;
-  const ax = start.lon * lonScale;
-  const ay = start.lat * latScale;
-  const bx = end.lon * lonScale;
-  const by = end.lat * latScale;
-  const dx = bx - ax;
-  const dy = by - ay;
-  if (dx === 0 && dy === 0) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-}
-
-function simplifyRoutePoints(points: LatLon[], toleranceMeters = 12): LatLon[] {
-  if (points.length <= 2) return points;
-  let farthest = 0;
-  let index = 0;
-  const start = points[0];
-  const end = points[points.length - 1];
-  for (let i = 1; i < points.length - 1; i++) {
-    const distance = pointLineDistance(points[i], start, end);
-    if (distance > farthest) {
-      farthest = distance;
-      index = i;
-    }
-  }
-  if (farthest <= toleranceMeters) return [start, end];
-  const left = simplifyRoutePoints(points.slice(0, index + 1), toleranceMeters);
-  const right = simplifyRoutePoints(points.slice(index), toleranceMeters);
-  return [...left.slice(0, -1), ...right];
-}
-
-function capRoutePoints(points: LatLon[], maxPoints = 120): LatLon[] {
-  if (points.length <= maxPoints) return points;
-  const capped: LatLon[] = [];
-  for (let i = 0; i < maxPoints; i++) {
-    const index = Math.round((i * (points.length - 1)) / (maxPoints - 1));
-    capped.push(points[index]);
-  }
-  return capped;
-}
-
 /**
  * The route's line with the end that was dragged moved onto the dot.
  *
@@ -754,9 +713,29 @@ export function dragRouteDot(
 }
 
 /** A fresh drive swapped in for a route's line, with the ATR pin brought to the
- *  middle of the road it now follows. */
+ *  middle of the road it now follows. A route that was standing on a straight
+ *  fallback is road-following again, and stops saying otherwise (DEV-382). */
 export function applyDrivenRoute(doc: MapDoc, routeId: string, points: LatLon[]): MapDoc {
-  return reshapeRoute(doc, routeId, (route) => ({ ...route, points }));
+  return reshapeRoute(doc, routeId, ({ straight: _wasStraight, ...route }) => ({
+    ...route,
+    points,
+  }));
+}
+
+/**
+ * A route whose drive could not be had, said so on the route itself (DEV-382):
+ * its line — the straight connector an import fell back to, or the end a
+ * dragged dot stretched out — is drawn dashed and its card says why, rather
+ * than passing for a road the router confirmed. Untouched when it already
+ * says so, so this costs no step and no save.
+ */
+export function markRouteStraight(doc: MapDoc, routeId: string): MapDoc {
+  const route = doc.routes.find((r) => r.id === routeId);
+  if (!route || route.straight) return doc;
+  return withRoutes(
+    doc,
+    doc.routes.map((r) => (r.id === routeId ? { ...r, straight: true } : r)),
+  );
 }
 
 /**
@@ -3045,9 +3024,8 @@ export default function App() {
         "info",
         `Could not re-drive ${route.name} — its line was stretched to the new position instead.`,
       );
-      return;
     }
-    const points = capRoutePoints(simplifyRoutePoints(driven));
+    const points = driven ? thinRouteLine(driven) : null;
     updateQuietly((d) => {
       // The map can have moved on while OSRM was answering — the drag undone,
       // the route deleted, everything cleared. A drive is only ever applied to
@@ -3056,7 +3034,11 @@ export default function App() {
       const current = d.routes.find((r) => r.id === drag.routeId);
       const at = current?.[drag.role].at;
       if (!at || at.lat !== drag.to.lat || at.lon !== drag.to.lon) return d;
-      return applyDrivenRoute(d, drag.routeId, points);
+      // No drive: the stretched end is a straight segment the router never
+      // confirmed, and the route says so until a later drag gets one.
+      return points
+        ? applyDrivenRoute(d, drag.routeId, points)
+        : markRouteStraight(d, drag.routeId);
     });
   }
 
@@ -5083,11 +5065,12 @@ export default function App() {
         } catch {
           routePoints = null;
         }
+        const straight = !routePoints;
         if (!routePoints) {
           routeFallbacks += 1;
           routePoints = [start, end];
         } else {
-          routePoints = capRoutePoints(simplifyRoutePoints(routePoints));
+          routePoints = thinRouteLine(routePoints);
         }
 
         routed.push({
@@ -5095,6 +5078,7 @@ export default function App() {
           beginning: start,
           ending: end,
           points: routePoints,
+          straight,
           label: routeLabel,
           number,
         });
@@ -5135,6 +5119,7 @@ export default function App() {
             routeEnd(route.rows.ending, placed[index * 2 + 1]),
             route.points,
             pin.id,
+            route.straight,
           ),
         );
       });
@@ -5196,7 +5181,9 @@ export default function App() {
         }`;
       }
       if (routeFallbacks > 0) {
-        message += ` ${routeFallbacks} used a straight connector because OSM routing was unavailable.`;
+        message +=
+          ` ${routeFallbacks} used a straight connector because OSM routing was unavailable` +
+          ` - drawn dashed until an end is dragged and the road route is found.`;
       }
       if (sharedLocations > 0) {
         message += ` ${sharedLocations} junction${

@@ -12,6 +12,7 @@ import {
 } from "../ruler";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type { MeasuredRouteLine } from "../pricingDistance";
+import { lineLengthMetres } from "../routeLine";
 import { ShapeMoves, type ShapeOffset } from "../shapeDrag";
 import { squareRing } from "../squareTool";
 import { ReferenceOverlayCache } from "../referenceOverlays";
@@ -452,12 +453,60 @@ const measuredSymbol = (by: MeasuredRouteLine["by"]): google.maps.Symbol =>
  * instead, so the count stays bounded, and it never shrinks under the minimum
  * that keeps one symbol clear of the next.
  */
-function measuredSymbolGap(lengthMetres: number, lat: number, zoom: number): number {
+function measuredSymbolGap(
+  lengthMetres: number,
+  lat: number,
+  zoom: number,
+  minGapPx = MEASURED_SYMBOL_MIN_GAP_PX,
+): number {
   // Metres per pixel at the equator at zoom 0, scaled by latitude and zoom —
   // the Web Mercator constant.
   const metresPerPx = (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
   const lengthPx = metresPerPx > 0 ? lengthMetres / metresPerPx : 0;
-  return Math.max(MEASURED_SYMBOL_MIN_GAP_PX, lengthPx / MEASURED_SYMBOL_MAX_COUNT);
+  return Math.max(minGapPx, lengthPx / MEASURED_SYMBOL_MAX_COUNT);
+}
+
+/**
+ * A route's line as the map draws it (DEV-382): solid for a drive, dashed for a
+ * straight fallback.
+ *
+ * A fallback is the connector an import drew when OSRM was down, or the end a
+ * dragged dot stretched out when the re-drive failed — a line the router never
+ * confirmed. Solid, it read exactly like a road-following route. Dashed over a
+ * faint core, as the straight-line pricing reading is, it reads as the guess it
+ * is. The dashes are spaced from the line's length on screen at this zoom, as
+ * that reading's are (see measuredSymbolGap), so a long fallback at street zoom
+ * costs a few hundred of them rather than tens of thousands.
+ */
+const ROUTE_LINE_OPACITY = 0.9;
+const ROUTE_STRAIGHT_CORE_OPACITY = 0.3;
+const ROUTE_DASH_MIN_GAP_PX = 18;
+
+function routeLineLook(route: MapRoute, zoom: number): google.maps.PolylineOptions {
+  if (!route.straight) return { strokeOpacity: ROUTE_LINE_OPACITY, icons: [] };
+  const middle = route.points[Math.floor(route.points.length / 2)] ?? route.beginning.at;
+  const gapPx = measuredSymbolGap(
+    lineLengthMetres(route.points),
+    middle.lat,
+    zoom,
+    ROUTE_DASH_MIN_GAP_PX,
+  );
+  return {
+    strokeOpacity: ROUTE_STRAIGHT_CORE_OPACITY,
+    icons: [
+      {
+        icon: {
+          path: "M 0,-1 0,1",
+          scale: 4,
+          strokeColor: ROUTE_LINE_COLOR,
+          strokeOpacity: ROUTE_LINE_OPACITY,
+          strokeWeight: 4,
+        },
+        offset: "0",
+        repeat: `${gapPx}px`,
+      },
+    ],
+  };
 }
 
 /** The mileage chip at the line's middle, in the route dots' own chip so the
@@ -632,9 +681,11 @@ function buildHighlightIcon(
   // is never restyled, only surrounded.
   ctx.drawImage(image, b, b);
   // A marker anchors an icon at its bottom centre unless told otherwise, which
-  // is what the pins and the cameras both do — so the anchor is that same point,
-  // moved by the border grown on the left and the bottom, and then brought back
-  // into the scale the icon is actually drawn at.
+  // is what the cameras and the placed icons do — so the anchor is that same
+  // point, moved by the border grown on the left and the bottom, and then
+  // brought back into the scale the icon is actually drawn at. A pushpin stands
+  // on its needle instead, and names its own anchor from `pad` (see
+  // pinMarkerIcon).
   return {
     url: out.toDataURL("image/png"),
     width: (w + b * 2) / shrink,
@@ -686,6 +737,22 @@ function highlightIconFor(
 const LABEL_ORIGIN = { x: 54, y: 22 };
 
 /**
+ * Where a stock pushpin's needle touches the ground, in the 64px artwork's own
+ * pixels from its top-left corner (DEV-382).
+ *
+ * The pushpin leans: its needle comes down well left of the image's middle,
+ * at x 19–20 on the bottom rows of every colour Google Earth ships. A marker
+ * left on the API's default anchor — the bottom centre, x 32 — stood the
+ * needle 12px west of the point it marks, on screen at every zoom, which is a
+ * few metres at street level and tens of metres zoomed out: a pin placed on a
+ * road showed its needle in the verge beside it, and a TMC pin's needle sat
+ * off the middle of its own study square. This is the hotSpot Google Earth
+ * writes for these pushpins itself (x 20, y 2 up from the bottom), so the
+ * needle marks the coordinate here as it does there.
+ */
+const PUSHPIN_TIP = { x: 20, y: 62 };
+
+/**
  * The image a pin's marker draws: its stock pushpin, or — for a DWY pin — the
  * white one with teal multiplied in (see pinIconTint), which is what Google
  * Earth draws for the exported style. The plain pushpin stands in for the one
@@ -698,9 +765,11 @@ function pinMarkerArtwork(pin: Pin, defaultOtherKey: string): string {
 }
 
 /**
- * A pin's icon, optionally wearing the picked-out border. The border grows the
- * image, so the label origin moves in step with it — the name chip has to hang
- * the same distance clear of the pushpin whether it is picked or not.
+ * A pin's icon, standing on its needle (see PUSHPIN_TIP) and optionally
+ * wearing the picked-out border. The border grows the image, so the anchor and
+ * the label origin move in step with it — the needle has to stay on the point,
+ * and the name chip the same distance clear of the pushpin, whether it is
+ * picked or not.
  *
  * Falls back to the plain pushpin while the highlight is still being traced,
  * which is only ever the first pick of a given colour.
@@ -713,12 +782,16 @@ function pinMarkerIcon(
   const url = pinMarkerArtwork(pin, defaultOtherKey);
   const built = highlighted ? cachedHighlightIcon(url) : null;
   if (!built) {
-    return { url, labelOrigin: new google.maps.Point(LABEL_ORIGIN.x, LABEL_ORIGIN.y) };
+    return {
+      url,
+      anchor: new google.maps.Point(PUSHPIN_TIP.x, PUSHPIN_TIP.y),
+      labelOrigin: new google.maps.Point(LABEL_ORIGIN.x, LABEL_ORIGIN.y),
+    };
   }
   return {
     url: built.url,
     scaledSize: new google.maps.Size(built.width, built.height),
-    anchor: new google.maps.Point(built.anchorX, built.anchorY),
+    anchor: new google.maps.Point(PUSHPIN_TIP.x + built.pad, PUSHPIN_TIP.y + built.pad),
     labelOrigin: new google.maps.Point(LABEL_ORIGIN.x + built.pad, LABEL_ORIGIN.y + built.pad),
   };
 }
@@ -2400,6 +2473,7 @@ export function MapCanvas({
     if (!map) return;
     const onDark = labelOnDark(mapTheme, mapView);
     const seen = new Set<string>();
+    const zoom = map.getZoom() ?? 4;
 
     for (const route of routes) {
       seen.add(route.id);
@@ -2415,15 +2489,16 @@ export function MapCanvas({
             editable: false,
             draggable: false,
             strokeColor: ROUTE_LINE_COLOR,
-            strokeOpacity: 0.9,
             strokeWeight: 4,
             // Under the user's own paths and areas, above the pricing map: a
             // route is the backdrop the work is placed against.
             zIndex: 0,
+            ...routeLineLook(route, zoom),
           }),
         );
       } else if (syncedRoutesRef.current.get(route.id) !== route) {
         line.setPath(path);
+        line.setOptions(routeLineLook(route, zoom));
       }
 
       for (const role of ROUTE_ROLES) {
@@ -2497,6 +2572,21 @@ export function MapCanvas({
     syncRoutes();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [routes, mapTheme, mapView, mapsStatus]);
+
+  // A straight fallback's dashes are spaced for the zoom they were drawn at
+  // (see routeLineLook), so they are spaced again whenever it changes. A
+  // driven route has none and is left alone.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapsStatus !== "ready") return;
+    const listener = map.addListener("zoom_changed", () => {
+      const zoom = map.getZoom() ?? 4;
+      for (const route of routesRef.current) {
+        if (route.straight) routeLinesRef.current.get(route.id)?.setOptions(routeLineLook(route, zoom));
+      }
+    });
+    return () => listener.remove();
+  }, [mapsStatus]);
 
   useEffect(() => {
     pathOverlaysRef.current.forEach((overlay, id) =>

@@ -1673,6 +1673,18 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A route standing on a straight fallback (DEV-382): the dashed line on the
+   map is not a road the router confirmed, and the card says so in the amber
+   the panel's other heads-ups wear. */
+.route-card-title .route-card-straight {
+  justify-self: start;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px dashed var(--amber-500);
+  border-radius: 999px;
+  background: var(--amber-100);
+  color: var(--ink);
+}
 /* Beginning, then the ATR pin, then ending — the order the route runs in, so
    the middle row sits where the pin it names actually stands.
 
