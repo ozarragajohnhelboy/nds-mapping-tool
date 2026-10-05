@@ -988,6 +988,16 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
   box-shadow: inset 0 0 0 1px var(--amber-500), var(--shadow-sm) !important;
 }
 .map-container .gm-svpc:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 3px; }
+/* A picked area or path can be dragged whole (DEV-380), and the pointer says so:
+   a move cursor over its body, a grabbing hand while it is carried. MapCanvas puts the
+   class on the container (paintMoveCursor). Google sets its own cursor inline on
+   the layers it draws a clickable shape on — hence every descendant, and the
+   !important. Over a corner or mid-edge handle the class comes off, so those
+   keep Google's cursor: a drag that starts there still reshapes. */
+.map-container.is-over-movable-area,
+.map-container.is-over-movable-area * { cursor: move !important; }
+.map-container.is-moving-area,
+.map-container.is-moving-area * { cursor: grabbing !important; }
 /* Pin name chips. Bare text could not hold up over both a near-white roadmap
    and satellite imagery, so each name gets a backdrop of its own.
    Two things are deliberate here. The chip is outlined with an inset shadow

@@ -12,6 +12,7 @@ import {
 } from "../ruler";
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type { MeasuredRouteLine } from "../pricingDistance";
+import { ShapeMoves, type ShapeOffset } from "../shapeDrag";
 import { ReferenceOverlayCache } from "../referenceOverlays";
 import type {
   IconShape,
@@ -202,8 +203,16 @@ interface Props {
   onDrawFinish: () => void;
   /** An existing polygon's boundary changed (vertex dragged/inserted/removed). */
   onPolygonChange: (id: string, ring: LatLon[]) => void;
+  /**
+   * A picked polygon was dragged whole and let go (DEV-380): how far it went,
+   * reported once per drag, for every corner to be moved by. Never reported
+   * for a reshape, and a reshape is never reported through this.
+   */
+  onPolygonMove: (id: string, by: ShapeOffset) => void;
   /** The same for a path's line. */
   onPathChange: (id: string, points: LatLon[]) => void;
+  /** The same for the picked path, dragged whole (DEV-380). */
+  onPathMove: (id: string, by: ShapeOffset) => void;
   /** Delete a whole polygon (right-click its body, or its last removable vertex). */
   onPolygonRemove: (id: string) => void;
   /** Delete a whole path (right-click its line). */
@@ -286,9 +295,12 @@ const PIN_FOCUS_ZOOM = 18;
 // under a DWY pin, which wears the pin's teal instead (DEV-358) — the teal the
 // export writes it in, at the same weight and opacity. Polygons sit in the
 // overlay pane beneath the marker pane, so a square is always under its pin
-// and the pin stays clickable and draggable; and a polygon is editable by its
-// handles but never draggable whole — a square is moved by moving its pin (see
-// studyArea.ts), not by itself.
+// and the pin stays clickable and draggable. A polygon is editable by its
+// handles at all times, and the one picked out can also be dragged whole
+// (DEV-380) — a pin's square that way moves on its own and keeps its link,
+// while dragging the pin still brings its square along (see studyArea.ts).
+// Only the picked one: an area that took a drag anywhere on its fill would
+// turn every pan that happened to start over it into a move.
 const POLYGON_STROKE = "#e7ad4a";
 const POLYGON_FILL = "#f2c56f";
 // The area currently picked for deletion, in the app's danger red.
@@ -1163,7 +1175,9 @@ export function MapCanvas({
   onIconAdd,
   onDrawFinish,
   onPolygonChange,
+  onPolygonMove,
   onPathChange,
+  onPathMove,
   onPolygonRemove,
   onPathRemove,
   selectedPolygonId,
@@ -1382,6 +1396,41 @@ export function MapCanvas({
   polygonRemoveRef.current = onPolygonRemove;
   const polygonSelectRef = useRef(onPolygonSelect);
   polygonSelectRef.current = onPolygonSelect;
+  const polygonMoveRef = useRef(onPolygonMove);
+  polygonMoveRef.current = onPolygonMove;
+  const pathMoveRef = useRef(onPathMove);
+  pathMoveRef.current = onPathMove;
+  // Read by the shape listeners (bound once) and by a drag as it settles, to
+  // tell which area or path may be dragged whole. See applyShapeDraggable.
+  const selectedPolygonIdRef = useRef(selectedPolygonId);
+  selectedPolygonIdRef.current = selectedPolygonId;
+  const selectedPathIdRef = useRef(selectedPathId);
+  selectedPathIdRef.current = selectedPathId;
+  // The area or path whose body — not a corner or mid-edge handle — is under
+  // the pointer, or null. See paintMoveCursor.
+  const hoveredShapeRef = useRef<google.maps.Polygon | google.maps.Polyline | null>(null);
+  // Whole-shape drags (DEV-380), one tracker for the areas and one for the
+  // paths: which drag is under way, and the report of each once it has
+  // landed. Built once — their listeners are bound to overlays that outlive
+  // any render — and they reach the current callbacks through refs.
+  const repaintMoves = () => {
+    applyShapeDraggable();
+    paintMoveCursor();
+  };
+  const polygonMovesRef = useRef<ShapeMoves | null>(null);
+  polygonMovesRef.current ??= new ShapeMoves({
+    moved: (id, by) => polygonMoveRef.current(id, by),
+    reshaped: (id, ring) => polygonChangeRef.current(id, ring),
+    changed: repaintMoves,
+  });
+  const polygonMoves = polygonMovesRef.current;
+  const pathMovesRef = useRef<ShapeMoves | null>(null);
+  pathMovesRef.current ??= new ShapeMoves({
+    moved: (id, by) => pathMoveRef.current(id, by),
+    reshaped: (id, points) => pathChangeRef.current(id, points),
+    changed: repaintMoves,
+  });
+  const pathMoves = pathMovesRef.current;
   const selectionClearRef = useRef(onSelectionClear);
   selectionClearRef.current = onSelectionClear;
   const referenceMenuRef = useRef(onReferencePointContextMenu);
@@ -1519,6 +1568,8 @@ export function MapCanvas({
   // for a pin must not be.
   const anyClickMode =
     dropMode || drawMode || pathMode || cameraMode || iconMode || rulerShape !== null;
+  const anyClickModeRef = useRef(anyClickMode);
+  anyClickModeRef.current = anyClickMode;
   useEffect(() => {
     mapRef.current?.setOptions({
       draggableCursor: anyClickMode ? "crosshair" : null,
@@ -1846,10 +1897,20 @@ export function MapCanvas({
   // Wrapped rather than passed straight through: the ref is what keeps the
   // latest callback reachable from listeners bound once, and handing over
   // `.current` here would freeze the one that happened to be live at bind time.
-  const emitPolygonChange = (id: string, ring: LatLon[]) =>
+  //
+  // An area or path being dragged whole has its path rewritten by Google on
+  // the way, which raises the very events a reshape does. Those are the
+  // move's, and the move is reported once, as an offset, when it lands — so
+  // they go no further than here, or one drag would reach the app as a
+  // reshape too.
+  const emitPolygonChange = (id: string, ring: LatLon[]) => {
+    if (polygonMoves.isMoving(id)) return;
     polygonChangeRef.current(id, ring);
-  const emitPathChange = (id: string, points: LatLon[]) =>
+  };
+  const emitPathChange = (id: string, points: LatLon[]) => {
+    if (pathMoves.isMoving(id)) return;
     pathChangeRef.current(id, points);
+  };
 
   function attachPolygonListeners(id: string, overlay: google.maps.Polygon) {
     attachPathListeners(id, overlay, emitPolygonChange);
@@ -1870,6 +1931,76 @@ export function MapCanvas({
     overlay.addListener("click", (event: google.maps.PolyMouseEvent) => {
       if (event.vertex == null && event.edge == null) polygonSelectRef.current(id);
     });
+    // Picked, the area can also be dragged whole (DEV-380). Its fill says so
+    // under the pointer; its handles keep their own cursor, since a drag that
+    // starts on one of those still reshapes.
+    polygonMoves.attach(id, overlay);
+    trackMoveHover(overlay, (event) => event.vertex == null && event.edge == null);
+  }
+
+  /**
+   * Keep track of whether the pointer is on a shape's body — the part a
+   * whole-shape drag starts from — for paintMoveCursor. `onBody` says which
+   * part of the shape an event landed on, in the same terms the shape's own
+   * click handler picks it out by.
+   */
+  function trackMoveHover(
+    overlay: google.maps.Polygon | google.maps.Polyline,
+    onBody: (event: google.maps.PolyMouseEvent) => boolean,
+  ) {
+    overlay.addListener("mousemove", (event: google.maps.PolyMouseEvent) => {
+      hoveredShapeRef.current = onBody(event) ? overlay : null;
+      paintMoveCursor();
+    });
+    overlay.addListener("mouseout", () => {
+      if (hoveredShapeRef.current === overlay) hoveredShapeRef.current = null;
+      paintMoveCursor();
+    });
+  }
+
+  /**
+   * Let the picked area or path — and only it — be dragged whole, and never
+   * while a tool is armed: those modes click through the shapes to the
+   * ground, and a press that picked one up instead would place nothing. A
+   * line that came in with a file is dragged like one drawn here.
+   *
+   * The shape mid-drag is left as it is until it lands, so nothing in between
+   * (Esc dropping the pick, say) can pull it out from under the pointer;
+   * landing puts it right.
+   *
+   * Reads refs only: it is also run as a drag lands, from a listener bound once.
+   */
+  function applyShapeDraggable() {
+    const armed = anyClickModeRef.current;
+    polygonOverlaysRef.current.forEach((overlay, id) => {
+      if (polygonMovesRef.current?.isMoving(id)) return;
+      overlay.setDraggable(id === selectedPolygonIdRef.current && !armed);
+    });
+    pathOverlaysRef.current.forEach((overlay, id) => {
+      if (pathMovesRef.current?.isMoving(id)) return;
+      overlay.setDraggable(id === selectedPathIdRef.current && !armed);
+    });
+  }
+
+  /**
+   * The cursor a whole-shape drag wears: a move cursor over the body of a
+   * shape that can be dragged, and a grabbing hand while one is being dragged.
+   *
+   * Google gives a clickable shape its own pointer and draws it on layers of
+   * its own, so this is a class on the map's container with a stylesheet rule
+   * that outranks it (`.map-container.is-over-movable-area`), toggled straight
+   * on the element: the pointer moves far too often to go through React.
+   * Reads refs only, for the same reason as applyShapeDraggable, and runs
+   * after it — the shape's own draggability is what it asks.
+   */
+  function paintMoveCursor() {
+    const container = containerRef.current;
+    if (!container) return;
+    const moving =
+      (polygonMovesRef.current?.isMoving() ?? false) || (pathMovesRef.current?.isMoving() ?? false);
+    const over = !moving && (hoveredShapeRef.current?.getDraggable() ?? false);
+    container.classList.toggle("is-over-movable-area", over);
+    container.classList.toggle("is-moving-area", moving);
   }
 
   // A picked area reads as picked: heavier stroke, denser fill, and lifted above
@@ -1914,10 +2045,15 @@ export function MapCanvas({
           // Non-clickable while placing/drawing so a click inside an area falls
           // through to the map instead of being swallowed by the polygon.
           clickable: !anyClickMode,
+          draggable: polygon.id === selectedPolygonId && !anyClickMode,
         });
         applyPolygonStyle(overlay, polygon.id === selectedPolygonId, polygon.color);
         attachPolygonListeners(polygon.id, overlay);
         overlays.set(polygon.id, overlay);
+      } else if (polygonMoves.isMoving(polygon.id)) {
+        // Mid-drag: Google is carrying this one under the pointer, and the
+        // app hears where it landed when it is let go. Pushing a stored
+        // boundary into it now would snatch it back.
       } else if (!ringsEqual(readRing(existing), polygon.ring)) {
         // setPath swaps the underlying MVCArray, so re-bind its edit listeners.
         google.maps.event.clearInstanceListeners(existing.getPath());
@@ -1931,6 +2067,10 @@ export function MapCanvas({
         google.maps.event.clearInstanceListeners(overlay);
         overlay.setMap(null);
         overlays.delete(id);
+        // Gone mid-drag (an undo, say): its listeners went with it, so the
+        // drag would never land.
+        polygonMoves.forget(id);
+        if (hoveredShapeRef.current === overlay) hoveredShapeRef.current = null;
       }
     }
 
@@ -2106,22 +2246,25 @@ export function MapCanvas({
     for (const item of paths) {
       seen.add(item.id);
       const existing = overlays.get(item.id);
-      const locked = item.locked === true;
       if (!existing) {
+        // Every line is editable — one that came in with a file as much as one
+        // drawn here (DEV-380), so a file exported and opened again can still
+        // be worked on.
         const overlay = new google.maps.Polyline({
           map,
           path: item.points.map((pt) => ({ lat: pt.lat, lng: pt.lon })),
-          editable: !locked,
+          editable: true,
           clickable: !anyClickMode,
+          draggable: item.id === selectedPathId && !anyClickMode,
         });
         applyPathStyle(overlay, item.id === selectedPathId, item.color);
-        if (!locked) attachPathListeners(item.id, overlay, emitPathChange);
+        attachPathListeners(item.id, overlay, emitPathChange);
         // Right-clicking a vertex drops it (never below the two points that
         // make a line); right-clicking the line itself removes the whole path,
         // the same gestures an area answers to.
         overlay.addListener("rightclick", (event: google.maps.PolyMouseEvent) => {
           const line = overlay.getPath();
-          if (!locked && event.vertex != null) {
+          if (event.vertex != null) {
             if (line.getLength() > 2) line.removeAt(event.vertex);
           } else if (event.edge != null) {
             pathRemoveRef.current(item.id);
@@ -2130,7 +2273,15 @@ export function MapCanvas({
         overlay.addListener("click", (event: google.maps.PolyMouseEvent) => {
           if (event.vertex == null) pathSelectRef.current(item.id);
         });
+        // Picked, the line can also be dragged whole (DEV-380), from the same
+        // part of it a click picks it out by.
+        pathMoves.attach(item.id, overlay);
+        trackMoveHover(overlay, (event) => event.vertex == null);
         overlays.set(item.id, overlay);
+      } else if (pathMoves.isMoving(item.id)) {
+        // Mid-drag: Google is carrying this one under the pointer, and the
+        // app hears where it landed when it is let go. Pushing stored points
+        // into it now would snatch it back.
       } else if (syncedPathsRef.current.get(item.id) === item) {
         // The very object last synced, so nothing about this line can have
         // changed and reading its vertices back to find that out is pure cost.
@@ -2141,10 +2292,7 @@ export function MapCanvas({
       } else if (!ringsEqual(readRing(existing), item.points)) {
         google.maps.event.clearInstanceListeners(existing.getPath());
         existing.setPath(item.points.map((pt) => ({ lat: pt.lat, lng: pt.lon })));
-        existing.setEditable(!locked);
-        if (!locked) attachPathListeners(item.id, existing, emitPathChange);
-      } else {
-        existing.setEditable(!locked);
+        attachPathListeners(item.id, existing, emitPathChange);
       }
       syncedPathsRef.current.set(item.id, item);
     }
@@ -2155,6 +2303,9 @@ export function MapCanvas({
         overlay.setMap(null);
         overlays.delete(id);
         syncedPathsRef.current.delete(id);
+        // Gone mid-drag: its listeners went with it, so the drag would never land.
+        pathMoves.forget(id);
+        if (hoveredShapeRef.current === overlay) hoveredShapeRef.current = null;
       }
     }
 
@@ -2164,6 +2315,16 @@ export function MapCanvas({
     syncPaths();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paths, mapsStatus]);
+
+  // The pick moving, a tool being armed or put away, a shape arriving: each
+  // can change which area or path may be dragged whole, and what the pointer
+  // over it should say. After both syncs, so a shape just drawn is among the
+  // ones set.
+  useEffect(() => {
+    applyShapeDraggable();
+    paintMoveCursor();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedPolygonId, selectedPathId, anyClickMode, polygons, paths, mapsStatus]);
 
   /**
    * Reconcile the route overlays with the routes array: one line and two dots
@@ -2646,7 +2807,8 @@ export function MapCanvas({
   // Placing a pin or a camera, or tracing a new shape, must be able to click
   // "through" what is already drawn, so areas and paths stop intercepting
   // clicks while any of those modes is active. Vertex handles stay draggable
-  // throughout — only body clicks are gated.
+  // throughout — only body clicks are gated, and with them the picked shape's
+  // whole-body drag (see applyShapeDraggable, whose effect also runs on this).
   //
   // A route's dots go quiet too, and stop being draggable with it: a marker
   // that takes no mouse events cannot be picked up. That is the right trade —

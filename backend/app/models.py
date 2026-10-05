@@ -681,9 +681,9 @@ class SavedPolygon(MapPolygon):
 
 class SavedPath(MapPath):
     id: str = ""
-    # Imported routes come back locked, the way they were traced: hundreds of
-    # vertices, drawn without edit handles.
-    locked: bool = False
+    # A `locked` flag used to ride along here, for imported lines drawn
+    # without edit handles. Every line is editable now (DEV-380); a document
+    # saved before that still carries the key, and pydantic ignores it.
 
 
 class SavedCamera(MapCamera):

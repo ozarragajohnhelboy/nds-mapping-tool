@@ -91,6 +91,7 @@ import {
 import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./panelOrder";
 import { carriesStudyArea, newStudyArea, settleStudyAreas } from "./studyArea";
 import { withDwyAreaColor } from "./dwyArea";
+import { translatePoints, type ShapeOffset } from "./shapeDrag";
 import { headerFileName, headerRegion, headerSettingsNote } from "./importHeader";
 import { withLocationDetails } from "./locationDetails";
 import { locationOption, routeOption, type LocationOption } from "./locationSelection";
@@ -3335,6 +3336,27 @@ export default function App() {
     );
   };
 
+  // The picked area dragged whole and let go (DEV-380). The map reports it
+  // once, as how far it went, and every corner moves by exactly that — so the
+  // outline keeps its shape, size and orientation. One drag, one step: no
+  // coalescing key, so it never merges into a reshape on either side of it.
+  // Only the corners change; the name, color, link to a pin and everything
+  // else ride along untouched. A pin's square keeps its link and leaves the
+  // pin where it stands — the settling every edit goes through reads what the
+  // edit did to pins, and this one moved none — and the next time that pin
+  // is dragged, the square follows it from where it now is.
+  const movePolygon = (id: string, by: ShapeOffset) => {
+    const name = polygons.find((p) => p.id === id)?.name ?? "the area";
+    commit(`moving ${name}`, (d) =>
+      d.polygons.some((p) => p.id === id)
+        ? withPolygons(
+            d,
+            d.polygons.map((p) => (p.id === id ? { ...p, ring: translatePoints(p.ring, by) } : p)),
+          )
+        : d,
+    );
+  };
+
   const removePolygon = (id: string) => {
     const name = polygons.find((p) => p.id === id)?.name ?? "the area";
     commit(`deleting ${name}`, (d) =>
@@ -3366,6 +3388,23 @@ export default function App() {
       `reshaping ${name}`,
       (d) => withPaths(d, d.paths.map((p) => (p.id === id ? { ...p, points } : p))),
       { coalesceKey: `path:${id}`, coalesceWindowMs: 1200 },
+    );
+  };
+
+  // The picked path dragged whole and let go (DEV-380) — the area's move, over
+  // a line: every point by the one offset the map reports, one step of its
+  // own, and nothing but the points changed. A line that came in with a file
+  // moves the same way, so a file exported and opened again can still have
+  // its lines put where they belong.
+  const movePath = (id: string, by: ShapeOffset) => {
+    const name = paths.find((p) => p.id === id)?.name ?? "the path";
+    commit(`moving ${name}`, (d) =>
+      d.paths.some((p) => p.id === id)
+        ? withPaths(
+            d,
+            d.paths.map((p) => (p.id === id ? { ...p, points: translatePoints(p.points, by) } : p)),
+          )
+        : d,
     );
   };
 
@@ -6102,7 +6141,9 @@ export default function App() {
                 setPathMode(false);
               }}
               onPolygonChange={updatePolygon}
+              onPolygonMove={movePolygon}
               onPathChange={updatePath}
+              onPathMove={movePath}
               onPolygonRemove={removePolygon}
               onPathRemove={removePath}
               selectedPolygonId={selectedPolygonId}
