@@ -51,6 +51,20 @@ export const IconPolygon = (p: IconProps) =>
     p,
   );
 
+/** IconPolygon's square sibling — the polygon tool's "Draw a square", a ring
+ *  with a handle on each corner like the one it hangs off. */
+export const IconSquare = (p: IconProps) =>
+  base(
+    <>
+      <rect x="5" y="5" width="14" height="14" />
+      <circle cx="5" cy="5" r="1.4" />
+      <circle cx="19" cy="5" r="1.4" />
+      <circle cx="19" cy="19" r="1.4" />
+      <circle cx="5" cy="19" r="1.4" />
+    </>,
+    p,
+  );
+
 /** An open line through three points — the counterpart to IconPolygon's closed
  *  ring, matching Google Earth's own Add Path / Add Polygon pairing. */
 export const IconPath = (p: IconProps) =>

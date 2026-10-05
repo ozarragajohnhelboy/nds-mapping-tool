@@ -1355,6 +1355,14 @@ html[data-theme="dark"] .swatch.selected { box-shadow: 0 0 0 2px var(--ink); }
   margin-top: 4px;
 }
 .map-tools-swatches .swatch:focus-visible { outline: 2px solid var(--amber-500); outline-offset: 2px; }
+/* A flyout of tools rather than colours (the polygon tool's "Draw a square"):
+   each one a row dressed like the menu's own, kept to the menu's width so its
+   hint wraps instead of stretching the flyout across the map. */
+.map-tools-subitem { width: 260px; max-width: 100%; margin-top: 4px; }
+.map-tools-subitem + .map-tools-subitem { margin-top: 0; }
+/* The ">" of a row whose flyout holds the armed tool — the row itself is not
+   checked, so this is what says where the running tool lives. */
+.map-tools-more.is-active { color: var(--amber-500); opacity: 1; }
 
 .map-drop-hint {
   position: absolute;
@@ -2579,7 +2587,8 @@ html[data-theme="dark"] .map-overlay-card { border-color: rgba(255, 255, 255, 0.
 html[data-theme="dark"] .pin-panel { background: rgba(20, 29, 56, 0.98); }
 html[data-theme="dark"] .pin-card:hover { border-color: #4a5b95; }
 html[data-theme="dark"] .map-tools-item.is-active .map-tools-item-icon,
-html[data-theme="dark"] .map-tools-item-check { color: var(--amber-400); }
+html[data-theme="dark"] .map-tools-item-check,
+html[data-theme="dark"] .map-tools-more.is-active { color: var(--amber-400); }
 html[data-theme="dark"] .success-message { border-color: rgba(85, 199, 146, 0.3); color: #72d9aa; }
 html[data-theme="dark"] .btn-outline-danger { border-color: rgba(216, 84, 84, 0.45); }
 html[data-theme="dark"] .hint-warn { color: #f08f8f; }
