@@ -92,6 +92,7 @@ import { moveEntry, moveWithinRoute, nextRouteSeq, routeInsertIndex } from "./pa
 import { carriesStudyArea, newStudyArea, settleStudyAreas } from "./studyArea";
 import { withDwyAreaColor } from "./dwyArea";
 import { translatePoints, type ShapeOffset } from "./shapeDrag";
+import { SQUARE_SIDE_M, squareRing } from "./squareTool";
 import { headerFileName, headerRegion, headerSettingsNote } from "./importHeader";
 import { withLocationDetails } from "./locationDetails";
 import { locationOption, routeOption, type LocationOption } from "./locationSelection";
@@ -253,6 +254,7 @@ import {
   IconRotateCw,
   IconRuler,
   IconSpinner,
+  IconSquare,
   IconSticker,
   IconTag,
   IconTerrain,
@@ -1324,6 +1326,9 @@ export default function App() {
   const [dropMode, setDropMode] = useState(false);
   // Draw-polygon mode: while on, clicking the map traces a study-area boundary.
   const [drawMode, setDrawMode] = useState(false);
+  // Draw-a-square mode (DEV-381), the polygon tool's other way of working:
+  // while on, one click on the map puts down a square area centred there.
+  const [squareMode, setSquareMode] = useState(false);
   // Draw-path mode: the same tracing gesture, left open instead of closed.
   const [pathMode, setPathMode] = useState(false);
   // Which colour the next path is traced in — a key from the same palette an
@@ -1833,7 +1838,7 @@ export default function App() {
   // — turning one on clears the others so the map only ever has one click
   // behaviour bound.
   const anyMapMode =
-    dropMode || drawMode || pathMode || cameraMode || iconMode || rulerOpen;
+    dropMode || drawMode || squareMode || pathMode || cameraMode || iconMode || rulerOpen;
   const anyMapSelection =
     selectedPolygonId ||
     selectedPinId ||
@@ -1863,6 +1868,7 @@ export default function App() {
         setRulerOpen(false);
         setDropMode(false);
         setDrawMode(false);
+        setSquareMode(false);
         setPathMode(false);
         setCameraMode(false);
         setIconMode(false);
@@ -2168,9 +2174,12 @@ export default function App() {
   // Asking for directions is not among them — it is a right-click, which takes
   // nothing away from a left-click and so needs no mode to be entered. A drive
   // half named survives a tool being armed for the same reason.
-  const armMode = (mode: "drop" | "draw" | "path" | "camera" | "icon" | "ruler") => {
+  const armMode = (
+    mode: "drop" | "draw" | "square" | "path" | "camera" | "icon" | "ruler",
+  ) => {
     setDropMode((on) => mode === "drop" && !on);
     setDrawMode((on) => mode === "draw" && !on);
+    setSquareMode((on) => mode === "square" && !on);
     setPathMode((on) => mode === "path" && !on);
     setCameraMode((on) => mode === "camera" && !on);
     setIconMode((on) => mode === "icon" && !on);
@@ -2185,6 +2194,7 @@ export default function App() {
   };
   const toggleDropMode = () => armMode("drop");
   const toggleDrawMode = () => armMode("draw");
+  const toggleSquareMode = () => armMode("square");
   const togglePathMode = () => armMode("path");
   const toggleCameraMode = () => armMode("camera");
   const toggleRuler = () => armMode("ruler");
@@ -3322,6 +3332,12 @@ export default function App() {
       (d) => withDwyAreaColor(d, polygon.id),
     );
   };
+
+  // A click in draw-a-square mode (DEV-381): a 30 m square centred on it, sides
+  // north–south and east–west, put down through the very door a traced area
+  // goes through — same name, same filing, the same teal under a DWY pin, one
+  // undo step — so it is an ordinary area from then on, corners and all.
+  const addSquareAt = (lat: number, lon: number) => addPolygon(squareRing({ lat, lon }));
 
   // An edit on the map (corner dragged, mid-edge handle added, vertex removed).
   // Google reports these as they happen, so a single drag of one corner arrives
@@ -5513,6 +5529,26 @@ export default function App() {
       active: streetViewOpen ? streetViewDraw : drawMode,
       disabled: mapsStatus !== "ready",
       onSelect: streetViewOpen ? toggleStreetViewDraw : toggleDrawMode,
+      // The square hangs off the row's ">" (DEV-381) and the row is still the
+      // freeform tool. Not offered in Street View: the row traces the ground
+      // in the imagery there, and a square needs a click on the map.
+      optionsLabel: "Polygon shape",
+      subtools: streetViewOpen
+        ? undefined
+        : [
+            {
+              id: "draw-square",
+              label: "Draw a square",
+              activeLabel: "Click map to place square",
+              description: squareMode
+                ? "Click the map to place the square — press Esc to stop"
+                : `Click the map to place a ${SQUARE_SIDE_M} m × ${SQUARE_SIDE_M} m square`,
+              icon: <IconSquare size={14} />,
+              active: squareMode,
+              disabled: mapsStatus !== "ready",
+              onSelect: toggleSquareMode,
+            },
+          ],
     },
     {
       id: "draw-path",
@@ -6062,6 +6098,7 @@ export default function App() {
               mapView={mapView}
               dropMode={dropMode}
               drawMode={drawMode}
+              squareMode={squareMode}
               pathMode={pathMode}
               pathColor={pathColor}
               cameraMode={cameraMode}
@@ -6124,6 +6161,12 @@ export default function App() {
               }}
               onPolygonAdd={addPolygon}
               onPathAdd={addPath}
+              onSquareAdd={(lat, lon) => {
+                addSquareAt(lat, lon);
+                // One square per arming, the bargain every placing tool makes:
+                // the click that puts it down also disarms the mode.
+                setSquareMode(false);
+              }}
               onCameraAdd={(lat, lon) => {
                 addCameraAt(lat, lon);
                 // One camera per arming, the same bargain the other tools make:
@@ -6171,6 +6214,7 @@ export default function App() {
                 if (open) {
                   setDropMode(false);
                   setDrawMode(false);
+                  setSquareMode(false);
                   setPathMode(false);
                   setCameraMode(false);
                   setIconMode(false);
@@ -6203,6 +6247,17 @@ export default function App() {
                 <span>
                   Click corners, right-click to finish · <kbd>Ctrl</kbd>+<kbd>Z</kbd> takes
                   one back · drag edges to reshape
+                </span>
+                <kbd>Esc</kbd>
+              </div>
+            )}
+
+            {squareMode && (
+              <div className="map-drop-hint" role="status">
+                <IconSquare size={14} />
+                <span>
+                  Click the map to place a {SQUARE_SIDE_M} m × {SQUARE_SIDE_M} m square centred
+                  there
                 </span>
                 <kbd>Esc</kbd>
               </div>

@@ -234,6 +234,7 @@ function baseProps(overrides: Partial<Props> = {}): Props {
     mapView: "roadmap",
     dropMode: false,
     drawMode: false,
+    squareMode: false,
     pathMode: false,
     pathColor: "grn",
     cameraMode: false,
@@ -262,6 +263,7 @@ function baseProps(overrides: Partial<Props> = {}): Props {
     onRouteDotDragged: vi.fn(),
     onPolygonAdd: vi.fn(),
     onPathAdd: vi.fn(),
+    onSquareAdd: vi.fn(),
     onCameraAdd: vi.fn(),
     onIconAdd: vi.fn(),
     onDrawFinish: vi.fn(),
@@ -365,6 +367,7 @@ describe("which areas can be dragged whole", () => {
     for (const armed of [
       { dropMode: true },
       { drawMode: true },
+      { squareMode: true },
       { pathMode: true },
       { cameraMode: true },
       { iconMode: true },
@@ -376,6 +379,7 @@ describe("which areas can be dragged whole", () => {
       map.rerender({
         dropMode: false,
         drawMode: false,
+        squareMode: false,
         pathMode: false,
         cameraMode: false,
         iconMode: false,

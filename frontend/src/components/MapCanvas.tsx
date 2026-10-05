@@ -13,6 +13,7 @@ import {
 import { MAX_GROUND_DISTANCE_M, projectToGround } from "../streetViewGeometry";
 import type { MeasuredRouteLine } from "../pricingDistance";
 import { ShapeMoves, type ShapeOffset } from "../shapeDrag";
+import { squareRing } from "../squareTool";
 import { ReferenceOverlayCache } from "../referenceOverlays";
 import type {
   IconShape,
@@ -117,6 +118,9 @@ interface Props {
   dropMode: boolean;
   /** Draw-polygon mode: click vertices, right-click (or double-click) to finish. */
   drawMode: boolean;
+  /** Draw-a-square mode (DEV-381): one map click puts a square down centred
+   *  there, and an outline of it follows the pointer until then. */
+  squareMode: boolean;
   /** Draw-path mode: the same gesture, left open instead of closed into a ring. */
   pathMode: boolean;
   /** The colour the path tool is armed with — what the preview is drawn in, so
@@ -191,6 +195,8 @@ interface Props {
   onPolygonAdd: (ring: LatLon[]) => void;
   /** A newly traced open line is ready to become a stored path. */
   onPathAdd: (points: LatLon[]) => void;
+  /** A click in draw-a-square mode landed: put a square down centred there. */
+  onSquareAdd: (lat: number, lon: number) => void;
   /** A click in add-camera mode landed: place a camera there. */
   onCameraAdd: (lat: number, lon: number) => void;
   /** A click in add-icon mode landed: place the armed icon there. */
@@ -1143,6 +1149,7 @@ export function MapCanvas({
   mapView,
   dropMode,
   drawMode,
+  squareMode,
   pathMode,
   pathColor,
   cameraMode,
@@ -1171,6 +1178,7 @@ export function MapCanvas({
   onRouteDotDragged,
   onPolygonAdd,
   onPathAdd,
+  onSquareAdd,
   onCameraAdd,
   onIconAdd,
   onDrawFinish,
@@ -1358,6 +1366,8 @@ export function MapCanvas({
   polygonAddRef.current = onPolygonAdd;
   const pathAddRef = useRef(onPathAdd);
   pathAddRef.current = onPathAdd;
+  const squareAddRef = useRef(onSquareAdd);
+  squareAddRef.current = onSquareAdd;
   const pathChangeRef = useRef(onPathChange);
   pathChangeRef.current = onPathChange;
   const pathRemoveRef = useRef(onPathRemove);
@@ -1567,7 +1577,13 @@ export function MapCanvas({
   // caught by an area or a route dot lying under it, exactly as a click meant
   // for a pin must not be.
   const anyClickMode =
-    dropMode || drawMode || pathMode || cameraMode || iconMode || rulerShape !== null;
+    dropMode ||
+    drawMode ||
+    squareMode ||
+    pathMode ||
+    cameraMode ||
+    iconMode ||
+    rulerShape !== null;
   const anyClickModeRef = useRef(anyClickMode);
   anyClickModeRef.current = anyClickMode;
   useEffect(() => {
@@ -1609,6 +1625,50 @@ export function MapCanvas({
     });
     return () => listener.remove();
   }, [iconMode, mapsStatus]);
+
+  // And for draw-a-square mode (DEV-381), with one thing the others lack: until
+  // the click, the square it will put down follows the pointer as an outline,
+  // at its real size on the ground — so where it lands, and how much of the
+  // junction 30 m takes in at this zoom, is seen before it is placed rather
+  // than after. The outline is a picture, not an area: it takes no clicks (the
+  // click that places the square passes straight through it to the map) and
+  // goes with the mode, placed or put away.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || mapsStatus !== "ready" || !squareMode) return;
+    const outline = new google.maps.Polygon({
+      map,
+      clickable: false,
+      visible: false,
+      strokeColor: POLYGON_STROKE,
+      strokeOpacity: 0.95,
+      strokeWeight: 2,
+      fillColor: POLYGON_FILL,
+      fillOpacity: 0.12,
+      zIndex: 5,
+    });
+    const at = (latLng: google.maps.LatLng) =>
+      squareRing({ lat: latLng.lat(), lon: latLng.lng() }).map((pt) => ({
+        lat: pt.lat,
+        lng: pt.lon,
+      }));
+    const listeners = [
+      map.addListener("click", (event: google.maps.MapMouseEvent) => {
+        if (event.latLng) squareAddRef.current(event.latLng.lat(), event.latLng.lng());
+      }),
+      map.addListener("mousemove", (event: google.maps.MapMouseEvent) => {
+        if (!event.latLng) return;
+        outline.setPaths(at(event.latLng));
+        outline.setVisible(true);
+      }),
+      // Off the map, nothing would be placed — so nothing is shown.
+      map.addListener("mouseout", () => outline.setVisible(false)),
+    ];
+    return () => {
+      listeners.forEach((listener) => listener.remove());
+      outline.setMap(null);
+    };
+  }, [squareMode, mapsStatus]);
 
   /**
    * How far to bias the camera so a focused pin lands clear of the drawer.
