@@ -720,6 +720,16 @@ function RouteCard({
           <span>
             {route.beginning.label} to {route.ending.label}
           </span>
+          {/* A fallback says it is one (DEV-382): the dashed line on the map
+              is not a road the router confirmed. */}
+          {route.straight && (
+            <span
+              className="route-card-straight"
+              title="Road routing was unavailable, so this line is drawn straight rather than along the roads. Drag an end dot to try the road route again."
+            >
+              Straight line – road route unavailable
+            </span>
+          )}
         </div>
         <button
           className="icon-btn icon-btn-danger"

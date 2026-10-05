@@ -727,6 +727,11 @@ class SavedRoute(CamelModel):
     beginning: SavedRouteEnd
     ending: SavedRouteEnd
     points: list[LatLon] = Field(default_factory=list)
+    # DEV-382: the router could not be had, so some or all of `points` is a
+    # straight line rather than a drive — the map draws it dashed and the
+    # route's card says so. False for a route that was driven, and for every
+    # row saved before a fallback was told apart from one.
+    straight: bool = False
     stops: list[SavedRouteStop] = Field(default_factory=list)
 
 

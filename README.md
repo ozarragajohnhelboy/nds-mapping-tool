@@ -333,6 +333,19 @@ Everything the macro did, same rules, same output:
   Rows missing either cross street are skipped, as are the trailing blank rows
   a spreadsheet export leaves behind. The columns may sit in any order, but the
   file must name them: nothing here is read positionally.
+- **Route lines and pins on the road (DEV-382):** a route's line keeps OSRM's
+  road to within 1 m (`routeLine.thinRouteLine`). It used to be thinned to
+  12 m and capped at 120 evenly spaced points, which ran it down the verge of
+  gentle curves once zoomed in, and over 1 km off on a long drive. The ATR
+  pin is placed along that line, so it stands on the road too. Every pushpin
+  is anchored at its needle (x 20, y 62 of the 64px artwork, Google Earth's
+  own hotSpot), not at the image's bottom centre, which had drawn the needle
+  12 px west of its point at every zoom. A route OSRM could not drive is
+  saved with `straight: true`, drawn dashed and labelled on its card as a
+  straight line, until dragging an end gets a road route. The route's end
+  dots stay on the junctions that were geocoded. OSRM draws OpenStreetMap's
+  roads, so where those disagree with Google's imagery a line can still sit
+  a few metres off.
 - **ATR pin colors in every region (DEV-357):** v3 had a red/green "speed
   requested" toggle in South Central only. Every ATR pin now has a Pin color
   of its own — red, green or purple — in every region. Ticking a study option
