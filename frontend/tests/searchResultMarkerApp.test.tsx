@@ -193,9 +193,24 @@ beforeAll(() => {
     dispatchEvent: () => false,
   })) as unknown as typeof window.matchMedia;
   Element.prototype.scrollIntoView ??= () => {};
+  // Knows one junction, for a search Enter sends past the suggestions; every
+  // other question — a dropped pin's address included — finds nothing.
   class Geocoder {
-    geocode(_request: unknown, done: (results: unknown[], status: string) => void): void {
-      done([], "ZERO_RESULTS");
+    geocode(request: { address?: string }, done: (results: unknown[], status: string) => void): void {
+      if (request.address === "Main St & Oak Ave, Raleigh, NC") {
+        done(
+          [
+            {
+              formatted_address: "Main St & Oak Ave, Raleigh, NC 27601, USA",
+              geometry: { location: { lat: () => 35.7801, lng: () => -78.6391 } },
+              types: ["intersection"],
+            },
+          ],
+          "OK",
+        );
+      } else {
+        done([], "ZERO_RESULTS");
+      }
     }
   }
   (globalThis as unknown as { google: unknown }).google = {
@@ -277,6 +292,76 @@ describe("picking a search result", () => {
 
     expect(searchMarker()).not.toBeInTheDocument();
     expect(searchBox()).toHaveValue("");
+  });
+});
+
+/** Type into the search box and press Enter, with no suggestion picked. */
+async function searchWithEnter(typed: string): Promise<void> {
+  const user = userEvent.setup();
+  await user.clear(searchBox());
+  await user.type(searchBox(), `${typed}{Enter}`);
+}
+
+describe("searching with Enter (DEV-394) — the same marker as a picked result", () => {
+  it("takes the top suggestion when none is highlighted", async () => {
+    await searchWithEnter("620 b");
+
+    const marker = await screen.findByLabelText("Search marker");
+    expect(marker).toHaveTextContent("620 Broadway");
+    expect(marker).toHaveAttribute("data-lat", "40.72");
+    expect(mapCounts()).toBe("pins 0 · areas 0 · paths 0 · cameras 0");
+    expect(undoButton()).toHaveAccessibleName("Nothing to undo");
+  });
+
+  it("marks typed coordinates exactly where they are", async () => {
+    await searchWithEnter("35.7796 -78.6382");
+
+    const marker = await screen.findByLabelText("Search marker");
+    expect(marker).toHaveTextContent("35.7796, -78.6382");
+    expect(marker).toHaveAttribute("data-lat", "35.7796");
+    expect(marker).toHaveAttribute("data-lon", "-78.6382");
+    expect(searchBox()).toHaveValue("35.7796, -78.6382");
+    expect(mapCounts()).toBe("pins 0 · areas 0 · paths 0 · cameras 0");
+    expect(undoButton()).toHaveAccessibleName("Nothing to undo");
+  });
+
+  it("marks the closest match for an intersection Places does not suggest", async () => {
+    await searchWithEnter("Main St & Oak Ave, Raleigh, NC");
+
+    const marker = await screen.findByLabelText("Search marker");
+    expect(marker).toHaveTextContent("Main St & Oak Ave");
+    expect(marker).toHaveAttribute("data-lat", "35.7801");
+    expect(marker).toHaveAttribute("data-lon", "-78.6391");
+    expect(mapCounts()).toBe("pins 0 · areas 0 · paths 0 · cameras 0");
+  });
+
+  it("replaces a picked result's marker — still only ever one", async () => {
+    await search("620 m", /620 Main Street/);
+    await screen.findByLabelText("Search marker");
+
+    await searchWithEnter("35.7796, -78.6382");
+
+    await waitFor(() => expect(searchMarker()).toHaveAttribute("data-lat", "35.7796"));
+    expect(screen.getAllByLabelText("Search marker")).toHaveLength(1);
+  });
+
+  it("goes like a picked result's once a pin is dropped, and the box empties", async () => {
+    await searchWithEnter("35.7796, -78.6382");
+    await screen.findByLabelText("Search marker");
+    await toggleTool(/Drop pin/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Click the map" }));
+
+    await waitFor(() => expect(searchMarker()).not.toBeInTheDocument());
+    expect(mapCounts()).toMatch(/^pins 1 /);
+    expect(searchBox()).toHaveValue("");
+  });
+
+  it("says when nothing is found, and marks nothing", async () => {
+    await searchWithEnter("qqqzzz");
+
+    expect(await screen.findByText("No match for 'qqqzzz'")).toBeInTheDocument();
+    expect(searchMarker()).not.toBeInTheDocument();
   });
 });
 
