@@ -245,6 +245,138 @@ describe("one framing per request", () => {
   });
 });
 
+describe("a request with a closest zoom of its own", () => {
+  it("is held to it — one area clicked in Places (DEV-398)", () => {
+    const map = fakeMap();
+    const { update } = setup({}, map);
+    settle();
+
+    // Two pins across a junction from each other: close enough that only the
+    // limit decides how close the camera comes.
+    const junction = [pin("a", 33.38, -84.8), pin("b", 33.3801, -84.8001)];
+    update({ request: { ...request(1, ["a", "b"]), maxZoom: 18 }, content: content(junction) });
+    expect(map.setZoom).toHaveBeenLastCalledWith(18);
+
+    update({ request: request(2, ["a", "b"]) });
+    expect(map.setZoom).toHaveBeenLastCalledWith(17);
+  });
+});
+
+/**
+ * A pin picked in Places flies there, and opens the details drawer in the
+ * same click — DEV-398. The flight used to start at once and be snapped back,
+ * halfway through its zoom, by the slide putting the old centre back. Now it
+ * waits for the slide, and takes the old centre's place at its end.
+ */
+describe("a camera move made as the drawer slides", () => {
+  it("is made at once when nothing is sliding", () => {
+    const map = fakeMap();
+    const { hook } = setup({}, map);
+    settle();
+    const move = vi.fn();
+
+    hook.result.current.whenSettled(move);
+
+    expect(move).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for the slide, and is made in place of the old centre going back", () => {
+    const map = fakeMap();
+    const { hook, update, onLayoutSettled } = setup({}, map);
+    settle();
+    map.setCenter.mockClear();
+    const order: string[] = [];
+    onLayoutSettled.mockImplementation(() => order.push("resized"));
+    const move = vi.fn(() => {
+      order.push("moved");
+    });
+
+    update({ layoutKey: "sidebar|drawer-open" });
+    hook.result.current.whenSettled(move);
+    act(() => vi.advanceTimersByTime(LAYOUT_SETTLE_MS - 1));
+    expect(move).not.toHaveBeenCalled();
+
+    act(() => vi.advanceTimersByTime(1));
+    // Against the size the map landed at, and nothing put back after it.
+    expect(order).toEqual(["resized", "moved"]);
+    expect(map.setCenter).not.toHaveBeenCalled();
+  });
+
+  it("is called off before it is made — another click came first", () => {
+    const map = fakeMap();
+    const { hook, update } = setup({}, map);
+    settle();
+    map.setCenter.mockClear();
+    const first = vi.fn();
+    const second = vi.fn();
+
+    update({ layoutKey: "sidebar|drawer-open" });
+    const callOff = hook.result.current.whenSettled(first);
+    callOff();
+    hook.result.current.whenSettled(second);
+    settle();
+
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts the old centre back as before when called off and nothing replaces it", () => {
+    const map = fakeMap();
+    const { hook, update } = setup({}, map);
+    settle();
+    map.setCenter.mockClear();
+
+    update({ layoutKey: "sidebar|drawer-open" });
+    hook.result.current.whenSettled(vi.fn())();
+    settle();
+
+    expect(map.setCenter).toHaveBeenCalledWith(BEFORE);
+  });
+
+  it("calls off a move already made through what it handed back", () => {
+    const map = fakeMap();
+    const { hook, update } = setup({}, map);
+    settle();
+    const stop = vi.fn();
+
+    update({ layoutKey: "sidebar|drawer-open" });
+    const callOff = hook.result.current.whenSettled(() => stop);
+    settle();
+    expect(stop).not.toHaveBeenCalled();
+
+    callOff();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives way to a request made after it", () => {
+    const map = fakeMap();
+    const { hook, update } = setup({}, map);
+    settle();
+    const move = vi.fn();
+
+    update({ layoutKey: "sidebar|drawer-open" });
+    hook.result.current.whenSettled(move);
+    update({ request: request(1), content: content(NEW) });
+    settle();
+
+    expect(move).not.toHaveBeenCalled();
+    expectFramed(map);
+  });
+
+  it("wins over a request made before it", () => {
+    const map = fakeMap();
+    const { hook, update } = setup({}, map);
+    settle();
+    const move = vi.fn();
+
+    update({ request: request(1), content: content(NEW), layoutKey: "sidebar|drawer-open" });
+    hook.result.current.whenSettled(move);
+    settle();
+
+    expect(move).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("isPending", () => {
   it("is true from the request until it is framed", () => {
     const map = fakeMap();

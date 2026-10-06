@@ -97,7 +97,7 @@ import { SQUARE_SIDE_M, squareRing } from "./squareTool";
 import { headerFileName, headerRegion, headerSettingsNote } from "./importHeader";
 import { withLocationDetails } from "./locationDetails";
 import { locationOption, routeOption, type LocationOption } from "./locationSelection";
-import type { FitRequest } from "./mapFraming";
+import { PIN_FOCUS_ZOOM, type FitRequest } from "./mapFraming";
 import {
   lookUpPlace,
   needsPlaceLookup,
@@ -3228,9 +3228,14 @@ export default function App() {
 
   // Frame these items on the map — once, when it is up and settled — and
   // nothing else that is on it. What an import calls once it has put something
-  // on the map (DEV-378), and a Places row's "Go to".
-  const frameItems = (itemIds: string[]) => {
-    setFitRequest((was) => ({ id: (was?.id ?? 0) + 1, itemIds }));
+  // on the map (DEV-378), and a Places row's click or "Go to" (DEV-398), which
+  // holds one item to `maxZoom`.
+  const frameItems = (itemIds: string[], maxZoom?: number) => {
+    setFitRequest((was) => ({
+      id: (was?.id ?? 0) + 1,
+      itemIds,
+      ...(maxZoom !== undefined ? { maxZoom } : {}),
+    }));
   };
 
   // A picked search result is somewhere to look, not something to keep
@@ -4330,6 +4335,10 @@ export default function App() {
    * newItemsGoTo), and the click that chose it is the natural way to choose
    * nothing again. An item's row is not toggled — the map's pick leads there,
    * and a second click on a pin's row is asking for its card again.
+   *
+   * The pick alone: it never moves the map, since a right-click picks a row
+   * too, on its way to the row's menu. Going there is focusPlaceRow's, which
+   * a click on the name calls next (DEV-398).
    */
   const pickPlaceRow = (node: LayerNode) => {
     const item = placeItemOfNode(node.id);
@@ -4373,21 +4382,57 @@ export default function App() {
   };
 
   /**
-   * "Go to" from a row's menu: fly the map to it. Earth puts this on a
-   * double-click; here the double-click renames, so the menu carries it.
+   * Bring one item into view — what a Places row's click and its "Go to" both
+   * do (DEV-398). Display only: the item, its filing and its visibility are
+   * left exactly as they were, and a hidden item is gone to without being
+   * shown.
    *
-   * A point gets the pan-and-pulse a card click gives it; anything with an
-   * extent — an area, a path, a route's line, a folder or a file of them —
-   * is framed instead, since a rooftop zoom onto one corner of a study area
-   * is not "there".
+   * A pin, a camera or an icon gets precisely what a click on its card in
+   * Location details gives it — the same pan, zoom and arrival pulse, by the
+   * same road (focusPin). Anything with an extent — an area, a path, a route's
+   * whole drive from one end to the other — is framed instead, since a rooftop
+   * zoom onto one corner of a study area is not "there": fitted inside what
+   * the panels leave of the map, with room round its edges, and never closer
+   * than a pin is shown, so a 30 m square or a short path does not fill the
+   * screen with a rooftop.
    */
-  const flyToPlaceRow = (node: LayerNode) => {
-    const item = placeItemOfNode(node.id);
-    if (item && (item.kind === "pins" || item.kind === "cameras" || item.kind === "icons")) {
+  const focusPlaceItem = (item: { kind: PlaceKind; id: string }) => {
+    if (item.kind === "pins" || item.kind === "cameras" || item.kind === "icons") {
       focusPin(item.id);
       return;
     }
-    // Everything under the row, whether it is one item or a folder of them.
+    frameItems([item.id], PIN_FOCUS_ZOOM);
+  };
+
+  /**
+   * A row's name clicked once in Places (DEV-398): after pickPlaceRow has
+   * picked it, show what it stands for on the map — the same click-to-focus
+   * a card in Location details has. A click on a row already picked goes
+   * there again, for whoever has panned away since.
+   *
+   * An item's row only. A folder, a file or a heading is a place for new work
+   * to go, and clicking one picks it and nothing more — "Go to" in its menu is
+   * still there to frame what is in it.
+   */
+  const focusPlaceRow = (node: LayerNode) => {
+    const item = placeItemOfNode(node.id);
+    if (item) focusPlaceItem(item);
+  };
+
+  /**
+   * "Go to" from a row's menu: fly the map to it. Earth puts this on a
+   * double-click; here the double-click renames, so the menu carries it.
+   *
+   * An item is gone to exactly as a click on its row goes there (see
+   * focusPlaceItem). A folder or a file is framed whole, everything in it.
+   */
+  const flyToPlaceRow = (node: LayerNode) => {
+    const item = placeItemOfNode(node.id);
+    if (item) {
+      focusPlaceItem(item);
+      return;
+    }
+    // Everything under the row, however deep.
     const ids = leafIds(node).flatMap((id) => placeItemOfNode(id)?.id ?? []);
     if (ids.length === 0) return;
     frameItems(ids);
@@ -5848,6 +5893,7 @@ export default function App() {
               onDelete={deletePlaceRow}
               selectedId={placesPick}
               onSelect={pickPlaceRow}
+              onFocus={focusPlaceRow}
               onActivate={flyToPlaceRow}
               onRename={renamePlaceRow}
               onNewFolder={createPlaceFolder}

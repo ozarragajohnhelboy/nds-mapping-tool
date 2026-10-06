@@ -23,6 +23,9 @@ interface Props {
   /** A row was clicked: pick it — on the map and in Location details, where
    *  the thing it stands for can be picked there. */
   onSelect: (node: LayerNode) => void;
+  /** A row's name was clicked once (DEV-398): after picking it, show it on
+   *  the map — see LayersPanel.onFocus for what does not count. */
+  onFocus: (node: LayerNode) => void;
   /** "Go to" was picked from a row's menu: fly the map to it. */
   onActivate: (node: LayerNode) => void;
   /** A row was renamed in place, from its menu — see LayersPanel.onRename for
@@ -48,9 +51,10 @@ interface Props {
  * obeying the same rules, which is what the two workspace panels are
  * supposed to look like. What this panel has that Layers does not is a row per
  * item, and the gestures such a row answers to: click it to pick the thing it
- * stands for, double-click to rename it where it stands, right-click to go
- * there, save it as a file of its own, rename it, make a folder in it or
- * delete it — or close it, when the row is an opened file.
+ * stands for and bring it into view on the map, the way a card click in
+ * Location details does (DEV-398), double-click to rename it where it stands,
+ * right-click to go there, save it as a file of its own, rename it, make a
+ * folder in it or delete it — or close it, when the row is an opened file.
  *
  * The rows are the file. Under each heading, folder and file the panel draws
  * the arrangement the export writes — see places.placesTree and
@@ -92,6 +96,7 @@ export function PlacesPanel({
   canDrop,
   selectedId,
   onSelect,
+  onFocus,
   onActivate,
   onRename,
   onNewFolder,
@@ -113,6 +118,7 @@ export function PlacesPanel({
       canDrop={canDrop}
       selectedId={selectedId}
       onSelect={onSelect}
+      onFocus={onFocus}
       onActivate={onActivate}
       onRename={onRename}
       onNewFolder={onNewFolder}

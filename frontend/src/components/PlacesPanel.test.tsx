@@ -65,6 +65,7 @@ function Harness({
   onDelete = () => {},
   onDropNode = () => {},
   onSelect = () => {},
+  onFocus = () => {},
   onActivate = () => {},
   onRename = () => {},
   onNewFolder = () => {},
@@ -79,6 +80,7 @@ function Harness({
   onDelete?: (node: LayerNode) => void;
   onDropNode?: (draggedId: string, targetId: string) => void;
   onSelect?: (node: LayerNode) => void;
+  onFocus?: (node: LayerNode) => void;
   onActivate?: (node: LayerNode) => void;
   onRename?: (node: LayerNode, name: string) => void;
   onNewFolder?: (node: LayerNode | null) => void;
@@ -107,6 +109,7 @@ function Harness({
       canDrop={(draggedId, targetId) => canFileRow(shelf, draggedId, targetId)}
       selectedId={selectedId}
       onSelect={onSelect}
+      onFocus={onFocus}
       onActivate={onActivate}
       onRename={onRename}
       onNewFolder={onNewFolder}
@@ -311,6 +314,154 @@ describe("item rows", () => {
     await user.click(screen.getByRole("checkbox", { name: "TMC-001" }));
     expect(onSelect).not.toHaveBeenCalled();
     expect(screen.getByRole("checkbox", { name: "TMC-001" })).not.toBeChecked();
+  });
+});
+
+/**
+ * Click to focus — DEV-398. A single click on a row's name picks it and then
+ * asks for it to be shown on the map; every other control on the row keeps to
+ * its own job and never asks. Which rows actually move the map, and how, is
+ * App's (see tests/placesFocusApp.test.tsx); these check the panel only
+ * reports the click that means it.
+ */
+describe("click to focus", () => {
+  const pinRowId = (a: ReturnType<typeof opened>) => placeItemId(inFile(a.file.id), "pins", a.pin.id);
+
+  it("asks for the row after picking it, from one click on its name", async () => {
+    const user = userEvent.setup();
+    const calls: string[] = [];
+    const a = opened("a.kmz", "id-a");
+    render(
+      <Harness
+        files={[a]}
+        onSelect={(node) => calls.push(`select ${node.id}`)}
+        onFocus={(node) => calls.push(`focus ${node.id}`)}
+      />,
+    );
+    await expand("TMC");
+    await user.click(pick("TMC-001"));
+    expect(calls).toEqual([`select ${pinRowId(a)}`, `focus ${pinRowId(a)}`]);
+  });
+
+  it("asks again when the picked row is clicked again", async () => {
+    const user = userEvent.setup();
+    const onFocus = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} selectedId={pinRowId(a)} onFocus={onFocus} />);
+    await expand("TMC");
+    await user.click(pick("TMC-001"));
+    await user.click(pick("TMC-001"));
+    expect(onFocus).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks from the keyboard too — Enter on the name", async () => {
+    const user = userEvent.setup();
+    const onFocus = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} onFocus={onFocus} />);
+    await expand("TMC");
+    pick("TMC-001").focus();
+    await user.keyboard("{Enter}");
+    expect(onFocus).toHaveBeenCalledWith(expect.objectContaining({ id: pinRowId(a) }));
+  });
+
+  it("never asks from the checkbox, which only shows and hides", async () => {
+    const user = userEvent.setup();
+    const onFocus = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onFocus={onFocus} />);
+    await expand("TMC");
+    await user.click(screen.getByRole("checkbox", { name: "TMC-001" }));
+    await user.click(screen.getByRole("checkbox", { name: "TMC-001" }));
+    expect(onFocus).not.toHaveBeenCalled();
+  });
+
+  it("leaves the checkbox as it was when the name is clicked", async () => {
+    const user = userEvent.setup();
+    render(<Harness files={[opened("a.kmz")]} />);
+    await expand("TMC");
+    await user.click(screen.getByRole("checkbox", { name: "TMC-001" }));
+    await user.click(pick("TMC-001"));
+    expect(screen.getByRole("checkbox", { name: "TMC-001" })).not.toBeChecked();
+  });
+
+  it("never asks from a folder's triangle", async () => {
+    const user = userEvent.setup();
+    const onFocus = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onFocus={onFocus} />);
+    await expand("TMC");
+    await user.click(screen.getByRole("button", { name: "Collapse TMC" }));
+    expect(onFocus).not.toHaveBeenCalled();
+  });
+
+  it("never asks from a right-click, even one that picks the row", () => {
+    const onSelect = vi.fn();
+    const onFocus = vi.fn();
+    const a = opened("a.kmz", "id-a");
+    render(<Harness files={[a]} onSelect={onSelect} onFocus={onFocus} />);
+    fireEvent.click(screen.getByRole("button", { name: "Expand TMC" }));
+    fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
+    expect(onSelect).toHaveBeenCalled();
+    expect(onFocus).not.toHaveBeenCalled();
+  });
+
+  it("never asks from the menu's Rename, nor from the Enter that keeps the name", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const onFocus = vi.fn();
+    const onRename = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onSelect={onSelect} onFocus={onFocus} onRename={onRename} />);
+    await expand("TMC");
+    fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
+    await user.click(screen.getByRole("menuitem", { name: "Rename" }));
+    await user.keyboard("Creek Rd{Enter}");
+    expect(onRename).toHaveBeenCalled();
+    // The Enter hands the focus back to the name and stops there: it does
+    // not go on to press the name, which would pick the row a second time.
+    expect(screen.getByRole("button", { name: "TMC-001" })).toHaveFocus();
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onFocus).not.toHaveBeenCalled();
+  });
+
+  it("leaves a picked folder picked after it is renamed with Enter", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    const site: PlaceFolder = {
+      id: "a",
+      name: "Site A",
+      home: "temporary",
+      parentId: null,
+      createdAt: 1,
+      items: [],
+    };
+    render(<Harness folders={[site]} selectedId={placeFolderId("a")} onSelect={onSelect} />);
+    fireEvent.contextMenu(pick("Site A"), { clientX: 40, clientY: 40 });
+    await user.click(screen.getByRole("menuitem", { name: "Rename" }));
+    await user.keyboard("Site B{Enter}");
+    // A second pick of the picked folder is how the app lets go of it.
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("never asks from the × or the menu's Delete", async () => {
+    const user = userEvent.setup();
+    const onFocus = vi.fn();
+    const onDelete = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onFocus={onFocus} onDelete={onDelete} />);
+    await expand("TMC");
+    await user.click(screen.getByRole("button", { name: "Delete TMC-001" }));
+    fireEvent.contextMenu(pick("TMC-001"), { clientX: 40, clientY: 40 });
+    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    expect(onDelete).toHaveBeenCalledTimes(2);
+    expect(onFocus).not.toHaveBeenCalled();
+  });
+
+  it("asks once for a double-click — its second click is on its way to renaming", async () => {
+    const user = userEvent.setup();
+    const onFocus = vi.fn();
+    render(<Harness files={[opened("a.kmz")]} onFocus={onFocus} />);
+    await expand("TMC");
+    await user.dblClick(pick("TMC-001"));
+    expect(onFocus).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("textbox", { name: "Rename TMC-001" })).toBeInTheDocument();
   });
 });
 
