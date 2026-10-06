@@ -3,7 +3,13 @@ import { basemapOverlays, basemapStyles, basemapType } from "../basemap";
 import type { LayerState } from "../layers";
 
 import { buildNames } from "../naming";
-import { coveredInsets, useMapFraming, type FitRequest, type FitViewport } from "../mapFraming";
+import {
+  coveredInsets,
+  PIN_FOCUS_ZOOM,
+  useMapFraming,
+  type FitRequest,
+  type FitViewport,
+} from "../mapFraming";
 import {
   distanceMetres,
   rulerVertices,
@@ -272,7 +278,8 @@ interface Props {
    */
   hiddenIds: ReadonlySet<string>;
   /**
-   * Frame what an upload just brought, or a Places row's "Go to": the client
+   * Frame what an upload just brought, or an area, path, route or folder
+   * clicked or gone to in Places (DEV-398): the client
    * ids to fit, under an id that is new for every request — uploading the same
    * file twice has to frame it twice, and a list of ids compared against the
    * previous one cannot tell the second upload from a re-render. Applied once,
@@ -291,9 +298,6 @@ interface Props {
 }
 
 const US_CENTER = { lat: 39.8283, lng: -98.5795 };
-// One Google Maps zoom level = 2x magnification, so 18 is roughly twice as
-// close as 17 — street level, close enough to read the kerb the pin sits on.
-const PIN_FOCUS_ZOOM = 18;
 
 // Every area — a TMC pin's own study-area square, one drawn by hand, one
 // uploaded — is drawn in the app's study-area accent, a softer take on the
@@ -2812,7 +2816,7 @@ export function MapCanvas({
 
   /**
    * Fly to what an upload has just put on the map (DEV-378), or to a Places
-   * row's "Go to".
+   * row clicked or gone to (DEV-398).
    *
    * Without this a file is drawn perfectly and left off-screen, which from
    * where the analyst is sitting is indistinguishable from an upload that did
@@ -3740,7 +3744,9 @@ export function MapCanvas({
       routeDotsRef.current.get(focusPinId)
     )?.getPosition();
     if (!position) return;
-    return flyTo(position);
+    // A pin picked in Places opens the drawer in the same click; the flight
+    // waits for the slide to end rather than being snapped back by it.
+    return framing.whenSettled(() => flyTo(position));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusPinId, focusPinSignal]);
 

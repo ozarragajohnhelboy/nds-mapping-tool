@@ -14,6 +14,7 @@ import {
   FIT_MARGIN,
   FIT_MAX_ZOOM,
   fitPoints,
+  PIN_FOCUS_ZOOM,
   type Camera,
   type FitContent,
   type FitViewport,
@@ -175,6 +176,47 @@ describe("cameraFor several locations", () => {
       expect(at.x).toBeGreaterThan(0);
       expect(at.x).toBeLessThan(viewport.width);
     }
+  });
+});
+
+/**
+ * One area, path or route clicked in Places — DEV-398. Framed whole, with the
+ * same room round it a group gets, but held to the zoom a pin's card click
+ * uses rather than the import's: a 30 m study square is shown the way its pin
+ * would be, not blown up to fill the screen, and a long route still pulls out.
+ */
+describe("cameraFor one item with a closest zoom of its own", () => {
+  const square = [near(-15, -15), near(15, -15), near(15, 15), near(-15, 15)];
+
+  it("stops a small area at the pin focus zoom, not past it", () => {
+    expect(cameraFor(square, VIEW, PIN_FOCUS_ZOOM)!.zoom).toBe(PIN_FOCUS_ZOOM);
+    expect(PIN_FOCUS_ZOOM).toBe(FIT_MAX_ZOOM + 1);
+  });
+
+  it("centres the small area in what is left of the map", () => {
+    const viewport = { ...VIEW, covered: { ...NONE, right: 300 } };
+    const camera = cameraFor(square, viewport, PIN_FOCUS_ZOOM)!;
+    const xs = square.map((point) => pixelOf(point, camera, viewport).x);
+    const middle = (Math.min(...xs) + Math.max(...xs)) / 2;
+    // The free strip less the margins, and its middle.
+    const left = FIT_MARGIN.left;
+    const right = viewport.width - 300 - FIT_MARGIN.right;
+    expect(middle).toBeCloseTo((left + right) / 2, 4);
+  });
+
+  it("still fits a long route whole, as far out as it needs", () => {
+    const route = [near(-4_000), near(0, 600), near(4_000)];
+    const camera = cameraFor(route, VIEW, PIN_FOCUS_ZOOM)!;
+    expect(camera.zoom).toBeLessThan(FIT_MAX_ZOOM);
+    for (const point of route) {
+      const at = pixelOf(point, camera, VIEW);
+      expect(at.x).toBeGreaterThanOrEqual(FIT_MARGIN.left - 0.5);
+      expect(at.x).toBeLessThanOrEqual(VIEW.width - FIT_MARGIN.right + 0.5);
+    }
+  });
+
+  it("leaves the import's limit alone when none is given", () => {
+    expect(cameraFor(square, VIEW)!.zoom).toBe(FIT_MAX_ZOOM);
   });
 });
 

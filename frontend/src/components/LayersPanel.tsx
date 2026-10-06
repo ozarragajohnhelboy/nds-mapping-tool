@@ -76,6 +76,13 @@ interface Props {
   /** A selectable row's name was clicked: pick the thing it stands for. A
    *  right-click picks it too, before its menu opens. */
   onSelect?: (node: LayerNode) => void;
+  /**
+   * A selectable row's name was clicked once — or Enter or Space pressed on
+   * it: bring what it stands for into view (DEV-398). Called after onSelect,
+   * and only for that gesture: a right-click picks the row without it, and so
+   * does the checkbox, the triangle, the ×, the menu and the rename field.
+   */
+  onFocus?: (node: LayerNode) => void;
   /** Go to a selectable row on the map: "Go to" from its menu, or a
    *  double-click on the name of a row that cannot be renamed. */
   onActivate?: (node: LayerNode) => void;
@@ -127,6 +134,7 @@ interface RowHandlers {
   onDelete: ((node: LayerNode) => void) | null;
   onDropNode: ((draggedId: string, targetId: string) => void) | null;
   onSelect: ((node: LayerNode) => void) | null;
+  onFocus: ((node: LayerNode) => void) | null;
   onActivate: ((node: LayerNode) => void) | null;
   onRename: ((node: LayerNode, name: string) => void) | null;
   onNewFolder: ((node: LayerNode | null) => void) | null;
@@ -346,6 +354,12 @@ function RenameField({
       onBlur={commit}
       onKeyDown={(event) => {
         if (event.key === "Enter") {
+          // Kept to the field. Committing hands the focus back to the row's
+          // name before the key is done with, and the browser would then
+          // press that button with the same Enter — picking the row again,
+          // letting go of a picked folder, and flying the map to an item
+          // (DEV-398) — for a key that only meant "keep this name".
+          event.preventDefault();
           commit();
         } else if (event.key === "Escape") {
           // Esc is also the app's "drop the pick" key. Stopping it here means
@@ -406,7 +420,8 @@ const LayerRow = memo(function LayerRowBody({
   // ever true on the row under the pointer, so the panel shows exactly one
   // place the file would land.
   const [over, setOver] = useState(false);
-  const { onDropNode, onRemove, onDelete, onSelect, onActivate, onRename, removeLabel } = handlers;
+  const { onDropNode, onRemove, onDelete, onSelect, onFocus, onActivate, onRename, removeLabel } =
+    handlers;
   const takesDrop = node.dropTarget === true && onDropNode !== null;
   // Not while its name is a field: a drag that starts inside a text box is
   // the browser's way of selecting text, and a row that picked itself up
@@ -599,10 +614,12 @@ const LayerRow = memo(function LayerRowBody({
               // The second click of a double-click is not a second pick: it
               // is on its way to the rename below, and a pick repeated on the
               // picked row lets go of it (see App.pickPlaceRow) — which is a
-              // click, not half of one.
+              // click, not half of one. Nor is it a second trip to the row on
+              // the map: the first click has already gone there.
               onClick={(event: MouseEvent) => {
                 if (event.detail > 1) return;
                 onSelect(node);
+                onFocus?.(node);
               }}
               // A double-click on the name opens it for renaming — the same
               // field the menu's Rename opens, reached the way a file's name
@@ -727,6 +744,7 @@ export function LayersPanel({
   onDropNode,
   selectedId = null,
   onSelect,
+  onFocus,
   onActivate,
   onRename,
   onNewFolder,
@@ -773,6 +791,7 @@ export function LayersPanel({
     onDelete,
     onDropNode,
     onSelect,
+    onFocus,
     onActivate,
     onRename,
     onNewFolder,

@@ -26,6 +26,13 @@ export interface FitRequest {
   id: number;
   /** Client ids of what to frame: pins, and whatever else the upload brought. */
   itemIds: readonly string[];
+  /**
+   * The closest the frame may come; FIT_MAX_ZOOM when left out. A single area,
+   * path or route clicked in Places (DEV-398) is held to PIN_FOCUS_ZOOM
+   * instead: a small one arrives exactly as close as a pin's card click
+   * brings a pin, and a long one still pulls out as far as it needs.
+   */
+  maxZoom?: number;
 }
 
 /** Everything a request can name, as the map holds it. */
@@ -64,6 +71,14 @@ export interface Camera {
   center: { lat: number; lng: number };
   zoom: number;
 }
+
+/**
+ * Where a card click in Location details takes a pin — and a Places row's
+ * click a pin, camera or icon (DEV-398). One Google Maps zoom level = 2x
+ * magnification, so 18 is roughly twice as close as 17 — street level, close
+ * enough to read the kerb the pin sits on.
+ */
+export const PIN_FOCUS_ZOOM = 18;
 
 /**
  * Street level: where a single imported location is shown, and the closest a
@@ -175,11 +190,15 @@ function roomyInsets(viewport: FitViewport, wanted: Insets): Insets {
  * no listener behind to move the map again later.
  *
  * One point (or several on the same spot) is centred in the part of the map
- * nothing covers, at street level. Several are fitted inside that part less
- * FIT_MARGIN, as close as they will go but never past street level. Null when
+ * nothing covers, at `maxZoom`. Several are fitted inside that part less
+ * FIT_MARGIN, as close as they will go but never past `maxZoom`. Null when
  * there is nothing to frame or the map has no size to frame it in yet.
  */
-export function cameraFor(points: readonly LatLon[], viewport: FitViewport): Camera | null {
+export function cameraFor(
+  points: readonly LatLon[],
+  viewport: FitViewport,
+  maxZoom: number = FIT_MAX_ZOOM,
+): Camera | null {
   if (points.length === 0 || !(viewport.width > 0) || !(viewport.height > 0)) return null;
   let west = Infinity;
   let east = -Infinity;
@@ -206,7 +225,7 @@ export function cameraFor(points: readonly LatLon[], viewport: FitViewport): Cam
           left: covered.left + FIT_MARGIN.left,
         },
   );
-  let zoom = FIT_MAX_ZOOM;
+  let zoom = maxZoom;
   const freeWidth = viewport.width - pad.left - pad.right;
   const freeHeight = viewport.height - pad.top - pad.bottom;
   if (east > west) zoom = Math.min(zoom, Math.log2(freeWidth / (TILE_PX * (east - west))));
@@ -242,6 +261,27 @@ export interface MapFramingOptions {
   onLayoutSettled?: (map: FramedMap) => void;
 }
 
+export interface MapFraming {
+  /** A request is waiting to be framed. */
+  isPending: () => boolean;
+  /**
+   * Make a camera move — a pin's fly-to — once the layout has stopped moving:
+   * at once when nothing is sliding, or else at the end of the slide, in place
+   * of the old centre going back (DEV-398).
+   *
+   * A pin picked in Places opens the details drawer, and the drawer's slide
+   * ends by putting back the centre the map had when it began — which, for a
+   * fly-to started in the same click, snapped the camera back to where it came
+   * from halfway through its zoom. A waiting move replaces any earlier one, and
+   * a fit request made after it replaces it too: the newest ask is the one
+   * the analyst is looking for.
+   *
+   * `move` may hand back what calls it off; what this returns calls the move
+   * off whether or not it has been made yet.
+   */
+  whenSettled: (move: () => (() => void) | void) => () => void;
+}
+
 /**
  * Apply fit requests to the map: each one once, as soon as the map is up, the
  * items are in, and the layout has stopped moving.
@@ -252,17 +292,23 @@ export interface MapFramingOptions {
  * slide began is put back — unless a request is waiting, in which case the
  * request is framed instead. That "unless" is the DEV-378 fix: putting the
  * old centre back after an import had framed its pins is what undid the
- * focus whenever the import was the thing that opened the drawer.
+ * focus whenever the import was the thing that opened the drawer. A camera
+ * move handed to `whenSettled` is the other "unless" (DEV-398).
  *
  * Call it after any effect that asks `isPending` — effects run in the order
  * they are declared, and those need to see a request that arrived in the same
- * render as still waiting.
+ * render as still waiting — and before any that calls `whenSettled`, for the
+ * same reason.
  */
-export function useMapFraming(options: MapFramingOptions): { isPending: () => boolean } {
+export function useMapFraming(options: MapFramingOptions): MapFraming {
   const latest = useRef(options);
   latest.current = options;
   const appliedRef = useRef<number | null>(null);
   const settlingRef = useRef(false);
+  // A camera move waiting out a slide — see whenSettled. Only ever the newest:
+  // a second click before the slide ends replaces the first.
+  const queuedMoveRef = useRef<(() => void) | null>(null);
+  const seenRequestRef = useRef(options.request);
 
   /** Frame the waiting request, if it can be framed now. True when it was. */
   const frame = (): boolean => {
@@ -277,7 +323,7 @@ export function useMapFraming(options: MapFramingOptions): { isPending: () => bo
       return false;
     }
     const viewport = measure();
-    const camera = viewport && cameraFor(points, viewport);
+    const camera = viewport && cameraFor(points, viewport, request.maxZoom);
     if (!camera) return false;
     appliedRef.current = request.id;
     map.setCenter(camera.center);
@@ -295,7 +341,11 @@ export function useMapFraming(options: MapFramingOptions): { isPending: () => bo
     const timer = window.setTimeout(() => {
       settlingRef.current = false;
       latest.current.onLayoutSettled?.(map);
-      if (!frame() && center) map.setCenter(center);
+      const framed = frame();
+      const move = queuedMoveRef.current;
+      queuedMoveRef.current = null;
+      if (move) move();
+      else if (!framed && center) map.setCenter(center);
     }, LAYOUT_SETTLE_MS);
     return () => {
       window.clearTimeout(timer);
@@ -306,6 +356,12 @@ export function useMapFraming(options: MapFramingOptions): { isPending: () => bo
 
   const { content } = options;
   useEffect(() => {
+    if (options.request !== seenRequestRef.current) {
+      seenRequestRef.current = options.request;
+      // Asked for after the move still waiting out the slide: the newer of
+      // the two is where the analyst wants to look.
+      queuedMoveRef.current = null;
+    }
     // Mid-slide the map is not the size it is about to be; the slide's end
     // frames it instead, against the size it lands at.
     if (settlingRef.current) return;
@@ -326,6 +382,18 @@ export function useMapFraming(options: MapFramingOptions): { isPending: () => bo
     isPending: () => {
       const { request } = latest.current;
       return request !== null && request.id !== appliedRef.current;
+    },
+    whenSettled: (move) => {
+      if (!settlingRef.current) return move() ?? (() => {});
+      let stop: (() => void) | void;
+      const run = () => {
+        stop = move();
+      };
+      queuedMoveRef.current = run;
+      return () => {
+        if (queuedMoveRef.current === run) queuedMoveRef.current = null;
+        stop?.();
+      };
     },
   };
 }
