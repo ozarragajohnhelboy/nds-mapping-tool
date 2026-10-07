@@ -10,13 +10,13 @@ import {
   EMPTY_SHELF,
   entriesUnder,
   exportScopes,
+  fileContents,
   fileIdFromNode,
   fileItemsInto,
   fileRowInto,
   movePlaceRow,
   folderContents,
   folderPlacement,
-  folderWithDescendants,
   hasTemporary,
   hiddenItemIds,
   isFileEmpty,
@@ -520,10 +520,10 @@ describe("moving a row", () => {
       expect(may(placeFileId("a.kmz"), placeFileId("kept"))).toBe(false);
     });
 
-    it("lets a folder land on a folder or a heading, never on a file", () => {
+    it("lets a folder land on a folder, a file or a heading", () => {
       expect(may(placeFolderId("m"), placeFolderId("f"))).toBe(true);
       expect(may(placeFolderId("f"), PLACE_ROOT.mine)).toBe(true);
-      expect(may(placeFolderId("f"), placeFileId("a.kmz"))).toBe(false);
+      expect(may(placeFolderId("f"), placeFileId("a.kmz"))).toBe(true);
     });
 
     it("never lets a folder into itself or into anything inside it", () => {
@@ -532,6 +532,21 @@ describe("moving a row", () => {
       expect(may(placeFolderId("f"), placeFolderId("c"))).toBe(false);
       // The other way round is fine: a folder can go up into its parent's parent.
       expect(may(placeFolderId("c"), placeFolderId("f"))).toBe(true);
+    });
+
+    it("never lets a file or a folder into a file or folder inside it", () => {
+      const nested = shelf({
+        files: [file("a.kmz", []), file("deep.kmz", [], { parentId: "in" })],
+        folders: [folder("Inside A", "in", { parentId: "a.kmz" }), folder("Site A", "f")],
+      });
+      const mayNested = (dragged: string, target: string) => canFileRow(nested, dragged, target);
+      // A file into the folder made inside it.
+      expect(mayNested(placeFileId("a.kmz"), placeFolderId("in"))).toBe(false);
+      // A folder into the file inside it.
+      expect(mayNested(placeFolderId("in"), placeFileId("deep.kmz"))).toBe(false);
+      // Out of the file and back in again is fine.
+      expect(mayNested(placeFolderId("in"), placeFolderId("f"))).toBe(true);
+      expect(mayNested(placeFolderId("f"), placeFileId("a.kmz"))).toBe(true);
     });
 
     it("lets nothing be dropped on a row it does not know", () => {
@@ -596,6 +611,14 @@ describe("moving a row", () => {
       expect(next.files[1]).toBe(files[1]);
       expect(fileRowInto(filed, placeFileId("a.kmz"), PLACE_ROOT.temporary)).toBe(filed);
     });
+
+    it("takes the folders made inside it along when it changes heading", () => {
+      const inside = folder("Inside A", "in", { parentId: "a.kmz", items: [inF.id] });
+      const next = fileRowInto(shelf({ files, folders: [inside] }), placeFileId("a.kmz"), PLACE_ROOT.mine);
+      expect(next.files[0]).toMatchObject({ home: "mine", parentId: null });
+      expect(next.folders[0]).toMatchObject({ home: "mine", parentId: "a.kmz" });
+      expect(itemHome(next, inF.id)).toBe("mine");
+    });
   });
 
   describe("a folder", () => {
@@ -615,6 +638,23 @@ describe("moving a row", () => {
     it("goes up to the top of a heading", () => {
       const next = fileRowInto(filed, placeFolderId("c"), PLACE_ROOT.temporary);
       expect(next.folders.find((f) => f.id === "c")).toMatchObject({ parentId: null, home: "temporary" });
+    });
+
+    it("goes into a file, taking that file's heading", () => {
+      const next = fileRowInto(filed, placeFolderId("m"), placeFileId("a.kmz"));
+      expect(next.folders.find((f) => f.id === "m")).toMatchObject({ parentId: "a.kmz", home: "temporary" });
+    });
+
+    it("leaves the folder of the arrangement it was made in, dropped on its own file or anywhere else", () => {
+      const inTmc = folder("In TMC", "t", { parentId: "a.kmz", within: { role: "type", path: ["TMC"] } });
+      const made = shelf({ files, folders: [inTmc] });
+      const out = fileRowInto(made, placeFolderId("t"), placeFileId("a.kmz"));
+      expect(out.folders[0]).toEqual({ ...folder("In TMC", "t"), parentId: "a.kmz" });
+      expect(fileRowInto(made, placeFolderId("t"), PLACE_ROOT.mine).folders[0].within).toBeUndefined();
+      // Put back inside it — how a dragged TMC takes it along — and nothing to do once it is there.
+      const back = fileRowInto(out, placeFolderId("t"), placeFileId("a.kmz"), { role: "type", path: ["TMC"] });
+      expect(back.folders[0]).toEqual(inTmc);
+      expect(fileRowInto(made, placeFolderId("t"), placeFileId("a.kmz"), { role: "type", path: ["TMC"] })).toBe(made);
     });
 
     it("refuses itself and its own contents, and hands back the same shelf", () => {
@@ -758,6 +798,22 @@ describe("what the export writes — Earth's Save Place As", () => {
     expect(names(scopeContents(placeFileId("kept"), filed, contents))).toEqual(["Kept"]);
   });
 
+  it("gives a file what is filed in the folders made inside it too, and offers those folders", () => {
+    const inner = pin("Inner");
+    const inside = shelf({
+      files,
+      folders: [...folders, folder("Inside", "in", { home: "mine", parentId: "kept", items: [inner.id] })],
+    });
+    const all = doc({ pins: [kept, inner, loose] });
+    expect(names(scopeContents(placeFileId("kept"), inside, all))).toEqual(["Inner", "Kept"]);
+    expect(names(scopeContents(placeFolderId("in"), inside, all))).toEqual(["Inner"]);
+    expect(exportScopes(inside, all).map((scope) => scope.label)).toEqual([
+      "My Places",
+      "kept.kmz",
+      "Inside",
+    ]);
+  });
+
   it("gives a folder what is filed in it, its folders and the files inside them", () => {
     const deep = pin("Deep");
     const inside = shelf({
@@ -863,6 +919,59 @@ describe("folders of the analyst's own", () => {
     expect(rootNamed(tree, PLACE_ROOT.mine).children).toEqual([]);
   });
 
+  it("draws a folder made inside a file under that file, after what the file brought", () => {
+    const [p, q] = [pin(), pin()];
+    const tree = rows(
+      [folder("Inside", "in", { parentId: "client.kmz", items: [q.id] })],
+      [file("client.kmz", [p.id]), file("other.kmz", [])],
+      doc({ pins: [p, q] }),
+    );
+    const temporary = rootNamed(tree, PLACE_ROOT.temporary);
+    // Inside the file, not beside it under Temporary Places.
+    expect(labels(temporary.children)).toEqual(["client.kmz", "other.kmz"]);
+    const client = temporary.children![0];
+    expect(labels(client.children)).toEqual(["TMC", "Inside"]);
+    expect(client.children![1].id).toBe(placeFolderId("in"));
+    expect(client.children![1].children![0].children![0].id).toBe(placeItemId(inFolder("in"), "pins", q.id));
+    // The file's count says how much is under it, the folder's pin included.
+    expect(client.count).toBe(2);
+  });
+
+  it("draws a folder made inside a file's TMC inside that TMC, after its pins — and in the file once TMC has gone", () => {
+    const [p, q] = [pin(), pin()];
+    const inTmc = folder("Inside TMC", "in", {
+      parentId: "client.kmz",
+      within: { role: "type", path: ["TMC"] },
+      items: [q.id],
+    });
+    const inPolygons = folder("Inside Polygons", "ip", {
+      parentId: "client.kmz",
+      within: { role: "trailing", path: ["Polygons"] },
+    });
+    const client = (pins: PlaceDoc["pins"]) =>
+      rootNamed(
+        rows([inTmc, inPolygons], [file("client.kmz", pins.map((x) => x.id))], doc({ pins: [...pins, q] })),
+        PLACE_ROOT.temporary,
+      ).children![0];
+
+    const tmc = client([p]).children![0];
+    expect(tmc.id).toBe(typeFolder(inFile("client.kmz"), "TMC"));
+    expect(tmc.children!.map((row) => row.id)).toEqual([
+      placeItemId(inFile("client.kmz"), "pins", p.id),
+      placeFolderId("in"),
+    ]);
+    // What is filed in it is drawn inside it, arranged as anywhere else.
+    expect(tmc.children![1].children![0].children![0].id).toBe(placeItemId(inFolder("in"), "pins", q.id));
+    // Its pins count towards TMC's, as they are written inside it.
+    expect(tmc.count).toBe(2);
+    // No Polygons folder in this file to hold the other: it stands in the
+    // file with its folders, rather than out of sight.
+    expect(labels(client([p]).children)).toEqual(["TMC", "Inside Polygons"]);
+
+    // Nothing of the file's own in TMC any more: the folder stands in the file.
+    expect(labels(client([]).children)).toEqual(["Inside TMC", "Inside Polygons"]);
+  });
+
   it("puts a file or folder whose parent has gone at the top of its heading, not out of sight", () => {
     const tree = rows([folder("Orphan", "o", { parentId: "gone" })], [file("a.kmz", [], { parentId: "gone" })]);
     expect(labels(rootNamed(tree, PLACE_ROOT.temporary).children)).toEqual(["a.kmz", "Orphan"]);
@@ -893,9 +1002,9 @@ describe("folders of the analyst's own", () => {
   describe("where a new folder goes", () => {
     const p = pin();
     const folders = [folder("Site A", "a"), folder("North", "n", { parentId: "a" })];
-    const files = [file("client.kmz", [p.id])];
+    const files = [file("client.kmz", [p.id]), file("second.kmz", [], { home: "mine" })];
     const tree = rows(folders, files, doc({ pins: [p, pin()] }));
-    const placed = (id: string | null) => folderPlacement(tree, folders, id);
+    const placed = (id: string | null) => folderPlacement(tree, shelf({ files, folders }), id);
 
     it("goes to the top of Temporary Places when nothing is picked", () => {
       expect(placed(null)).toEqual({ home: "temporary", parentId: null });
@@ -911,10 +1020,32 @@ describe("folders of the analyst's own", () => {
       expect(placed(placeFolderId("n"))).toEqual({ home: "temporary", parentId: "n" });
     });
 
-    it("goes beside a picked item, file or folder of the arrangement — into whatever stands over it", () => {
-      expect(placed(placeItemId(inFile("client.kmz"), "pins", p.id))).toEqual({ home: "temporary", parentId: null });
-      expect(placed(placeFileId("client.kmz"))).toEqual({ home: "temporary", parentId: null });
-      expect(placed(typeFolder(MINE, "TMC"))).toEqual({ home: "mine", parentId: null });
+    it("goes into a picked file — inside it, not beside it under its heading", () => {
+      expect(placed(placeFileId("client.kmz"))).toEqual({ home: "temporary", parentId: "client.kmz" });
+      expect(placed(placeFileId("second.kmz"))).toEqual({ home: "mine", parentId: "second.kmz" });
+    });
+
+    it("goes inside a picked folder of the arrangement — a file's TMC, My Places' TMC — in the container that makes it", () => {
+      const tmc = { role: "type", path: ["TMC"] };
+      expect(placed(typeFolder(inFile("client.kmz"), "TMC"))).toEqual({
+        home: "temporary",
+        parentId: "client.kmz",
+        within: tmc,
+      });
+      expect(placed(typeFolder(MINE, "TMC"))).toEqual({ home: "mine", parentId: null, within: tmc });
+      expect(placed(trailing(inFolder("a"), "Polygons"))).toEqual({
+        home: "temporary",
+        parentId: "a",
+        within: { role: "trailing", path: ["Polygons"] },
+      });
+    });
+
+    it("goes beside a picked item — in the folder of the arrangement it sits in", () => {
+      expect(placed(placeItemId(inFile("client.kmz"), "pins", p.id))).toEqual({
+        home: "temporary",
+        parentId: "client.kmz",
+        within: { role: "type", path: ["TMC"] },
+      });
     });
 
     it("falls back to Temporary Places for a row the tree no longer has", () => {
@@ -923,15 +1054,42 @@ describe("folders of the analyst's own", () => {
   });
 
   it("takes a folder's folders with it when it goes", () => {
-    const folders = [
-      folder("Site A", "a"),
-      folder("North", "n", { parentId: "a" }),
-      folder("Corner", "c", { parentId: "n" }),
-      folder("Other", "o"),
-    ];
-    expect(folderWithDescendants(folders, "a")).toEqual(new Set(["a", "n", "c"]));
-    expect(folderWithDescendants(folders, "n")).toEqual(new Set(["n", "c"]));
-    expect(folderWithDescendants(folders, "o")).toEqual(new Set(["o"]));
+    const filed = shelf({
+      folders: [
+        folder("Site A", "a"),
+        folder("North", "n", { parentId: "a" }),
+        folder("Corner", "c", { parentId: "n" }),
+        folder("Other", "o"),
+      ],
+    });
+    expect(folderContents(filed, "a").folders).toEqual(new Set(["a", "n", "c"]));
+    expect(folderContents(filed, "n").folders).toEqual(new Set(["n", "c"]));
+    expect(folderContents(filed, "o").folders).toEqual(new Set(["o"]));
+  });
+
+  it("knows everything a file holds — what it brought, the folders made in it, and what is in those", () => {
+    const filed = shelf({
+      folders: [
+        folder("Inside", "in", { parentId: "client.kmz", items: ["p2"] }),
+        folder("Deeper", "d", { parentId: "in", items: ["p3"] }),
+        folder("Elsewhere", "e", { items: ["p9"] }),
+      ],
+      files: [
+        file("client.kmz", ["p1"]),
+        file("nested.kmz", ["p4"], { parentId: "d" }),
+        file("other.kmz", ["p8"]),
+      ],
+    });
+    expect(fileContents(filed, "client.kmz")).toEqual({
+      folders: new Set(["in", "d"]),
+      files: new Set(["client.kmz", "nested.kmz"]),
+      items: new Set(["p1", "p2", "p3", "p4"]),
+    });
+    expect(fileContents(filed, "other.kmz")).toEqual({
+      folders: new Set(),
+      files: new Set(["other.kmz"]),
+      items: new Set(["p8"]),
+    });
   });
 
   it("knows everything a folder holds — its folders, their files, and what is filed in any of them", () => {
@@ -950,9 +1108,13 @@ describe("folders of the analyst's own", () => {
     });
   });
 
-  it("lists what sits directly inside a container, and nothing inside a file", () => {
+  it("lists what sits directly inside a container — inside a file, only its folders", () => {
     const filed = shelf({
-      folders: [folder("Site A", "a"), folder("North", "n", { parentId: "a", createdAt: 3 })],
+      folders: [
+        folder("Site A", "a"),
+        folder("North", "n", { parentId: "a", createdAt: 3 }),
+        folder("Made in in.kmz", "m", { parentId: "in.kmz" }),
+      ],
       files: [file("in.kmz", [], { parentId: "a", openedAt: 2 }), file("top.kmz", [])],
     });
     expect(entriesUnder(filed, inFolder("a")).map((e) => (e.type === "file" ? e.file.name : e.folder.name))).toEqual([
@@ -964,6 +1126,9 @@ describe("folders of the analyst's own", () => {
       "Site A",
     ]);
     expect(entriesUnder(filed, inFile("top.kmz"))).toEqual([]);
+    expect(entriesUnder(filed, inFile("in.kmz")).map((e) => (e.type === "file" ? e.file.name : e.folder.name))).toEqual([
+      "Made in in.kmz",
+    ]);
   });
 });
 
@@ -999,9 +1164,12 @@ describe("where new work lands", () => {
     expect(lands(placeFolderId("k"))).toEqual(inFolder("k"));
   });
 
-  it("goes into a picked file — unlike a new folder, which a file cannot hold", () => {
+  it("goes into a picked file — as a new folder does", () => {
     expect(lands(placeFileId("client.kmz"))).toEqual(inFile("client.kmz"));
-    expect(folderPlacement(rows, folders, placeFileId("client.kmz"))).toEqual({ home: "temporary", parentId: null });
+    expect(folderPlacement(rows, filed, placeFileId("client.kmz"))).toEqual({
+      home: "temporary",
+      parentId: "client.kmz",
+    });
   });
 
   it("goes beside a picked item or folder of the arrangement — into the file, folder or heading it sits in", () => {
@@ -1308,6 +1476,19 @@ describe("remembering Temporary Places in this browser", () => {
     expect(loadTemporary().folders).toEqual([site, north]);
   });
 
+  it("brings back a folder made inside a file and one made inside the file's ATR, and drops an unreadable ATR", () => {
+    const client = file("client.kmz", []);
+    const inFileItself = folder("In the file", "f", { parentId: "client.kmz" });
+    const inAtr = folder("In ATR", "a", { parentId: "client.kmz", within: { role: "type", path: ["ATR"] } });
+    const garbled = folder("Garbled", "g", {
+      parentId: "client.kmz",
+      within: { role: "pins", path: [] } as unknown as PlaceFolder["within"],
+    });
+    saveTemporary(shelf({ files: [client], folders: [inFileItself, inAtr, garbled] }), EMPTY_PLACE_DOC, {});
+
+    expect(loadTemporary().folders).toEqual([inFileItself, inAtr, folder("Garbled", "g", { parentId: "client.kmz" })]);
+  });
+
   it("brings back what is filed in a folder, and a file dragged into one", () => {
     const p = pin();
     const site = folder("Site A", "a", { items: [p.id] });
@@ -1579,6 +1760,36 @@ describe("manual moves override the displayed arrangement", () => {
     expect(moved?.count).toBe(4);
     expect(moved?.children?.[0].children).toHaveLength(3);
     expect(scopeContents(placeFileId("destination.csv"), next, next).cameras).toEqual(next.cameras);
+  });
+
+  it("moves ATR with the folder the analyst made inside it, still inside it", () => {
+    const initial = setup();
+    const extra = { ...newPin(3, 4, "Filed", "ylw"), type: "ATR" as const };
+    const before = {
+      ...initial,
+      pins: [...initial.pins, extra],
+      files: [file("test coordinates.csv", [initial.pins[0].id]), file("destination.csv", [], { home: "mine" })],
+      folders: [
+        folder("In ATR", "in", {
+          parentId: "test coordinates.csv",
+          within: { role: "type", path: ["ATR"] },
+          items: [extra.id],
+        }),
+      ],
+    };
+    const source = typeFolder(inFile("test coordinates.csv"), "ATR");
+    expect(findNode(rows(before), source)?.children?.at(-1)?.id).toBe(placeFolderId("in"));
+
+    const next = movePlaceRow(before, rows(before), source, placeFileId("destination.csv"));
+
+    expect(next.folders[0]).toMatchObject({
+      parentId: "destination.csv",
+      home: "mine",
+      within: { role: "type", path: ["ATR"] },
+      items: [extra.id],
+    });
+    const moved = findNode(rows(next), typeFolder(inFile("destination.csv"), "ATR"));
+    expect(moved?.children?.at(-1)?.id).toBe(placeFolderId("in"));
   });
 
   it("moves an entire file with automatically attached items when crossing headings", () => {

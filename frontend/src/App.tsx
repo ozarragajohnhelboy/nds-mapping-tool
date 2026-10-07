@@ -173,6 +173,7 @@ import {
   describeFile,
   exportOrder,
   exportScopes,
+  fileContents,
   fileIdFromNode,
   fileItemsInto,
   movePlaceRow,
@@ -209,7 +210,7 @@ import {
   scopeContents,
   studyFolderOfNode,
 } from "./places";
-import type { PlaceContainer, PlaceDoc, PlaceFile, PlaceFolder, PlaceKind } from "./places";
+import type { ContainerContents, PlaceContainer, PlaceDoc, PlaceFile, PlaceFolder, PlaceKind } from "./places";
 import { flatDistance } from "./geometry";
 import { ConfirmDialog, type ConfirmState } from "./components/ConfirmDialog";
 import { DirectionsPanel } from "./components/DirectionsPanel";
@@ -806,6 +807,20 @@ export function withoutItems(doc: MapDoc, ids: ReadonlySet<string>): MapDoc {
     }));
   }
   return next;
+}
+
+/**
+ * The document without these files and folders and everything filed in them
+ * (see places.containerContents) — what deleting a folder, closing a file, or
+ * deleting one of the arrangement's folders with the analyst's own inside it
+ * all come to. The items go the way withoutItems takes them.
+ */
+function withoutContents(doc: MapDoc, going: ContainerContents): MapDoc {
+  const emptied = withoutItems(doc, going.items);
+  return withFolders(
+    withFiles(emptied, emptied.files.filter((entry) => !going.files.has(entry.id))),
+    emptied.folders.filter((entry) => !going.folders.has(entry.id)),
+  );
 }
 
 /**
@@ -4487,7 +4502,26 @@ export default function App() {
    * nothing in it is no row at all.
    */
   const deleteArrangedRow = (node: LayerNode) => {
-    const ids = new Set(leafIds(node).flatMap((id) => placeItemOfNode(id)?.id ?? []));
+    // The analyst's own folders made inside it go too, with everything in
+    // them, as they would with any folder they were in.
+    const going: ContainerContents = { folders: new Set(), files: new Set(), items: new Set() };
+    const takeFolders = (row: LayerNode) => {
+      const folderId = placeFolderOfNode(row.id);
+      if (!folderId) {
+        row.children?.forEach(takeFolders);
+        return;
+      }
+      const inside = folderContents(doc, folderId);
+      inside.folders.forEach((id) => going.folders.add(id));
+      inside.files.forEach((id) => going.files.add(id));
+      inside.items.forEach((id) => going.items.add(id));
+    };
+    node.children?.forEach(takeFolders);
+    leafIds(node).forEach((id) => {
+      const item = placeItemOfNode(id);
+      if (item) going.items.add(item.id);
+    });
+    const ids = going.items;
     // Named by what it holds — "2 pins, 1 area" — the way the scope picker
     // names a folder, and by the container it is under.
     const held: PlaceDoc = {
@@ -4498,7 +4532,11 @@ export default function App() {
       icons: icons.filter((item) => ids.has(item.id)),
       routes: routes.filter((item) => ids.has(item.id)),
     };
-    const what = describeContents(held) || "nothing";
+    const folderCount = going.folders.size;
+    const what =
+      [describeContents(held), folderCount > 0 ? `${folderCount} folder${folderCount === 1 ? "" : "s"}` : ""]
+        .filter((part) => part !== "")
+        .join(", ") || "nothing";
     // The nearest container over the row, skipping the arrangement's own
     // folders — "study.kmz", not "Points".
     const over = ancestorsOf(placesRows, node.id)
@@ -4507,10 +4545,11 @@ export default function App() {
     const where = over ? (containerOfRow(over.id)?.type === "heading" ? over.label : `“${over.label}”`) : "the map";
     const isRoutes = placeGroupOfNode(node.id)?.kind === "routes";
     const apply = () => {
-      commitPins(`deleting ${what} from ${over?.label ?? "the map"}`, (d) => withoutItems(d, ids));
+      commitPins(`deleting ${what} from ${over?.label ?? "the map"}`, (d) => withoutContents(d, going));
+      forgetContentsKeys(going);
       toast("info", `Deleted ${what} from ${where}.`);
     };
-    if (ids.size === 0) {
+    if (ids.size === 0 && folderCount === 0) {
       apply();
       return;
     }
@@ -4523,6 +4562,22 @@ export default function App() {
       danger: true,
       onConfirm: apply,
     });
+  };
+
+  /** The checkboxes of files and folders that have gone, forgotten with them,
+   *  so nothing is left behind to be restored against rows that no longer
+   *  exist. */
+  const forgetContentsKeys = (going: ContainerContents) => {
+    if (going.folders.size === 0 && going.files.size === 0) return;
+    setPlaceVis((was) =>
+      Object.fromEntries(
+        Object.entries(was).filter(
+          ([key]) =>
+            ![...going.folders].some((id) => isFolderKeyOf(id, key)) &&
+            ![...going.files].some((id) => isPlaceKeyOf(id, key)),
+        ),
+      ),
+    );
   };
 
   /**
@@ -4552,23 +4607,8 @@ export default function App() {
       going.folders.size > 1 ? `${going.folders.size - 1} folder${going.folders.size === 2 ? "" : "s"}` : "",
     ].filter((part) => part !== "");
     const apply = () => {
-      commitPins(`deleting ${folder.name}`, (d) => {
-        const emptied = withoutItems(d, going.items);
-        return {
-          ...emptied,
-          files: emptied.files.filter((entry) => !going.files.has(entry.id)),
-          folders: emptied.folders.filter((entry) => !going.folders.has(entry.id)),
-        };
-      });
-      setPlaceVis((was) =>
-        Object.fromEntries(
-          Object.entries(was).filter(
-            ([key]) =>
-              ![...going.folders].some((id) => isFolderKeyOf(id, key)) &&
-              ![...going.files].some((id) => isPlaceKeyOf(id, key)),
-          ),
-        ),
-      );
+      commitPins(`deleting ${folder.name}`, (d) => withoutContents(d, going));
+      forgetContentsKeys(going);
     };
     if (counts.length === 0) {
       apply();
@@ -4620,16 +4660,18 @@ export default function App() {
    * the panel's empty space, or a row's menu.
    *
    * Made where Earth would make it (see places.folderPlacement): inside the
-   * row it was asked for on, else inside the picked row, else at the top of
-   * Temporary Places. It arrives as "Untitled Folder" with its name open for
-   * typing, picked, and with everything over it unrolled so it is on screen
-   * — the row's own scroll-into-view does the rest. The step it records is
+   * row it was asked for on — a folder, a heading, an opened file, or one of
+   * the arrangement's folders such as a file's ATR — else inside the picked
+   * row, else at the top of Temporary Places. It arrives as
+   * "Untitled Folder" with its name open for typing, picked, and with
+   * everything over it unrolled so it is on screen — the row's own
+   * scroll-into-view does the rest. The step it records is
    * "adding a folder", and the name typed straight after folds into it (see
    * renamePlaceRow), so one undo takes the named folder away as Earth's one
    * dialog would have made it.
    */
   const createPlaceFolder = (node: LayerNode | null) => {
-    const { home, parentId } = folderPlacement(placesRows, doc.folders, node?.id ?? placesPick);
+    const { home, parentId, within } = folderPlacement(placesRows, doc, node?.id ?? placesPick);
     // Built out here rather than inside the commit, which has to stay pure to
     // be replayable — the id comes from a random uuid, and the clock moves.
     const folder: PlaceFolder = {
@@ -4637,6 +4679,7 @@ export default function App() {
       name: NEW_FOLDER_NAME,
       home,
       parentId,
+      ...(within ? { within } : {}),
       createdAt: Date.now(),
       items: [],
     };
@@ -4745,12 +4788,22 @@ export default function App() {
    * contents really are being deleted and somebody will drop the wrong one:
    * one step, taking the row and its contents together, so undo puts the
    * folder back with everything in it rather than scattering the contents as
-   * loose work.
+   * loose work. The folders made inside the file go with it, and whatever is
+   * in them, as everything inside a deleted folder does.
    */
   const closePlaceFile = (node: LayerNode) => {
     const file = placeFiles.find((entry) => placeFileId(entry.id) === node.id);
     if (!file) return;
-    const held = describeFile(placeDoc, file);
+    const going = fileContents(doc, file.id);
+    const folderCount = going.folders.size;
+    const fileCount = going.files.size - 1;
+    const held = [
+      describeFile(placeDoc, { ...file, items: [...going.items] }),
+      folderCount > 0 ? `${folderCount} folder${folderCount === 1 ? "" : "s"}` : "",
+      fileCount > 0 ? `${fileCount} file${fileCount === 1 ? "" : "s"}` : "",
+    ]
+      .filter((part) => part !== "")
+      .join(" and ");
     setConfirm({
       title: "Close this file?",
       message:
@@ -4760,17 +4813,11 @@ export default function App() {
       confirmLabel: "Close file",
       danger: true,
       onConfirm: () => {
-        const going = new Set(file.items);
-        commitPins(`closing ${file.name}`, (d) =>
-          withFiles(withoutItems(d, going), d.files.filter((entry) => entry.id !== file.id)),
-        );
-        // Its checkboxes go with it, so a closed file leaves nothing of itself
-        // behind to be restored against a row that no longer exists.
-        setPlaceVis((was) =>
-          Object.fromEntries(
-            Object.entries(was).filter(([key]) => !isPlaceKeyOf(file.id, key)),
-          ),
-        );
+        commitPins(`closing ${file.name}`, (d) => withoutContents(d, going));
+        // Its checkboxes go with it, and those of everything inside it, so a
+        // closed file leaves nothing of itself behind to be restored against
+        // a row that no longer exists.
+        forgetContentsKeys(going);
         toast("info", `Closed ${file.name}.`);
       },
     });
@@ -5282,14 +5329,17 @@ export default function App() {
     const nodes: ExportNode[] = [];
     if (scope) {
       // Parent before child, in the order the panel lists them, so the file's
-      // folders come out in the panel's order.
+      // folders come out in the panel's order — one made inside the parent's
+      // ATR or Polygons saying so, for the file to write it in there too.
       const walk = (container: PlaceContainer, parent: string) => {
         for (const entry of entriesUnder(doc, container)) {
           const key = entry.type === "file" ? entry.file.id : entry.folder.id;
+          const within = entry.type === "folder" ? entry.folder.within : null;
           nodes.push({
             key,
             name: entry.type === "file" ? entry.file.name : entry.folder.name,
             parent,
+            ...(within ? { within } : {}),
           });
           walk(entry.type === "file" ? { type: "file", id: key } : { type: "folder", id: key }, key);
         }

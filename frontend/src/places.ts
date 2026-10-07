@@ -87,17 +87,24 @@
  * another folder, in the order it was made: a new one joins the bottom of
  * whatever it was made in, the way a new file joins the bottom of its heading,
  * so files and folders under a heading interleave by when each arrived. Where
- * a new folder goes is Earth's rule too — inside the folder or heading that
- * is picked, or in the folder standing over a picked item — see
- * `folderPlacement`. A folder persists with the heading it sits under, like a
- * file: My Places' go to the server, Temporary Places' to this browser.
+ * a new folder goes is Earth's rule too — inside the folder, file or heading
+ * that is picked, or in the one standing over a picked item — see
+ * `folderPlacement`. A file can hold folders as well as items, the way an
+ * opened KMZ in Earth can be given a folder of its own; it cannot hold another
+ * file. One of the export's own folders inside a container — a file's ATR, a
+ * client's "Points" — is not a row of the shelf, so a folder made in one sits
+ * in that container and says which of its folders it was made in (`within`);
+ * the panel draws it, and the export writes it, inside that folder. A folder
+ * persists with the heading it sits under, like a file: My Places' go to the
+ * server, Temporary Places' to this browser.
  *
  * ## Filing: where everything is, and moving it
  *
  * Every item, file and folder is in exactly one place — a `PlaceContainer`:
  * one of the two headings, a file, or a folder. A file holds the ids of the
- * items it brought; a folder holds the ids of the items filed in it, and the
- * files and folders inside it name it as their parent; a heading holds
+ * items it brought, and the folders inside it name it as their parent; a
+ * folder holds the ids of the items filed in it, and the files and folders
+ * inside it name it as their parent; a heading holds
  * whatever names it as home and sits in no folder. The loose work under My
  * Places is simply what nothing claims, while the loose work under Temporary
  * Places is listed (`looseTemporary`), since nothing else says which heading
@@ -123,12 +130,12 @@
  *
  * Dragging a row is Earth's gesture for moving it, and any row but the two
  * headings can be picked up: an item, a file, a folder with everything in it.
- * It can be dropped on a folder, a file (an item only — a file holds items,
- * not folders) or a heading, and it lands inside; see `canFileRow` for what is
- * refused and `fileRowInto` for the move. A row that crosses from one heading
- * to the other changes what keeps it — kept on the server, or only in this
- * browser — and nothing about the map: it is the same pin in a different place
- * in the tree.
+ * It can be dropped on a folder, a file (an item or a folder — a file never
+ * holds another file) or a heading, and it lands inside; see `canFileRow` for
+ * what is refused and `fileRowInto` for the move. A row that crosses from one
+ * heading to the other changes what keeps it — kept on the server, or only in
+ * this browser — and nothing about the map: it is the same pin in a different
+ * place in the tree.
  *
  * ## Export
  *
@@ -149,7 +156,7 @@ import type { StudyFolderNames, StudyFolderType } from "./naming";
 import { orderedPins, panelEntries } from "./panelOrder";
 import { withLocationDetails } from "./locationDetails";
 import { withAtrColor } from "./types";
-import type { MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
+import type { ArrangedFolderRef, MapCamera, MapIcon, MapPath, MapPolygon, MapRoute, Pin } from "./types";
 
 /** Which heading a thing sits under — and so whether it is kept. */
 export type PlaceHome = "mine" | "temporary";
@@ -200,8 +207,15 @@ export interface PlaceFolder {
   /** Which heading it is under — and so where it is kept. A folder inside
    *  another is under the same heading as its parent. */
   home: PlaceHome;
-  /** The folder it sits in, or null at the top of its heading. */
+  /** The folder or file it sits in, or null at the top of its heading. */
   parentId: string | null;
+  /** The folder of that parent's arrangement it was made inside — "New
+   *  folder" on an ATR, a client's "Points", a trailing "Polygons" — or
+   *  absent for directly in the parent. Those folders are the arrangement's,
+   *  not rows of the shelf, so this is the one way to be in one: drawn and
+   *  exported inside it while the parent's arrangement still makes it, and
+   *  with the parent's own folders once it does not (its pins have gone). */
+  within?: ArrangedFolderRef | null;
   /** When it was made. Files and folders under a heading interleave by this,
    *  so a new one joins the bottom rather than displacing what is above it. */
   createdAt: number;
@@ -212,6 +226,19 @@ export interface PlaceFolder {
 
 /** What a folder is called until somebody names it — Earth's own words. */
 export const NEW_FOLDER_NAME = "Untitled Folder";
+
+/**
+ * Whether two of the arrangement's folders are the same one: a trailing
+ * folder by its name, any other by its path. A client's folder and a type
+ * folder of the same path are one folder in the export (see arrangement.ts),
+ * so the two roles are one place — which keeps a folder made inside the
+ * app's "ATR" there once a client's file brings an "ATR" of its own.
+ * Mirrors _arranged_spot in backend/app/kmz_builder.py.
+ */
+export const sameArrangedFolder = (a: ArrangedFolderRef, b: ArrangedFolderRef): boolean =>
+  (a.role === "trailing") === (b.role === "trailing") &&
+  a.path.length === b.path.length &&
+  a.path.every((part, i) => part === b.path[i]);
 
 /**
  * Somewhere a row can be filed: one of the two headings, a file, or a folder.
@@ -682,28 +709,29 @@ export function isFileEmpty(doc: PlaceDoc, file: PlaceFile): boolean {
 /**
  * The files and folders directly inside a container, oldest first across
  * both, so whatever was made or opened last is the row at the bottom. A file
- * holds items only, so a file container has none. A file or folder whose
- * parent folder is no longer there sits at the top of its heading rather than
- * vanishing with it.
+ * holds folders but never another file, so a file container has only
+ * folders. A file or folder whose parent is no longer there sits at the top
+ * of its heading rather than vanishing with it.
  */
 export function entriesUnder(
   shelf: PlaceShelf,
   container: PlaceContainer,
 ): ({ type: "file"; file: PlaceFile } | { type: "folder"; folder: PlaceFolder })[] {
-  if (container.type === "file") return [];
-  const known = new Set(shelf.folders.map((folder) => folder.id));
-  const parentOf = (parentId: string | null | undefined) =>
-    parentId && known.has(parentId) ? parentId : null;
-  const inside = (home: PlaceHome, parentId: string | null | undefined) =>
-    container.type === "heading"
-      ? home === container.home && parentOf(parentId) === null
-      : parentOf(parentId) === container.id;
+  const folderIds = new Set(shelf.folders.map((folder) => folder.id));
+  const fileIds = new Set(shelf.files.map((file) => file.id));
+  // A file sits in a folder; a folder sits in a folder or a file.
+  const fileParent = (parentId: string | null | undefined) =>
+    parentId && folderIds.has(parentId) ? parentId : null;
+  const folderParent = (parentId: string | null | undefined) =>
+    parentId && (folderIds.has(parentId) || fileIds.has(parentId)) ? parentId : null;
+  const inside = (home: PlaceHome, parent: string | null) =>
+    container.type === "heading" ? home === container.home && parent === null : parent === container.id;
   return [
     ...shelf.files
-      .filter((file) => inside(file.home, file.parentId))
+      .filter((file) => inside(file.home, fileParent(file.parentId)))
       .map((file) => ({ type: "file" as const, file, at: file.openedAt })),
     ...shelf.folders
-      .filter((folder) => inside(folder.home, folder.parentId))
+      .filter((folder) => inside(folder.home, folderParent(folder.parentId)))
       .map((folder) => ({ type: "folder" as const, folder, at: folder.createdAt })),
   ]
     .sort((a, b) => a.at - b.at)
@@ -932,8 +960,13 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
 
   /** One container's exported rows, arranged as the file arranges them —
    *  its own pins with whatever paired with them, from wherever that was
-   *  filed, and the leftovers filed in it. */
-  const arrangedRows = (container: PlaceContainer): LayerNode[] => {
+   *  filed, and the leftovers filed in it — with the analyst's folders made
+   *  inside any of its folders (`madeIn`) after what that folder holds, as
+   *  the file writes them. */
+  const arrangedRows = (
+    container: PlaceContainer,
+    madeIn: (folder: ArrangedFolderRef) => LayerNode[],
+  ): LayerNode[] => {
     const { items, arrangement } = arranged.get(containerHome(shelf, container))!;
     const toNode = (row: ArrangedRow): LayerNode => {
       if (row.type === "item") {
@@ -943,7 +976,7 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
         // and its pick go by that.
         return itemRow(owner.get(item.id) ?? HEADING.mine, row.kind, item, row.children.map(toNode));
       }
-      const children = row.children.map(toNode);
+      const children = [...row.children.map(toNode), ...madeIn({ role: row.role, path: row.path })];
       // The study type a type folder stands for — its place in the
       // arrangement, which a rename leaves alone, so the row keeps its id and
       // with it its checkbox and whether it is rolled up.
@@ -999,7 +1032,7 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
 
   const fileRow = (file: PlaceFile): LayerNode => {
     const summary = describeFile(doc, file);
-    const children = [...arrangedRows({ type: "file", id: file.id }), ...routesGroup({ type: "file", id: file.id })];
+    const children = contentsOf({ type: "file", id: file.id });
     return {
       id: placeFileId(file.id),
       label: file.name,
@@ -1015,7 +1048,8 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
       renamable: true,
       // Picked up and dropped on a heading, into a folder, or out of one.
       draggable: true,
-      // And an item dropped on it is filed into it, as if it had brought it.
+      // And an item dropped on it is filed into it, as if it had brought it;
+      // a folder dropped on it goes inside it.
       dropTarget: true,
       exportable: true,
       hint: summary === "" ? `${file.name} — nothing left on the map` : `${file.name} — ${summary}`,
@@ -1023,16 +1057,36 @@ export function placesTree(shelf: PlaceShelf, doc: PlaceDoc, icons: TreeIcons): 
     };
   };
 
-  /** What sits inside a heading or a folder: its arranged rows, then its
-   *  files and folders in the order they arrived, each folder with its own
-   *  inside it, then its routes. */
-  const contentsOf = (container: PlaceContainer): LayerNode[] => [
-    ...arrangedRows(container),
-    ...entriesUnder(shelf, container).map((entry) =>
-      entry.type === "file" ? fileRow(entry.file) : folderRow(entry.folder),
-    ),
-    ...routesGroup(container),
-  ];
+  /** What sits inside a heading, a file or a folder: its arranged rows, then
+   *  its files and folders in the order they arrived (a file's folders
+   *  only), each with its own inside it, then its routes. A folder made
+   *  inside one of the arranged folders is drawn in that folder instead,
+   *  while the arrangement still makes it; once it does not (its pins have
+   *  gone) the folder stands with the others rather than out of sight. */
+  const contentsOf = (container: PlaceContainer): LayerNode[] => {
+    const entries = entriesUnder(shelf, container);
+    const drawn = new Set<string>();
+    const madeIn = (spot: ArrangedFolderRef): LayerNode[] =>
+      entries.flatMap((entry) => {
+        if (entry.type !== "folder" || !entry.folder.within || drawn.has(entry.folder.id)) return [];
+        if (!sameArrangedFolder(entry.folder.within, spot)) return [];
+        drawn.add(entry.folder.id);
+        return [folderRow(entry.folder)];
+      });
+    // Arranged first: drawing them is what says which folders went inside.
+    const arrangedHere = arrangedRows(container, madeIn);
+    return [
+      ...arrangedHere,
+      ...entries.flatMap((entry) =>
+        entry.type === "file"
+          ? [fileRow(entry.file)]
+          : drawn.has(entry.folder.id)
+            ? []
+            : [folderRow(entry.folder)],
+      ),
+      ...routesGroup(container),
+    ];
+  };
 
   const folderRow = (folder: PlaceFolder): LayerNode => ({
     id: placeFolderId(folder.id),
@@ -1085,28 +1139,40 @@ export function exportOrder(doc: PlaceDoc): PlaceDoc {
 /**
  * Where a new folder is made — Earth's rule, over this panel's rows.
  *
- * Inside the folder or heading that is picked; for a picked item, group or
- * file, inside whatever stands over it that could hold a folder, which is
- * what Earth does with a picked placemark (the new folder lands beside it,
- * in its folder). Nothing picked — or a row the tree no longer has — puts it
- * at the top of Temporary Places: the heading a new file lands in, and so the
- * one a new thing is expected to turn up under. New items follow the same
- * rule — see newItemDestination, which reads this as a container.
+ * Inside the folder, file or heading that is picked — so "New folder" on an
+ * opened file makes the folder inside that file, and on one of the
+ * arrangement's folders (a file's ATR, a client's "Points", Polygons) inside
+ * that folder (`within`); for a picked item or group, inside whatever folder
+ * stands over it, which is what Earth does with a picked placemark (the new
+ * folder lands beside it, in its folder). Nothing picked — or a row the tree
+ * no longer has — puts it at the top of Temporary Places: the heading a new
+ * file lands in, and so the one a new thing is expected to turn up under. New
+ * items follow the same rule — see newItemDestination.
  */
 export function folderPlacement(
   tree: LayerNode[],
-  folders: PlaceFolder[],
+  shelf: PlaceShelf,
   nodeId: string | null,
-): { home: PlaceHome; parentId: string | null } {
+): { home: PlaceHome; parentId: string | null; within?: ArrangedFolderRef } {
   if (nodeId) {
     // The row itself first, then what stands over it, innermost first.
     const chain = [nodeId, ...ancestorsOf(tree, nodeId).map((node) => node.id).reverse()];
     for (const id of chain) {
-      const folderId = placeFolderOfNode(id);
-      const folder = folderId ? folders.find((entry) => entry.id === folderId) : undefined;
-      if (folder) return { home: folder.home, parentId: folder.id };
-      if (id === PLACE_ROOT.mine) return { home: "mine", parentId: null };
-      if (id === PLACE_ROOT.temporary) return { home: "temporary", parentId: null };
+      const node = parseNode(id);
+      // One of the arrangement's folders: inside it, in the container that
+      // makes it — so long as that container is still there.
+      const owner = node?.type === "arrangement" ? node.owner : node;
+      if (!owner || (owner.type !== "heading" && owner.type !== "file" && owner.type !== "folder")) continue;
+      let placed: { home: PlaceHome; parentId: string | null };
+      if (owner.type === "heading") {
+        placed = { home: owner.home, parentId: null };
+      } else {
+        const entries: (PlaceFile | PlaceFolder)[] = owner.type === "file" ? shelf.files : shelf.folders;
+        const there = entries.find((entry) => entry.id === owner.id);
+        if (!there) continue;
+        placed = { home: there.home, parentId: there.id };
+      }
+      return node?.type === "arrangement" ? { ...placed, within: { role: node.role, path: node.path } } : placed;
     }
   }
   return { home: "temporary", parentId: null };
@@ -1117,8 +1183,7 @@ export function folderPlacement(
  *
  * The container standing at or over the picked row: the picked folder or
  * file, or the top of the picked heading; for a picked item or a folder of
- * the arrangement, the file, folder or heading it sits in. Unlike a new
- * folder (`folderPlacement`), an item can go into a file — a pin dropped
+ * the arrangement, the file, folder or heading it sits in — a pin dropped
  * with an uploaded file picked joins that file's rows. Nothing picked — or a
  * row the tree no longer has — is the top of Temporary Places, where Earth
  * Pro puts a new placemark: made, on the map, and not kept until it is
@@ -1237,37 +1302,45 @@ export function describeDestination(shelf: PlaceShelf, container: PlaceContainer
   }
 }
 
-/** A folder and every folder beneath it, by id — what deleting it takes. */
-export function folderWithDescendants(folders: PlaceFolder[], folderId: string): Set<string> {
-  const going = new Set<string>([folderId]);
-  // Children can only be listed after their parents once the list is walked
-  // in order of nesting, and the list is in order of creation — so walk until
+/** What a file or a folder holds, itself included, by id. */
+export interface ContainerContents {
+  folders: Set<string>;
+  files: Set<string>;
+  items: Set<string>;
+}
+
+/**
+ * Everything a file or a folder holds, itself included: the folders and files
+ * beneath it as deep as they go — a folder can sit in a folder or a file, a
+ * file in a folder — and the items filed in any of those. What deleting a
+ * folder or closing a file takes, what moving one carries along, and what
+ * exporting one writes.
+ */
+export function containerContents(
+  shelf: PlaceShelf,
+  container: { type: "file" | "folder"; id: string },
+): ContainerContents {
+  const folders = new Set<string>(container.type === "folder" ? [container.id] : []);
+  const files = new Set<string>(container.type === "file" ? [container.id] : []);
+  // Children can only be listed after their parents once the lists are walked
+  // in order of nesting, and they are in order of creation — so walk until
   // nothing new turns up rather than trusting either order.
   for (let grew = true; grew; ) {
     grew = false;
-    for (const folder of folders) {
-      if (folder.parentId && going.has(folder.parentId) && !going.has(folder.id)) {
-        going.add(folder.id);
+    for (const folder of shelf.folders) {
+      const parent = folder.parentId;
+      if (parent && (folders.has(parent) || files.has(parent)) && !folders.has(folder.id)) {
+        folders.add(folder.id);
+        grew = true;
+      }
+    }
+    for (const file of shelf.files) {
+      if (file.parentId && folders.has(file.parentId) && !files.has(file.id)) {
+        files.add(file.id);
         grew = true;
       }
     }
   }
-  return going;
-}
-
-/**
- * Everything a folder holds, itself included: its folders as deep as they go,
- * the files inside any of them, and the items filed in any of those. What
- * deleting the folder takes, and what exporting it writes.
- */
-export function folderContents(
-  shelf: PlaceShelf,
-  folderId: string,
-): { folders: Set<string>; files: Set<string>; items: Set<string> } {
-  const folders = folderWithDescendants(shelf.folders, folderId);
-  const files = new Set(
-    shelf.files.filter((file) => file.parentId && folders.has(file.parentId)).map((file) => file.id),
-  );
   const items = new Set<string>();
   for (const folder of shelf.folders) {
     if (folders.has(folder.id)) folder.items.forEach((id) => items.add(id));
@@ -1278,7 +1351,23 @@ export function folderContents(
   return { folders, files, items };
 }
 
+/** Everything a folder holds, itself included — see containerContents. */
+export const folderContents = (shelf: PlaceShelf, folderId: string): ContainerContents =>
+  containerContents(shelf, { type: "folder", id: folderId });
+
+/** Everything a file holds, itself included: what it brought, and the
+ *  folders made inside it with whatever is in them — see containerContents. */
+export const fileContents = (shelf: PlaceShelf, fileId: string): ContainerContents =>
+  containerContents(shelf, { type: "file", id: fileId });
+
 // ── Moving a row ─────────────────────────────────────────────────────
+
+/** Whether a folder sits directly in a container: at the top of a heading,
+ *  or in that file or folder. */
+const isDirectlyIn = (folder: PlaceFolder, container: PlaceContainer): boolean =>
+  container.type === "heading"
+    ? folder.parentId === null && folder.home === container.home
+    : folder.parentId === container.id;
 
 /** Move the displayed branch, including children whose automatic arrangement
  * puts them here even though their stored container is elsewhere. Individual
@@ -1295,8 +1384,9 @@ export function movePlaceRow<S extends PlaceShelf & PlaceDoc>(
   const targetItem = placeItemOfNode(targetId);
   const target = containerOfRow(targetId) ?? (targetItem?.kind === "pins" ? itemContainer(doc, targetItem.id) : null);
   if (!row || !dragged || !target || !findNode(tree, targetId)) return doc;
-  const group = dragged.type === "arrangement" || dragged.type === "group";
-  if (group && sameContainer(dragged.owner, target)) return doc;
+  const groupOwner = dragged.type === "arrangement" || dragged.type === "group" ? dragged.owner : null;
+  const group = groupOwner !== null;
+  if (groupOwner && sameContainer(groupOwner, target)) return doc;
   let next = doc;
   if (dragged.type === "item" && dragged.kind === "cameras") {
     // Paths are siblings of their camera in the displayed pin branch. Freeze
@@ -1332,6 +1422,14 @@ export function movePlaceRow<S extends PlaceShelf & PlaceDoc>(
       moving.add(item.id);
       next = fileRowInto(next, node.id, containerRowId(container)) as S;
     }
+    // A folder the analyst made inside a dragged folder of the arrangement
+    // goes along with it, still inside it — the arrangement makes the same
+    // folder wherever its items land.
+    const folderId = groupOwner ? placeFolderOfNode(node.id) : null;
+    const carried = folderId ? next.folders.find((folder) => folder.id === folderId) : undefined;
+    if (groupOwner && carried?.within && isDirectlyIn(carried, groupOwner)) {
+      next = fileRowInto(next, node.id, containerRowId(destination), carried.within) as S;
+    }
     for (const child of node.children ?? []) collect(child, container);
   };
   collect(row, target);
@@ -1356,12 +1454,13 @@ export function movePlaceRow<S extends PlaceShelf & PlaceDoc>(
  * Whether a dragged row may be dropped on another — what lights a row up
  * under a drag, and what the drop is checked against.
  *
- * Anything can land on a heading or a folder, and an item can land on a file
- * — a file holds items, and one dragged in is filed with what the file
- * brought. A file or a folder cannot land on a file. A folder cannot land on
- * itself or on anything inside it, which would fold the tree in on itself.
- * Generated groups can move as branches. Pins accept cameras, paths, areas
- * and icons as explicit children; pins and containers cannot nest under pins.
+ * Anything can land on a heading or a folder, and an item or a folder can
+ * land on a file — an item dragged in is filed with what the file brought, a
+ * folder goes inside it. A file cannot land on a file. A file or a folder
+ * cannot land on itself or on anything inside it, which would fold the tree
+ * in on itself. Generated groups can move as branches. Pins accept cameras,
+ * paths, areas and icons as explicit children; pins and containers cannot
+ * nest under pins.
  *
  * A drop within the same container is allowed: movePlaceRow may still need
  * to change the explicit parent even when fileRowInto leaves the shelf alone.
@@ -1381,13 +1480,12 @@ export function canFileRow(shelf: PlaceShelf, draggedId: string, targetId: strin
     case "item":
       return true;
     case "file":
-      return target.type !== "file";
-    case "folder":
-      if (target.type === "file") return false;
-      if (target.type === "folder") {
-        return !folderWithDescendants(shelf.folders, dragged.id).has(target.id);
-      }
-      return true;
+    case "folder": {
+      if (target.type === "heading") return true;
+      if (dragged.type === "file" && target.type === "file") return false;
+      const inside = containerContents(shelf, dragged);
+      return !(target.type === "file" ? inside.files : inside.folders).has(target.id);
+    }
     default:
       return false;
   }
@@ -1414,16 +1512,26 @@ function mapChanged<T>(items: T[], change: (item: T) => T | null): T[] {
  * Temporary Places — and joins the target's list; landing on My Places is
  * joining nothing, since loose there is what nothing claims. A file or a
  * folder takes the target as its parent, and the target's heading as its
- * home; a folder's whole subtree changes home with it, since everything in
- * it is under the same heading by definition. Nothing about the items
+ * home; its whole subtree changes home with it, since everything in it is
+ * under the same heading by definition. Nothing about the items
  * themselves moves: not their position, their names, their numbers.
+ *
+ * A folder dropped on a container is directly in it: if it had been made
+ * inside one of the arrangement's folders, it leaves that folder. `within`
+ * puts it inside one of the target's instead — how a folder made inside a
+ * dragged ATR goes along with it (see movePlaceRow).
  *
  * Hands the very same shelf back when the row is already where it was
  * dropped, or when the drop is one `canFileRow` refuses — which is what tells
  * `commit` there is no step to record and the save effects that nothing
  * happened.
  */
-export function fileRowInto(shelf: PlaceShelf, draggedId: string, targetId: string): PlaceShelf {
+export function fileRowInto(
+  shelf: PlaceShelf,
+  draggedId: string,
+  targetId: string,
+  within?: ArrangedFolderRef,
+): PlaceShelf {
   if (!canFileRow(shelf, draggedId, targetId)) return shelf;
   const target = containerOfRow(targetId) ?? itemContainer(shelf, placeItemOfNode(targetId)!.id);
   const dragged = parseNode(draggedId)!;
@@ -1450,33 +1558,32 @@ export function fileRowInto(shelf: PlaceShelf, draggedId: string, targetId: stri
     return { ...shelf, files, folders, looseTemporary };
   }
 
+  // A file or a folder: it moves, and everything in it changes heading with
+  // it. (A heading or a group never gets this far — canFileRow refused it
+  // above — but the type does not know that.)
+  if (dragged.type !== "file" && dragged.type !== "folder") return shelf;
   const home = containerHome(shelf, target);
-  const parentId = target.type === "folder" ? target.id : null;
-
-  if (dragged.type === "file") {
-    const files = mapChanged(shelf.files, (file) =>
-      file.id === dragged.id && (file.home !== home || (file.parentId ?? null) !== parentId)
-        ? { ...file, home, parentId }
-        : null,
-    );
-    return files === shelf.files ? shelf : { ...shelf, files };
-  }
-
-  // A folder: it moves, and everything in it changes heading with it. (A
-  // heading or a group never gets this far — canFileRow refused it above —
-  // but the type does not know that.)
-  if (dragged.type !== "folder") return shelf;
-  const moving = shelf.folders.find((folder) => folder.id === dragged.id);
+  const parentId = target.type === "heading" ? null : target.id;
+  const moving =
+    dragged.type === "file"
+      ? shelf.files.find((file) => file.id === dragged.id)
+      : shelf.folders.find((folder) => folder.id === dragged.id);
   if (!moving) return shelf;
-  if (moving.home === home && moving.parentId === parentId) return shelf;
-  const subtree = folderWithDescendants(shelf.folders, dragged.id);
+  const wasWithin = ("within" in moving && moving.within) || null;
+  const sameSpot = wasWithin && within ? sameArrangedFolder(wasWithin, within) : !wasWithin && !within;
+  if (moving.home === home && (moving.parentId ?? null) === parentId && sameSpot) return shelf;
+  const subtree = containerContents(shelf, dragged);
   const folders = mapChanged(shelf.folders, (folder) => {
-    if (folder.id === dragged.id) return { ...folder, home, parentId };
-    return subtree.has(folder.id) && folder.home !== home ? { ...folder, home } : null;
+    if (dragged.type === "folder" && folder.id === dragged.id) {
+      const { within: _was, ...rest } = folder;
+      return { ...rest, home, parentId, ...(within ? { within } : {}) };
+    }
+    return subtree.folders.has(folder.id) && folder.home !== home ? { ...folder, home } : null;
   });
-  const files = mapChanged(shelf.files, (file) =>
-    file.parentId && subtree.has(file.parentId) && file.home !== home ? { ...file, home } : null,
-  );
+  const files = mapChanged(shelf.files, (file) => {
+    if (dragged.type === "file" && file.id === dragged.id) return { ...file, home, parentId };
+    return subtree.files.has(file.id) && file.home !== home ? { ...file, home } : null;
+  });
   return { ...shelf, folders, files };
 }
 
@@ -1541,6 +1648,7 @@ export function exportScopes(shelf: PlaceShelf, doc: PlaceDoc): ExportScope[] {
     for (const entry of entriesUnder(shelf, container)) {
       if (entry.type === "file") {
         offer(placeFileId(entry.file.id), entry.file.name);
+        walk({ type: "file", id: entry.file.id });
       } else {
         offer(placeFolderId(entry.folder.id), entry.folder.name);
         walk({ type: "folder", id: entry.folder.id });
@@ -1562,8 +1670,8 @@ export function exportScopes(shelf: PlaceShelf, doc: PlaceDoc): ExportScope[] {
  * draws it.
  *
  * A heading takes everything under it, loose or filed, however deep; a file
- * takes what it holds; a folder takes what is filed in it, in its folders and
- * in the files inside any of them. And whatever the export writes under one
+ * or a folder takes what is filed in it, in the folders inside it and in the
+ * files inside any of those. And whatever the export writes under one
  * of those pins comes with it, wherever it was filed — the area at the top
  * of Temporary Places that encloses a pin in the file is part of the file's
  * export, because it is drawn under that pin (see arrangement.ts) — while an
@@ -1595,14 +1703,10 @@ export function scopeContents(
   let filedInScope: (id: string) => boolean;
   if (scope.type === "heading") {
     filedInScope = (id) => containerHome(shelf, owner.get(id) ?? HEADING.mine) === scope.home;
-  } else if (scope.type === "file") {
-    const file = shelf.files.find((entry) => entry.id === scope.id);
-    if (!file) return EMPTY_PLACE_DOC;
-    const held = new Set(file.items);
-    filedInScope = (id) => held.has(id);
   } else {
-    if (!shelf.folders.some((folder) => folder.id === scope.id)) return EMPTY_PLACE_DOC;
-    const { items } = folderContents(shelf, scope.id);
+    const entries: (PlaceFile | PlaceFolder)[] = scope.type === "file" ? shelf.files : shelf.folders;
+    if (!entries.some((entry) => entry.id === scope.id)) return EMPTY_PLACE_DOC;
+    const { items } = containerContents(shelf, scope);
     filedInScope = (id) => items.has(id);
   }
   // Under a heading nothing pairs across, so its rows are its membership; a
@@ -1705,13 +1809,15 @@ export function loadTemporary(): TemporaryStore {
     contents.pins = contents.pins.map((pin) => withLocationDetails(withAtrColor(pin)));
     // Absent from a cache written before there were folders: that is an empty
     // list, not a broken record. A folder written before folders held items
-    // holds none.
+    // holds none; one whose arrangement folder cannot be read is directly in
+    // its parent.
     const folders = (Array.isArray(parsed.folders) ? parsed.folders : [])
       .filter(isPlaceFolder)
-      .map((folder) => ({
+      .map(({ within, ...folder }) => ({
         ...folder,
         home: "temporary" as const,
         items: Array.isArray(folder.items) ? folder.items : [],
+        ...(isArrangedFolderRef(within) ? { within } : {}),
       }));
     const claimed = new Set([
       ...files.flatMap((file) => file.items),
@@ -1785,7 +1891,21 @@ function isPlaceFile(value: unknown): value is PlaceFile {
   );
 }
 
-/** A cached folder we can draw: named, and sitting in a folder or in none. */
+/** One of the arrangement's folders, as a cached folder names the one it
+ *  was made inside. */
+function isArrangedFolderRef(value: unknown): value is ArrangedFolderRef {
+  if (!value || typeof value !== "object") return false;
+  const ref = value as ArrangedFolderRef;
+  return (
+    (ref.role === "client" || ref.role === "type" || ref.role === "trailing") &&
+    Array.isArray(ref.path) &&
+    ref.path.length > 0 &&
+    ref.path.every((part) => typeof part === "string")
+  );
+}
+
+/** A cached folder we can draw: named, and sitting in a folder, a file or
+ *  in none. */
 function isPlaceFolder(value: unknown): value is PlaceFolder {
   if (!value || typeof value !== "object") return false;
   const folder = value as PlaceFolder;

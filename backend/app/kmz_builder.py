@@ -128,7 +128,16 @@ from .constants import (
     SOURCE_PIN_FALLBACK_KEY,
 )
 from .geometry import flat_distance, js_num, point_in_ring
-from .models import ExportNode, LatLon, MapCamera, MapIcon, MapPath, MapPolygon, Pin
+from .models import (
+    ArrangedFolderRef,
+    ExportNode,
+    LatLon,
+    MapCamera,
+    MapIcon,
+    MapPath,
+    MapPolygon,
+    Pin,
+)
 from .naming import (
     STUDY_FOLDER_TYPES,
     build_names,
@@ -564,6 +573,7 @@ def _folder_path(pin: Pin) -> tuple[str, ...] | None:
 def _render_folders(
     chunks: dict[tuple[str, ...], str],
     name_of: Callable[[tuple[str, ...]], str] | None = None,
+    inside: dict[tuple[str, ...], str] | None = None,
 ) -> str:
     """Render an ordered {folder path: placemarks} map as nested <Folder>s.
 
@@ -575,6 +585,10 @@ def _render_folders(
     instead when given, because a renamed study folder is not: its path stays
     the study type so that renaming it does not move it, and only its <name>
     changes. Mirrors renderFolders() in frontend/src/arrangement.ts.
+
+    `inside` is the analyst's own folders made inside one of these, already
+    written, by the path of the folder they go in: each lands after what that
+    folder holds, the way the panel draws it.
     """
     tree: dict[tuple[str, ...], str] = {}
     for path, body in chunks.items():
@@ -589,7 +603,7 @@ def _render_folders(
                 name = name_of(path) if name_of else path[-1]
                 out += (
                     f"<Folder><name>{esc_xml(name)}</name><open>1</open>"
-                    f"{body}{render(path)}</Folder>"
+                    f"{body}{render(path)}{(inside or {}).get(path, '')}</Folder>"
                 )
         return out
 
@@ -818,7 +832,9 @@ def build_kml(
     def render(key: str) -> str:
         """One node's contents: its own items arranged, then its child nodes,
         each a folder holding the same again, in the order the panel lists
-        them — a folder's own rows ahead of the folders inside it."""
+        them — a folder's own rows ahead of the folders inside it. A child
+        made inside one of the arrangement's folders (`within`) is written in
+        that folder instead, while the arrangement still makes it."""
         def filed(items: list, among: list[int] | None = None) -> list[int]:
             return [
                 i
@@ -826,7 +842,21 @@ def build_kml(
                 if (among is None or i in among) and _container_of(item, known) == key
             ]
 
-        body = _file(
+        children = [node for node in nodes if node.parent == key]
+        written = {
+            node.key: (
+                f"<Folder><name>{esc_xml(node.name)}</name><open>1</open>"
+                f"{render(node.key)}</Folder>"
+            )
+            for node in children
+        }
+        inside: dict[tuple[bool, tuple[str, ...]], str] = {}
+        for node in children:
+            if node.within:
+                spot = _arranged_spot(node.within)
+                inside[spot] = inside.get(spot, "") + written[node.key]
+
+        body, placed = _file(
             filed(pins),
             pins,
             pin_blocks,
@@ -842,13 +872,11 @@ def build_kml(
             icons,
             icon_ids,
             study_folders,
+            inside,
         )
-        for node in nodes:
-            if node.parent == key:
-                body += (
-                    f"<Folder><name>{esc_xml(node.name)}</name><open>1</open>"
-                    f"{render(node.key)}</Folder>"
-                )
+        for node in children:
+            if not (node.within and _arranged_spot(node.within) in placed):
+                body += written[node.key]
         return body
 
     return kml + render("") + "</Document></kml>"
@@ -870,7 +898,8 @@ def _file(
     icons: list[MapIcon],
     icon_ids: list[str],
     study_folders: dict[str, str] | None = None,
-) -> str:
+    inside: dict[tuple[bool, tuple[str, ...]], str] | None = None,
+) -> tuple[str, set[tuple[bool, tuple[str, ...]]]]:
     """One folder's worth of items, filed as the module docstring says.
 
     Handed the pins filed in the folder — each already a block carrying
@@ -879,7 +908,14 @@ def _file(
     the client's own folders or the type folders; the leftovers follow, in
     their own uploaded folders or the trailing ones. frontend/src/arrangement.ts
     draws the same arrangement, and must go on doing so.
+
+    `inside` is the analyst's own folders made inside one of these, already
+    written, by `_arranged_spot`; each goes in after what its folder holds.
+    Hands back the document and the spots that were there to take them — a
+    folder whose spot was not is the caller's to write elsewhere.
     """
+    inside = inside or {}
+    placed: set[tuple[bool, tuple[str, ...]]] = set()
     # Uploaded folders, in the order the file introduced them, and the app's own
     # per-type folders. Kept apart so the type folders stay at the end of the
     # document in their fixed TMC → ATR → DWY → OTHER order.
@@ -968,33 +1004,54 @@ def _file(
             return (study_folders or {}).get(path[0]) or path[0]
         return path[-1]
 
-    kml = _render_folders(uploaded, name_of)
+    # The analyst's folders made inside a client's or a type folder, for the
+    # ones this container still has — every level of every path, since an
+    # "ATR/North" brings an "ATR" with it.
+    present = {path[:depth] for path in uploaded for depth in range(1, len(path) + 1)}
+    nested: dict[tuple[str, ...], str] = {}
+    for (trailing, path), written in inside.items():
+        if not trailing and path in present:
+            nested[path] = written
+            placed.add((trailing, path))
+
+    kml = _render_folders(uploaded, name_of, nested)
+
+    def trailing_folder(name: str, body: str) -> str:
+        """One of the trailing folders, with whatever the analyst made in it."""
+        spot = (True, (name,))
+        if spot in inside:
+            placed.add(spot)
+        return f"<Folder><name>{name}</name><open>1</open>{body}{inside.get(spot, '')}</Folder>"
 
     if polygon_indexes:
         placemarks = "".join(_polygon_placemark(polygons[i]) for i in polygon_indexes)
-        kml += f"<Folder><name>Polygons</name><open>1</open>{placemarks}</Folder>"
+        kml += trailing_folder("Polygons", placemarks)
 
     if app_paths:
-        kml += f"<Folder><name>Paths</name><open>1</open>{''.join(app_paths)}</Folder>"
+        kml += trailing_folder("Paths", "".join(app_paths))
 
     if app_cameras:
         # The fallback for a camera whose number matches no pin — it still has to
         # go somewhere, and the end of the document is where it can be found
         # without interrupting the pin tree a client reads top to bottom.
-        kml += (
-            f"<Folder><name>Cameras</name><open>1</open>"
-            f"{''.join(app_cameras)}</Folder>"
-        )
+        kml += trailing_folder("Cameras", "".join(app_cameras))
 
     if app_icons:
         # Icons placed in the app, gathered where the cameras are and for the
         # same reason: the end of the document, clear of the pin tree a client
         # reads top to bottom, and in one folder they can be switched off from.
-        kml += (
-            f"<Folder><name>Icons</name><open>1</open>{''.join(app_icons)}</Folder>"
-        )
+        kml += trailing_folder("Icons", "".join(app_icons))
 
-    return kml
+    return kml, placed
+
+
+def _arranged_spot(within: ArrangedFolderRef) -> tuple[bool, tuple[str, ...]]:
+    """Where in a node's arrangement a folder made inside one of its folders
+    goes: a trailing folder by its name, any other by its path. A client's
+    folder and a type folder of the same path are one folder (see _file), so
+    the two roles are one spot — which keeps a folder made inside the app's
+    "ATR" there once a client's file brings an "ATR" of its own."""
+    return (within.role == "trailing", tuple(within.path))
 
 
 def build_kmz(
