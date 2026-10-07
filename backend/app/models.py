@@ -581,6 +581,16 @@ class ExportIcon(MapIcon, Filed):
     pass
 
 
+class ArrangedFolderRef(CamelModel):
+    """One of the folders the export makes inside a node — a type folder
+    ("ATR"), one of the client's own ("Points/North") or a trailing one
+    ("Polygons") — by its role and its path, which renaming it leaves alone.
+    Mirrors ArrangedFolderRef in frontend/src/types.ts."""
+
+    role: Literal["client", "type", "trailing"]
+    path: list[str] = Field(min_length=1)
+
+
 class ExportNode(CamelModel):
     """One folder of the analyst's tree, as the export writes it: a folder they
     made in the Places panel, or an uploaded file's row, each becoming a
@@ -591,6 +601,12 @@ class ExportNode(CamelModel):
     key: str = Field(min_length=1)
     name: str = ""
     parent: str = ""
+    # The folder of the parent's own arrangement this one was made inside —
+    # "New folder" on an ATR folder in the panel. Written inside that folder,
+    # after what it holds, while the parent still has one; with the parent's
+    # other folders once it has not (its pins have all gone). Absent is
+    # directly in the parent.
+    within: Optional[ArrangedFolderRef] = None
 
 
 class GenerateRequest(CamelModel):
@@ -767,9 +783,13 @@ class MyPlacesFolder(CamelModel):
 
     id: str
     name: str = ""
+    # The folder or file it sits in, or none at the top of My Places.
     parent_id: Optional[str] = None
     created_at: int = 0
     items: list[str] = Field(default_factory=list)
+    # The folder of the parent's arrangement it was made inside — an ATR, a
+    # client's "Points" — or none for directly in the parent. See ExportNode.
+    within: Optional[ArrangedFolderRef] = None
 
 
 class MyPlacesDocument(CamelModel):

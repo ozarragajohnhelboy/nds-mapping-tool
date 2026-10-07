@@ -1721,6 +1721,30 @@ describe("places", () => {
       expect(sent.pins.every((pin) => pin.visible)).toBe(true);
     });
 
+    it("tells the export which of a file's folders a folder was made inside", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      fireEvent.contextMenu(placesRow("TMC"), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+      const field = screen.getByRole("textbox", { name: "Rename Untitled Folder" });
+      fireEvent.change(field, { target: { value: "Inside TMC" } });
+      fireEvent.keyDown(field, { key: "Enter" });
+
+      // Temporary Places is the scope with content, so it is what is written.
+      await generate();
+
+      const sent = exportRequest();
+      const [fileNode, folderNode] = sent.nodes;
+      expect(fileNode).toEqual({ key: fileNode.key, name: "study.kmz", parent: "" });
+      expect(folderNode).toEqual({
+        key: folderNode.key,
+        name: "Inside TMC",
+        parent: fileNode.key,
+        within: { role: "type", path: ["TMC"] },
+      });
+    });
+
     it("writes an unticked row as unticked — still in the file, just not showing", async () => {
       await renderApp();
       await openStudyFile();
@@ -2288,8 +2312,8 @@ describe("places", () => {
   /**
    * Folders of the analyst's own — Earth's Add ▸ Folder, from the header's
    * button, the empty space's menu or a row's. A new one is "Untitled Folder"
-   * with its name open for typing, made inside the picked folder or heading
-   * (else at the top of Temporary Places), picked, and one step back for
+   * with its name open for typing, made inside the picked folder, file or
+   * heading (else at the top of Temporary Places), picked, and one step back for
    * undo, name and all. It persists with its heading like a file does.
    */
   describe("folders", () => {
@@ -2434,7 +2458,7 @@ describe("places", () => {
       expect(within(branchOf("My Places")).getByRole("checkbox", { name: "Kept" })).toBeInTheDocument();
     });
 
-    it("puts a folder made with a pin picked beside that pin — in its file's heading", async () => {
+    it("puts a folder made with a pin picked beside that pin — in the pin's TMC folder", async () => {
       await renderApp();
       await openStudyFile();
       openPlacesPanel();
@@ -2444,14 +2468,95 @@ describe("places", () => {
       fireEvent.click(newFolderButton());
       nameIt("Beside");
 
-      // Not inside the file, and not under My Places: at the top of the
-      // heading the file is under, the way Earth puts it in the placemark's folder.
-      const temporary = branchOf("Temporary Places");
-      expect(within(temporary).getByRole("checkbox", { name: "Beside" })).toBeInTheDocument();
-      expect(within(branchOf("study.kmz")).queryByRole("checkbox", { name: "Beside" })).toBeNull();
-      expect(depthOf("Beside")).toBe("2");
+      // In the folder the pin is in, the way Earth puts it in the
+      // placemark's folder — not loose at the top of the heading.
+      expect(within(branchOf("TMC")).getByRole("checkbox", { name: "Beside" })).toBeInTheDocument();
+      expect(depthOf("Beside")).toBe("4");
       // The map's pick was let go of: the folder is the one picked thing.
       expect(screen.getByRole("button", { name: "TMC-001" })).not.toHaveAttribute("aria-current");
+    });
+
+    it("makes a folder from the menu of a file's TMC inside that TMC, unrolled — and Delete on TMC takes it too", async () => {
+      await renderApp();
+      await openStudyFile();
+      openPlacesPanel();
+      // TMC starts rolled up; the folder made in it must not be made out of sight.
+      expect(screen.getByRole("button", { name: "Expand TMC" })).toBeInTheDocument();
+
+      fireEvent.contextMenu(placesRow("TMC"), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+      nameIt("Inside TMC");
+
+      expect(within(branchOf("TMC")).getByRole("checkbox", { name: "Inside TMC" })).toBeInTheDocument();
+      expect(depthOf("TMC")).toBe("3");
+      expect(depthOf("Inside TMC")).toBe("4");
+      const study = loadTemporary().files[0];
+      expect(loadTemporary().folders).toEqual([
+        expect.objectContaining({ name: "Inside TMC", parentId: study.id, within: { role: "type", path: ["TMC"] } }),
+      ]);
+
+      // Fresh session in this browser: still inside TMC.
+      cleanup();
+      await renderApp();
+      openPlacesPanel();
+      const expand = screen.queryByRole("button", { name: "Expand TMC" });
+      if (expand) fireEvent.click(expand);
+      expect(within(branchOf("TMC")).getByRole("checkbox", { name: "Inside TMC" })).toBeInTheDocument();
+
+      // Deleting TMC deletes what is under it, the folder included.
+      fireEvent.contextMenu(placesRow("TMC"), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
+      const dialog = screen.getByRole("alertdialog");
+      expect(dialog.textContent).toContain("2 pins, 1 folder");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+      expect(screen.queryByRole("checkbox", { name: "Inside TMC" })).toBeNull();
+      expect(loadTemporary().folders).toEqual([]);
+    });
+
+    it("makes a folder from a file's menu inside that file, not under the heading below it — and closing the file takes it", async () => {
+      await renderApp();
+      await openStudyFile();
+      // A second file under the first, as in Temporary Places with several
+      // files open: the folder must land in the one that was right-clicked.
+      vi.mocked(parseFile).mockResolvedValue({
+        pins: [serverPin("Third Street")],
+        polygons: [],
+        paths: [],
+        cameras: [],
+        icons: [],
+        fileName: "other.kmz",
+        skipped: 0,
+      });
+      fireEvent.change(document.querySelector<HTMLInputElement>('input[type="file"]')!, {
+        target: { files: [new File(["<kml/>"], "other.kmz")] },
+      });
+      await screen.findAllByText(/Opened other\.kmz/);
+      openPlacesPanel();
+
+      fireEvent.contextMenu(placesRow("study.kmz"), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "New folder" }));
+      nameIt("Inside");
+
+      expect(within(branchOf("study.kmz")).getByRole("checkbox", { name: "Inside" })).toBeInTheDocument();
+      expect(within(branchOf("other.kmz")).queryByRole("checkbox", { name: "Inside" })).toBeNull();
+      expect(depthOf("study.kmz")).toBe("2");
+      expect(depthOf("Inside")).toBe("3");
+      const study = loadTemporary().files.find((entry) => entry.name === "study.kmz")!;
+      expect(loadTemporary().folders).toEqual([expect.objectContaining({ name: "Inside", parentId: study.id })]);
+
+      // Closing the file closes what was made inside it, and says so first.
+      fireEvent.contextMenu(placesRow("study.kmz"), { clientX: 30, clientY: 30 });
+      fireEvent.click(screen.getByRole("menuitem", { name: "Close" }));
+      const dialog = screen.getByRole("alertdialog");
+      expect(dialog.textContent).toContain("Its 2 pins and 1 folder come off the map");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Close file" }));
+      expect(screen.queryByRole("checkbox", { name: "Inside" })).toBeNull();
+      expect(loadTemporary().folders).toEqual([]);
+
+      // And undo puts it back where it was, inside the file.
+      await userEvent.setup().click(undoButton());
+      await waitFor(() => expect(placesBox("study.kmz")).toBeInTheDocument());
+      expect(within(branchOf("study.kmz")).getByRole("checkbox", { name: "Inside" })).toBeInTheDocument();
     });
 
     it("remembers Temporary Places' folders in this browser, and brings them back", async () => {

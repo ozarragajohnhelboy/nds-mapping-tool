@@ -1285,7 +1285,7 @@ describe("dragging a row into a folder", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 
-  it("lists for a folder only where it may go — never itself, its own folders, or a file", async () => {
+  it("lists for a folder only where it may go — never itself or its own folders, though a file may hold it", async () => {
     const user = userEvent.setup();
     render(
       <Harness
@@ -1294,6 +1294,24 @@ describe("dragging a row into a folder", () => {
       />,
     );
     fireEvent.contextMenu(row("Site A"), { clientX: 40, clientY: 40 });
+    await user.click(screen.getByRole("menuitem", { name: "Move to…" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "My Places",
+      "Temporary Places",
+      "a.kmz (1)",
+      "Other",
+    ]);
+  });
+
+  it("lists for a file nowhere inside itself — not another file, nor a folder made inside it", async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        files={[opened("a.kmz", "id-a"), opened("b.kmz", "id-b")]}
+        folders={[folder("Inside A", "in", { parentId: "id-a" }), folder("Other", "o")]}
+      />,
+    );
+    fireEvent.contextMenu(row("a.kmz"), { clientX: 40, clientY: 40 });
     await user.click(screen.getByRole("menuitem", { name: "Move to…" }));
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
       "My Places",

@@ -876,6 +876,18 @@ export interface MyPlacesDocument {
   studyFolders?: StudyFolderNames;
 }
 
+/**
+ * One of the folders the export makes inside a container — a type folder
+ * ("ATR"), a client's own ("Points/North") or a trailing one ("Polygons") —
+ * by its role and its path, which renaming it leaves alone. What an
+ * analyst's folder made inside one of those names it by. Mirrors
+ * ArrangedFolderRef in backend/app/models.py.
+ */
+export interface ArrangedFolderRef {
+  role: "client" | "type" | "trailing";
+  path: string[];
+}
+
 /** One kept folder, as the server stores it. Mirrors places.PlaceFolder minus
  *  `home`, which is implied the way a file's is. */
 export interface MyPlacesFolder {
@@ -885,6 +897,8 @@ export interface MyPlacesFolder {
   createdAt: number;
   /** Client ids of the items filed in it. */
   items?: string[];
+  /** The folder of its parent's arrangement it was made inside, if any. */
+  within?: ArrangedFolderRef | null;
 }
 
 /** One kept file row, as the server stores it. Mirrors places.PlaceFile minus
@@ -917,6 +931,10 @@ export interface ExportNode {
   key: string;
   name: string;
   parent: string;
+  /** The folder of the parent's arrangement it was made inside — written in
+   *  that folder while the parent still has one. Absent is directly in the
+   *  parent. */
+  within?: ArrangedFolderRef;
 }
 
 /** An exported item: the thing itself, which node of the tree it is filed in

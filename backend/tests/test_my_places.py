@@ -289,9 +289,48 @@ def test_the_analysts_folders_survive_a_sign_out(client):
 
     document = client.get("/api/my-places").json()["document"]
     assert document["folders"] == [
-        {"id": "a", "name": "Site A", "parentId": None, "createdAt": 1, "items": []},
-        {"id": "n", "name": "North", "parentId": "a", "createdAt": 2, "items": []},
+        {"id": "a", "name": "Site A", "parentId": None, "createdAt": 1, "items": [], "within": None},
+        {"id": "n", "name": "North", "parentId": "a", "createdAt": 2, "items": [], "within": None},
     ]
+
+
+def test_a_folder_made_inside_a_file_or_its_atr_folder_survives_a_sign_out(client):
+    """New folder on a kept file, or on the ATR folder inside it: the folder
+    names the file as its parent, and the one in ATR says so — both have to
+    come back for the browser to draw them where they were made."""
+    client.put(
+        "/api/my-places",
+        json={
+            "files": [{"id": "f1", "name": "routes.xlsx", "openedAt": 17, "items": []}],
+            "folders": [
+                {"id": "a", "name": "In the file", "parentId": "f1", "createdAt": 1},
+                {
+                    "id": "b",
+                    "name": "In its ATR",
+                    "parentId": "f1",
+                    "createdAt": 2,
+                    "within": {"role": "type", "path": ["ATR"]},
+                },
+            ],
+        },
+    )
+
+    folders = client.get("/api/my-places").json()["document"]["folders"]
+    assert [(f["id"], f["parentId"], f["within"]) for f in folders] == [
+        ("a", "f1", None),
+        ("b", "f1", {"role": "type", "path": ["ATR"]}),
+    ]
+
+
+def test_a_folder_inside_a_folder_of_the_arrangement_must_say_which(client):
+    """A `within` with no path, or a role the arrangement does not have, is
+    refused at the door rather than drawn somewhere nobody made it."""
+    for within in ({"role": "type", "path": []}, {"role": "pins", "path": ["ATR"]}):
+        response = client.put(
+            "/api/my-places",
+            json={"folders": [{"id": "a", "name": "A", "parentId": None, "createdAt": 1, "within": within}]},
+        )
+        assert response.status_code == 422
 
 
 def test_a_document_saved_when_groups_could_be_renamed_still_loads(client, store):

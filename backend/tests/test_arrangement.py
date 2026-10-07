@@ -21,6 +21,7 @@ from app.kml_io import parse_kml_text
 from app.kmz_builder import build_kml
 from app.main import create_app
 from app.models import (
+    ArrangedFolderRef,
     ExportCamera,
     ExportIcon,
     ExportNode,
@@ -135,6 +136,44 @@ def test_folders_nest_as_the_nodes_say_in_the_order_given():
             ],
         },
         {"folder": "Site B", "children": [{"folder": "TMC", "children": [{"placemark": "TMC-002"}]}]},
+    ]
+
+
+def test_a_folder_made_inside_a_folder_of_the_arrangement_is_written_in_it():
+    """New folder on a file's ATR in the Places panel: the file's ATR folder
+    holds it, after its pins, and the same for a trailing folder. One made in
+    a folder the file no longer has — no TMC pins left in it — is written with
+    the file's own folders rather than lost."""
+    nodes = [
+        ExportNode(key="f", name="routes.xlsx"),
+        ExportNode(key="in", name="In ATR", parent="f", within=ArrangedFolderRef(role="type", path=["ATR"])),
+        ExportNode(
+            key="poly", name="In Polygons", parent="f", within=ArrangedFolderRef(role="trailing", path=["Polygons"])
+        ),
+        ExportNode(key="gone", name="In TMC", parent="f", within=ArrangedFolderRef(role="type", path=["TMC"])),
+        ExportNode(key="plain", name="Beside", parent="f"),
+    ]
+    pins = [
+        ExportPin(lat=40.6, lon=-73.9, type="ATR", container="f"),
+        ExportPin(lat=40.7, lon=-73.8, type="ATR", container="in"),
+    ]
+    loose = ExportPolygon(name="Loose", container="f", ring=[LatLon(lat=1, lon=1)] * 3)
+    assert kml_tree(build_kml(pins, [loose], nodes=nodes)) == [
+        {
+            "folder": "routes.xlsx",
+            "children": [
+                {
+                    "folder": "ATR",
+                    "children": [
+                        {"placemark": "ATR-001"},
+                        {"folder": "In ATR", "children": [{"folder": "ATR", "children": [{"placemark": "ATR-002"}]}]},
+                    ],
+                },
+                {"folder": "Polygons", "children": [{"placemark": "Loose"}, {"folder": "In Polygons", "children": []}]},
+                {"folder": "In TMC", "children": []},
+                {"folder": "Beside", "children": []},
+            ],
+        },
     ]
 
 
